@@ -466,13 +466,14 @@ func _d9_hud_fit() -> void:
 	Meta.set_setting("boost_res", 75)
 	_gl.state = GameConst.GameStatus.PLAYING
 	_gl._apply_boost_resolution()
+	_gl.hud._apply_boost_canvas(Vector2(540.0, 960.0), 0.75)   # R294 迁移：headless mid-call 画布伪影——注入真值（c3 同款）
 	var ro: Control = _gl.hud._r187_readout
 	_check("d9 读数位存在", ro != null, "")
 	if ro == null:
 		return
 	ro.visible = true
 	_gl.hud._fit_r187_readout()
-	var vw: float = _gl.hud.get_viewport().get_visible_rect().size.x
+	var vw: float = 720.0   # R294 迁移：补偿层内坐标=设计域宽（540÷0.75）
 	_check("d9 notch2 读数盒完全在视口内",
 		ro.position.x >= 0.0 and ro.position.x + ro.size.x <= vw + 1.0,
 		"x=%.1f w=%.1f vw=%.1f" % [ro.position.x, ro.size.x, vw])
@@ -484,7 +485,7 @@ func _d9_hud_fit() -> void:
 	var ro_rect := Rect2(ro.position, ro.size)
 	var hud_rects := {
 		"HP": Rect2(Vector2(24.0, 24.0), Vector2(340.0, 30.0)),
-		"XP": Rect2(Vector2(54.0, 63.0), Vector2(292.0, 14.0)),
+		"XP": Rect2(Vector2(54.0, 63.0), Vector2(292.0, 20.0)),   # R294 细条抬厚同步
 		"Lv": Rect2(Vector2(356.0, 60.0), Vector2(36.0, 25.0)),
 		"击杀": Rect2(Vector2(24.0, 92.0), Vector2(150.0, 36.0)),
 		"计时": Rect2(Vector2(184.0, 92.0), Vector2(112.0, 36.0)),

@@ -44,6 +44,26 @@ const SimQueryShare = preload("res://scripts/combat/weapon/sim_query_share.gd")
 const HIT_FLASH_COUNT := 8                    # 命中冲击小环并发池（轮换）
 const HIT_FLASH_LIFE := 0.22                  # 命中小环时长 s
 const PATH_DASHES := 26                       # 轨道虚线段数（奇数段绘制 = 虚线观感）
+# ── R294 深载绘制段数裁剪（渲轴：自绘 _draw 顶点量降负——boost 关/deep 关逐位不变） ──
+const RING_SEGMENTS := 64                     # 实环段数（常态档）
+const RING_SEGMENTS_DEEP := 24                # 实环段数（深载档）
+const TRAIL_SEGMENTS := 12                    # 逐刀 42° 拖尾段数（常态档）
+const TRAIL_SEGMENTS_DEEP := 6                # 拖尾段数（深载档）
+
+
+static func ring_segment_count() -> int:
+	# 段数读口（qa 断言面）：深载 24 / 常态 64（_draw_r271 实环同源单值）
+	return RING_SEGMENTS_DEEP if PerfGovernor.deep_load() else RING_SEGMENTS
+
+
+static func trail_segment_count() -> int:
+	# 段数读口：深载 6 / 常态 12（逐刀拖尾与回落单段同源）
+	return TRAIL_SEGMENTS_DEEP if PerfGovernor.deep_load() else TRAIL_SEGMENTS
+
+
+static func path_dash_count() -> int:
+	# 虚线段数读口：深载半数 13 / 常态 26
+	return PATH_DASHES >> 1 if PerfGovernor.deep_load() else PATH_DASHES
 
 # ── R268 V1 匕首感修复常量（用户反馈 A「近战·旋风刀跟匕首一样」——设计 §3.1 处方
 #    tunable 值；判定/蓄能/挡弹走 orb_radius 零动，本块全部纯视觉） ──────────────
@@ -1255,10 +1275,11 @@ func _draw_r271() -> void:
 		ring_a_faint = 0.045
 	draw_circle(Vector2.ZERO, ring_r, Color(mint.r, mint.g, mint.b, ring_a_faint))
 	var pulse := 0.5 + 0.5 * sin(angle * 2.0)
-	draw_arc(Vector2.ZERO, ring_r, 0.0, TAU, 64,
+	draw_arc(Vector2.ZERO, ring_r, 0.0, TAU, ring_segment_count(),
 		Color(mint.r, mint.g, mint.b, 0.05 + 0.04 * pulse), orbit_radius * 0.10, true)
-	var seg_arc := TAU / float(PATH_DASHES)
-	for i in range(PATH_DASHES):
+	var dashes := path_dash_count()
+	var seg_arc := TAU / float(dashes)
+	for i in range(dashes):
 		if i % 2 == 0:
 			continue                            # 奇数段绘制 = 虚线
 		var a0 := float(i) * seg_arc
@@ -1277,11 +1298,13 @@ func _draw_r271() -> void:
 		if orbs >= 1 and orbs <= 6 and ghost_gate(_fx_quality()):
 			for bi in range(orbs):
 				var b_phase := angle + TAU * float(bi) / float(orbs)
-				draw_arc(Vector2.ZERO, orbit_radius, b_phase - trail_span, b_phase, 12,
+				draw_arc(Vector2.ZERO, orbit_radius, b_phase - trail_span, b_phase,
+					trail_segment_count(),
 					Color(tcol.r, tcol.g, tcol.b, TRAIL_ALPHA),
 					orb_radius * TRAIL_WIDTH_N, true)
 		else:
-			draw_arc(Vector2.ZERO, orbit_radius, angle - trail_span, angle, 12,
+			draw_arc(Vector2.ZERO, orbit_radius, angle - trail_span, angle,
+				trail_segment_count(),
 				Color(tcol.r, tcol.g, tcol.b, TRAIL_ALPHA * 0.6),
 				orb_radius * TRAIL_WIDTH_N, true)
 	# R19 形态绘制（sword 剑 / axe 斧 / bolt 闪电——程序化多边形，贴图零实例化）

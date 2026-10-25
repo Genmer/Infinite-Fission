@@ -61,3 +61,24 @@ static func bind_reread(p_window: Window, p_on_change: Callable) -> void:
 		return
 	p_window.size_changed.connect(p_on_change)
 	p_window.focus_entered.connect(p_on_change)
+
+
+static func canvas_size_from(p_css: Vector2i, p_win: Vector2i) -> Vector2i:
+	# R294 expand 拉伸画布域：s=min(窗/设计)、canvas=窗÷s——比值小的轴贴设计值、另一轴
+	# 外扩（长屏病灶 1200×2608+540×960 → 540×~1174 只扩纵轴）。纯函数零 DisplayServer
+	# 依赖，headless 注入与生产同式（R294 补偿链画布真源）。
+	if p_css.x <= 0 or p_css.y <= 0 or p_win.x <= 0 or p_win.y <= 0:
+		return Vector2i()
+	var s := minf(float(p_win.x) / float(p_css.x), float(p_win.y) / float(p_css.y))
+	if s <= 0.0:
+		return Vector2i()
+	return Vector2i(int(round(float(p_win.x) / s)), int(round(float(p_win.y) / s)))
+
+
+static func canvas_size(p_window: Window) -> Vector2i:
+	# R294 画布域单源薄包装：content_scale_size（boost 应用器同一写点）+窗口尺寸。
+	# get_visible_rect 宽不随 content_scale_size 直变（settings_panel.gd:92-94 实测口径）
+	# ——禁用其读画布宽；本式只覆盖 expand 档（高宽比>2.34 的 KEEP 钳制档不在补偿域）。
+	if p_window == null:
+		return Vector2i()
+	return canvas_size_from(p_window.content_scale_size, p_window.size)

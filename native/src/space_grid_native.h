@@ -1,6 +1,7 @@
 #ifndef FISSION_SPACE_GRID_NATIVE_H
 #define FISSION_SPACE_GRID_NATIVE_H
 
+#include <godot_cpp/classes/node2d.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
@@ -64,6 +65,7 @@ private:
 	PackedInt32Array result_ids;        // 纯几何口结果缓冲（快照索引）
 
 	void _collect_hits(const Vector2 &p_pos, double p_radius, std::vector<int32_t> &r_out) const;
+	void _scan_candidates(const Vector2 &p_pos, double p_radius, std::vector<int32_t> &r_out) const;
 
 protected:
 	static void _bind_methods();
@@ -73,6 +75,14 @@ public:
 	void feed_snapshot(const PackedInt32Array &p_cells, const PackedVector2Array &p_pos);
 	Array query_circle_snap_nodes(const Array &p_items, const Vector2 &p_pos, double p_radius);
 	PackedInt32Array query_circle_snap_indices(const Vector2 &p_pos, double p_radius);
+	// R294 live 查询下沉两口：候选序=覆盖格行主序×插入序（CSR 镜像），精判逐候选读
+	// live 位（is_inside_tree 回退 position——space_grid.gd _pos_of 口径），与 GDScript
+	// query_nearest/query_arc 原体逐位对齐（qa_r294 P0 两臂对拍锁定）。
+	// 返回值契约：nearest 返回裸节点/无命中 null；arc 返回**新建**类型化数组（非成员
+	// 复用缓冲——GDScript 臂 _query_buffer 与 query_circle 共享，两臂别名差异由调用方
+	// 拷贝协议封死，「返回值不得跨嵌套同网格查询持有」契约不变）。
+	Object *query_nearest_nodes(const Array &p_items, const Vector2 &p_pos, double p_radius, Node2D *p_exclude);
+	Array query_arc_nodes(const Array &p_items, const Vector2 &p_pos, double p_radius, double p_dir_from, double p_half_arc);
 	int64_t get_candidate_count() const;
 
 	FissionSpaceGrid();

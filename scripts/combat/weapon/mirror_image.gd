@@ -31,6 +31,9 @@ var mirror_ratio: float = 0.4                  # 强度（mirror_ratio，TH_MIRR
 var fired_shots_total: float = 0.0             # 预算审计计口（发射预算压力读数）
 var _tempo_mult: float = 1.0                   # 镜面奏鸣合成倍率（仅镜面）
 
+# R294 索敌缓存 kill 开关（本地单点回退——false=逐子拍重查原行为）
+static var mirror_target_cache_enabled := true
+
 
 func setup_mirror(p_prism: WeaponBase, p_source: WeaponBase, p_ratio: float,
 		p_slot: int) -> bool:
@@ -123,21 +126,44 @@ func tick(p_game_delta: float) -> void:
 		# 关态 N 步同减法链逐位同序（含奏鸣加速逐子拍扣减）；快镜面单执行拍可多次
 		# 开火。原「拍尾一次开火+补偿」在 4 拍执行拍下把镜面开火率钳到 15/s（QA 实测
 		# tempo 镜 480 步 off=160/deep=120 系统性 −25%）。
+		# R294 索敌缓存：执行拍内首拍一次 acquire 取目标引用存本地，后续子拍只
+		# is_instance_valid+dead 复核不重查（镜像 tick 不置 _in_tick——acquire 恒走
+		# shared_nearest 回退实查臂；镜像自身未覆写 has_target_now，基类门≡
+		# acquire≠null，首拍语义与关态门逐位同源——W9 契约：1 执行拍恰 1 次
+		# query_nearest）。披露：缓存目标中途死亡后子拍不再换目标开火（近战 inner
+		# 同步击杀可破——QA-R291-D1 教训：子拍链同序内联，禁拍尾补法）。
+		# mirror_target_cache_enabled=false 逐子拍重查（一键回退）。
 		var _n := WeaponBase.lod_beats
 		var _sub := p_game_delta / float(_n)
+		var _tgt: Node2D = null
+		var _probed := false
 		for _k in range(_n):
 			if cooldown_left > 0.0:
 				cooldown_left = maxf(cooldown_left - _sub, 0.0)
 				if _tempo_mult > 1.0:
 					cooldown_left -= _sub * (_tempo_mult - 1.0)
-			elif has_target_now():
-				var shots := _estimate_shots()
-				if try_fire():
-					_last_interval = _fire_interval()      # 名义间隔（与主武器同口径）
-					cooldown_left = _last_interval
-					fired_shots_total += shots
-					if prism.has_method(&"budget_spend"):
-						prism.call(&"budget_spend", shots)
+				continue
+			var _has := false
+			if not mirror_target_cache_enabled:
+				_has = has_target_now()                 # 回退臂：逐子拍实查（原行为）
+			elif not _probed:
+				_tgt = acquire_target()                 # 执行拍首拍一次实查
+				_probed = true
+				_has = _tgt != null
+			else:
+				# dead 判等不走 bool() 构造——4.3 中 bool(NIL) 直接运行时报错
+				#（无 dead 属性的节点/桩）；==true 对真敌布尔逐位同义。
+				_has = _tgt != null and is_instance_valid(_tgt) \
+					and not (_tgt.get("dead") == true)
+			if not _has:
+				continue
+			var shots := _estimate_shots()
+			if try_fire():
+				_last_interval = _fire_interval()      # 名义间隔（与主武器同口径）
+				cooldown_left = _last_interval
+				fired_shots_total += shots
+				if prism.has_method(&"budget_spend"):
+					prism.call(&"budget_spend", shots)
 			# cd==0 且无目标：保持就绪零推进（R33 继承口径）
 	else:
 		if cooldown_left > 0.0:

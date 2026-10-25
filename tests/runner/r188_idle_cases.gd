@@ -228,14 +228,21 @@ func _drain_card_window(p_max: int = 50) -> void:
 
 
 func _kill_player() -> void:
-	# 必死一击（pkg4 Q-16 简化路径）：清复活/护盾/无敌 → 接触伤害超血线
+	# 必死一击（pkg4 Q-16 简化路径）：清全部生存面 → 接触伤害超血线
 	# R253 QA BUG-2 真源迁移：shield_ready 已降级派生视图——清真源 _shield_units
 	#（choose(0) 概率抽到 MEC_SHIELD 首挂即就绪挡下致命一击 = 6 轮 1 红假红源）；
-	# 橙盾 temp_shield_stacks 同清（QA 报告同型遗漏）
+	# 橙盾 temp_shield_stacks 同清（QA 报告同型遗漏）；R294 修环补：磐岩护壁/
+	# 结晶晶盾窗/医疗矩阵窗/遗物减伤（dr 乘区下 hp+1 伤不致死——auto_idle 电池
+	# 假红同源）
 	var p := _gl.player
 	p.set("revives_left", 0)
 	p._shield_units.clear()
 	p.set("temp_shield_stacks", 0)
+	p.set("temp_shield_left", 0.0)
+	p.set("_stomp_barrier", 0.0)
+	p.set("dr_left", 0.0)
+	p.set("_dr_window_left", 0.0)
+	p.set("relic_dr", 0.0)
 	p.set("shield_ready", false)
 	p.set("invuln_left", 0.0)
 	p.take_contact_damage(float(p.get("hp")) + 1.0)

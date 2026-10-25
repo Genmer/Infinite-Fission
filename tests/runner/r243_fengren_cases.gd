@@ -705,6 +705,11 @@ func _case17_child_slashes() -> void:
 
 func _case18_generation_cap() -> void:
 	print("── ⑧ 代数硬帽 MAX_GENERATION=3 封顶（链式静默） ──")
+	# R294 子斩槽池：窗闭子件经 _tick_children 回收扫描出活动链回池——链式全程
+	# 计数（400 tick 后 walk）只余未闭件=0；本例关池走旧 new+free 路径保链式计数
+	# 口径（池路径行为面由 qa_r294_w9core 3a-3j 覆盖）。
+	var pool_saved: bool = ArcSlash.child_slot_pool_enabled
+	ArcSlash.child_slot_pool_enabled = false
 	var w := _mk_weapon({"nullify": true, "slash_radius": 150.0, "arc_deg": 120.0,
 		"max_targets": 8, "knockback": 0.0}, Vector2(360, 640))
 	w.attach_trait(_mk_trait("TST_FR_SPLIT2", GameConst.PoolClass.MECH,
@@ -731,6 +736,7 @@ func _case18_generation_cap() -> void:
 	_check("⑧gen3 再裂被代数硬帽拒绝：split_rejected_generation Δ1",
 		DebugStats.get_counter(&"split_rejected_generation") == sg0 + 1,
 		"rejectedΔ=%d" % (DebugStats.get_counter(&"split_rejected_generation") - sg0))
+	ArcSlash.child_slot_pool_enabled = pool_saved
 	_stubs.erase(w)
 	w.free()
 

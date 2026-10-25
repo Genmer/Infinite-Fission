@@ -138,6 +138,11 @@ var _fallback_timer: float = 0.0              # 1Hz 兜底刷新
 var _stats_dirty: bool = false
 var refresh_stats_calls: int = 0              # 测试观测口：refresh_stats 全量执行次数
 
+# ── R294 降档画布 CanvasLayer 补偿（540/612 病灶根修） ────────────────
+var _boost_scale: float = 1.0                 # 当前层补偿比例（1=未补偿；_apply_safe_area 换算用）
+var _boost_canvas: Vector2 = Vector2.ZERO     # 补偿画布域缓存（生产=canvas_size() 真值、
+                                              # 测试=注入值；Root 尺寸托底与读数位 fit 共用）
+
 # ── R212 刀2：选卡/暂停期 HUD 全量刷新节流（mobile 门） ──────────────
 # vc18 真机取证：选卡期（LEVEL_UP）磁吸碎片持续吸收（R26）→ xp_gained 风暴逐帧置脏
 # → _tick_ui 每帧 flush_stats_dirty 全量 refresh_stats（多 Label.text 重排 +
@@ -152,7 +157,7 @@ var _flush_gate_left: float = 0.0             # 节流相位剩余 s
 var flush_throttle_override: int = -1         # 测试覆写口（套件用毕复位 -1）
 
 const HP_BAR_SIZE := Vector2(340.0, 30.0)
-const XP_BAR_SIZE := Vector2(292.0, 14.0)
+const XP_BAR_SIZE := Vector2(292.0, 20.0)   # R294 细条抬厚 14→20（底沿 83 < 击杀行 y92）
 const TOAST_TIME := 1.7                       # 波次 toast 展示时长 s
 const TOAST_MAX_LINES := 3                     # R253 toast 多行钳制帽（44px 带 34pt 行最多 3 行——超出截尾省略）
 const INTRO_TOAST_TIME := 3.4                 # 大关新机制横幅时长 s（文案长，需读完）
@@ -168,7 +173,7 @@ const MOVE_HINT_TIME := 3.4                   # 展示时长 s（文案长，同
 # ── R186 TargetBar 数值参数（修订 R2 §2 表） ─────────────────────────
 const TB_SIZE := Vector2(280.0, 26.0)         # 280×26 @(24,136)：pill 行 y92–128 正下
 const TB_POS_Y := 136.0                       # 常规落位
-const TB_POS_Y_BOSS := 190.0                  # Boss 在场让位（BossBar 占 y112–184，留 6px）
+const TB_POS_Y_BOSS := 190.0                  # Boss 在场让位（BossBar+韧性条占 y112–189）
 const TB_RETAIN_TIME := 2.5                   # 续窗 s（停火后自然淡出）
 const TB_FADE_TIME := 0.3                     # 续窗耗尽淡出 s（TOAST_FADE 口径）
 const TB_SWITCH_HYSTERESIS := 0.3             # 切换滞回 s（帧间主目标变化即重置）
@@ -194,7 +199,7 @@ func _ready() -> void:
 	_apply_safe_area()
 	if SafeAreaHelper.enabled(get_window()):          # 守卫外恒零→零协程悬挂（headless 全绿面）
 		_apply_safe_area_deferred()                # 真值环境延迟重读（SafeAreaHelper 契约）
-	SafeAreaHelper.bind_reread(get_window(), _apply_safe_area)
+	SafeAreaHelper.bind_reread(get_window(), _on_window_reread)
 
 
 func _apply_safe_area_deferred() -> void:
@@ -208,11 +213,49 @@ func _apply_safe_area() -> void:
 	# R195 安全区应用（消费式契约=SafeAreaHelper.insets 注释）：根 FULL_RECT
 	# offset 左/上取正、右/下取负——左上锚组随根让位，右上/底带锚组在让位域内再贴边。
 	# 仅 realize/size_changed/焦点事件驱动，非每帧路径（R188 纪律）。
+	# R294：insets 是画布 px，层补偿（scale≠1）下 Root 位移/尺寸是设计 px——×(1/scale)
+	# 换算；补偿态 FULL_RECT 锚的锚基=画布域（锚式尺寸会缩回画布宽），Root 须显式铺到
+	# 设计域（画布÷scale）：右/底锚组（徽章/暂停/技能键）才有 720 域锚基、底带随 Root
+	# 底沿落位画布底（custom_minimum_size 不上抬锚式尺寸——4.3 实测，故显式写 size）。
 	var ins := SafeAreaHelper.insets(get_window())
-	_hud_root.offset_left = ins.position.x
-	_hud_root.offset_top = ins.position.y
-	_hud_root.offset_right = -ins.size.x
-	_hud_root.offset_bottom = -ins.size.y
+	var k := 1.0 / _boost_scale if _boost_scale > 0.0 else 1.0
+	_hud_root.offset_left = ins.position.x * k
+	_hud_root.offset_top = ins.position.y * k
+	_hud_root.offset_right = -ins.size.x * k
+	_hud_root.offset_bottom = -ins.size.y * k
+	if _boost_scale > 0.0 and not is_equal_approx(_boost_scale, 1.0):
+		_hud_root.position = Vector2(ins.position.x * k, ins.position.y * k)
+		_hud_root.size = _boost_canvas / _boost_scale - Vector2(
+			(ins.position.x + ins.size.x) * k, (ins.position.y + ins.size.y) * k)
+
+
+func _on_window_reread() -> void:
+	# R294 修轮：窗口事件链（bind_reread：size_changed/焦点）先刷补偿画布快照再放安全区。
+	# 只挂事件链不挂直调路径——_apply_boost_canvas 直调（生产应用器/测试注入等效长画布）
+	# 信任传入画布不刷新；应用器同档幂等早退后窗口已变（真机旋转/headless 强窗）由本链
+	# 补正快照（r294_ui_fix c2 注入臂契约 + r289_r2 540 视口双绿锚）。
+	if _boost_scale > 0.0 and not is_equal_approx(_boost_scale, 1.0) \
+			and get_window() != null and _hud_root != null:
+		var live := Vector2(SafeAreaHelper.canvas_size(get_window()))
+		if live.x > 0.0 and live != _boost_canvas:
+			_boost_canvas = live
+			_hud_root.custom_minimum_size = live / _boost_scale
+	_apply_safe_area()
+
+
+func _apply_boost_canvas(p_canvas: Vector2, p_scale: float) -> void:
+	# R294 boost 应用器调口（生产=SafeAreaHelper.canvas_size() 真值、测试=注入等效长画布，
+	# 绕开 headless 窗口纵横比限制）。根修=CanvasLayer 层补偿而非逐元素挪位：scale≠1 时
+	# 整层缩放把 720 设计域映回画布宽（expand 只扩纵轴 → 宽轴恒 720×t.z=画布宽），Root
+	# 显式铺画布÷t.z 设计域（见 _apply_safe_area 尾注）；scale==1 复位锚式 FULL_RECT
+	#（720×1280 基线逐位还原）。幂等：同值重写零扰动。
+	_boost_scale = p_scale
+	_boost_canvas = p_canvas
+	var on := p_scale > 0.0 and not is_equal_approx(p_scale, 1.0)
+	scale = Vector2(p_scale, p_scale) if on else Vector2.ONE
+	if _hud_root != null:
+		_hud_root.custom_minimum_size = (p_canvas / p_scale) if on else Vector2.ZERO
+	_apply_safe_area()                      # insets 随比例换算+Root 托底重放（bind_reread 链同式）
 
 
 func bind_events() -> void:
@@ -706,10 +749,10 @@ func _fit_r187_readout() -> void:
 	if _r187_readout == null:
 		return
 	if GameLoop.boost_applied_notch() == 2:
-		var _vw := 540.0
-		if get_viewport() != null:
-			_vw = get_viewport().get_visible_rect().size.x
-		_r187_readout.position = Vector2(maxf(_vw - 354.0, 186.0), 200.0)
+		var _vw := 720.0
+		if _boost_canvas.x > 0.0 and _boost_scale > 0.0:
+			_vw = _boost_canvas.x / _boost_scale   # 画布域→设计域（补偿层内坐标=设计宽）
+		_r187_readout.position = Vector2(maxf(_vw - 380.0, 186.0), 200.0)   # 右沿 ≤590 且 <构筑面板左沿 578
 	else:
 		_r187_readout.position = Vector2(368.0, 30.0)
 

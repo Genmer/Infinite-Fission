@@ -106,6 +106,8 @@ var weapon: WeaponBase = null                 # 结算宿主（OrbitWeapon 注�
 var _struck: Dictionary = {}                  # 同窗已判定目标去重（uid -> true）
 var _expire_fired: bool = false               # ⑧ 窗末 ON_EXPIRE 一次性闸（每窗重置）
 var _child_slashes: Array[ArcSlash] = []      # ⑧ 本窗派生的子斩窗（由本实体驱动 tick）
+var _slot_pooled: bool = false                # R294 子斩槽池：本实体是池槽（窗闭回池）
+                                              # / 溢出件（窗闭 queue_free 旧路径）
 var _echo_left: float = -1.0                  # §7.2 同心回斩倒计时（-1 = 未挂账；窗末挂账）
 var _echo_center: Vector2 = Vector2.ZERO      # 回斩中心快照（= 本窗中心——同心）
 var _echo_facing: float = 0.0                 # 回斩朝向快照（= 本窗 facing；sweep_reverse 回扫）
@@ -271,6 +273,23 @@ func _bullet_block_chance() -> float:
 
 var _nullify_ctr: int = 0     # R291 峰值刀：深载消弹查询半频相位（0=查询拍）
 
+# ── R294 深载算法级裁剪（跳拍/弹帽；vc92 真机 武9µs 200-226 占玩段大头） ──────────
+# judge_skip_override：深载跳拍测试注入口（trail_halffreq_override 先例：-1 自动随
+# PerfGovernor.deep_load / 0 强关 / 1 强开——只替换深载谓词，_struck 帽条件不动）。
+static var judge_skip_override: int = -1
+const NULLIFY_QUERY_CAP := 8                  # 深载单次消弹查询结算弹数帽（超帽弹不掷骰
+                                              # 不 nullify 不发 EventBus 涟漪——纯披露降载）
+
+
+func _judge_skip_due() -> bool:
+	# R294：深载跳拍门（judge_skip_override 注入口只换谓词——测试可在 boost 关态
+	# 单独驱动跳拍臂；产品默认随 deep_load）。
+	if judge_skip_override == 0:
+		return false
+	if judge_skip_override == 1:
+		return true
+	return PerfGovernor.deep_load()
+
 
 func _nullify_due() -> bool:
 	# R291 峰值刀：深载期敌弹网格查询隔执行拍一次（查询频次 ×0.5）；boost 关/deep
@@ -296,10 +315,6 @@ func _judge_arc(p_center: Vector2) -> void:
 	# ≈20 帧 × 池槽驱动）——复制语义保持（结算链内内部缓冲会被再查覆写）
 	if enemy_grid == null or weapon == null:
 		return
-	_cand_buf.clear()
-	_cand_buf.append_array(enemy_grid.query_arc(p_center, slash_radius,
-		facing, deg_to_rad(arc_deg) * 0.5))
-	var hit := 0
 	# R291 峰值刀：深载命中帽减半——命中管线是事件率税（build_damage_context+词条
 	# 派发每命中数百 µs，dt 折算省不掉；vc89 真机 武9µs 占整步 32-43%），帽减半=该
 	# 税按扇内候选溢出程度折半。DPS 披露：溢出时 0~50%（被帽截断目标不入 _struck，
@@ -307,6 +322,19 @@ func _judge_arc(p_center: Vector2) -> void:
 	var cap := max_targets
 	if PerfGovernor.deep_load():
 		cap = maxi(1, cap >> 1)
+	# R294 深载跳拍：本窗已命中数（_struck 去重集）达 deep cap 的执行拍整拍跳过
+	# query_arc+结算——省查询与命中管线。纯披露项非逐位：cap 是每拍新增帽、_struck
+	# 只去重不限额（R291 跨拍补偿），跳拍后弧内后进敌/新进弧敌本拍起不再可命中，
+	# 窗内命中总数可低于无跳拍。window_left 门=「执行拍」定义（生产 _judge_arc 恒在
+	# 开窗拍内被 tick 调用；窗外的直调是测试夹具口径——R291 3c 跨拍补偿断言面）。
+	if window_left > 0.0 and _judge_skip_due() and _struck.size() >= cap:
+		DebugStats.count(&"arc_judge_skip")
+		return
+	_cand_buf.clear()
+	_cand_buf.append_array(enemy_grid.query_arc(p_center, slash_radius,
+		facing, deg_to_rad(arc_deg) * 0.5))
+	DebugStats.count(&"arc_query_n")
+	var hit := 0
 	for target in _cand_buf:
 		if hit >= cap:
 			break
@@ -393,6 +421,12 @@ func _nullify_enemy_bullets(p_center: Vector2, p_chance: float) -> void:
 	_bullet_buf.clear()
 	_bullet_buf.append_array(enemy_bullet_grid.query_arc(p_center, query_r,
 		facing, deg_to_rad(arc_deg) * 0.5))
+	# R294 深载弹帽：单次查询结算弹数帽 NULLIFY_QUERY_CAP——超帽弹不掷骰不 nullify
+	# 不发 EventBus 涟漪（截断在拷贝缓冲上，候选序=格行主序×插入序前段保序）。关态
+	# 不截断逐位不变；帽口计数披露被裁弹量。
+	if _bullet_buf.size() > NULLIFY_QUERY_CAP and PerfGovernor.deep_load():
+		DebugStats.count(&"arc_nullify_cap", _bullet_buf.size() - NULLIFY_QUERY_CAP)
+		_bullet_buf.resize(NULLIFY_QUERY_CAP)
 	for bullet in _bullet_buf:
 		if bullet is ProjectileBase and (bullet as ProjectileBase).team == 1:
 			if p_chance >= 1.0 or randf() < p_chance:
@@ -436,17 +470,81 @@ func _open_child_slashes(p_center: Vector2, p_request: Dictionary) -> void:
 		_open_child_slash(p_center, child_facing, ratio)
 
 
+# ── R294 子斩槽池（深载节点 churn 刀：子斩/回斩窗 new+free → 槽复用，DeathPop 池同款） ──
+const CHILD_SLOT_MAX := 16                     # 槽池上限（并发子斩窗帽；池空且满→溢出旧路径）
+static var _child_slots: Array[ArcSlash] = []  # 空闲槽栈（LIFO）
+static var _child_slot_active: int = 0         # 在外槽计数（acquire/release 双向记账——
+                                               # 宿主整树释放的悬挂槽由 pop 侧 valid 剔除，
+                                               # 计数只增不减=退化溢出新建，安全方向）
+static var child_slot_pool_enabled := true     # 一键回退（false=旧 new+free 全路径逐位）
+static var _child_slot_news: int = 0           # 遥测：新建累计（DeathPop _pool_news 同款）
+static var _child_slot_hits: int = 0           # 遥测：复用累计（DeathPop _pool_hits 同款）
+
+
+static func child_slot_pool_stats() -> Dictionary:
+	# 稳态断言读口：{active, free, news, hits}
+	return {"active": _child_slot_active, "free": _child_slots.size(),
+		"news": _child_slot_news, "hits": _child_slot_hits}
+
+
+func _recycle_child_slot(p_child: ArcSlash) -> void:
+	# 槽回收：visible 关（窗还开着的 _clear_children 回收路径防冻结刀形入画）+ 回栈。
+	# 只收池槽（_slot_pooled）——溢出件走调用方 queue_free/free。
+	p_child.visible = false
+	p_child.queue_redraw()
+	_child_slots.append(p_child)
+	_child_slot_active -= 1
+
+
+func _release_child_slot(p_child: ArcSlash) -> void:
+	# 窗闭回收分流：池槽回栈 / 溢出件照旧释放（树内 queue_free——披露路径）
+	if p_child._slot_pooled:
+		_recycle_child_slot(p_child)
+	elif p_child.is_inside_tree():
+		p_child.queue_free()
+	else:
+		p_child.free()
+
+
 func _open_child_slash(p_center: Vector2, p_facing: float, p_ratio: float,
 		p_reverse: bool = false) -> void:
 	# 单道子斩窗（宿主在侧挂武器——与本体同局部系；独立夹具回落父节点）。
 	# R243 §7.2：p_reverse = 同心回斩读感（刀身反向扫过——判定口径对称不变）；
 	# 子代不带回斩键（echo_ratio 缺省 0）——每斩恰一道不递归。
+	# R294 槽池取件：池弹复用（hits+1）/ 池空未满惰建（news+1）/ 池空已满或池关→
+	# 溢出走旧 new+add_child 路径（_slot_pooled=false，窗闭 queue_free）。复用槽先
+	# 清未尽孙代（_clear_children 回收入池的例外路径）再 reparent——单节点移动。
 	var host: Node = weapon if (weapon != null and is_instance_valid(weapon)) else get_parent()
 	if host == null:
 		host = self
-	var child := ArcSlash.new()
-	child.name = "ArcSlashChild%d" % (generation + 1)
-	host.add_child(child)
+	var child: ArcSlash = null
+	if child_slot_pool_enabled:
+		while not _child_slots.is_empty():
+			var cand: ArcSlash = _child_slots.pop_back()
+			if cand == null or not is_instance_valid(cand):
+				continue                      # 悬挂槽（宿主整树释放）——剔除不记账
+			child = cand
+			child._slot_pooled = true
+			_child_slot_hits += 1
+			_child_slot_active += 1
+			break
+		if child == null and _child_slot_active < CHILD_SLOT_MAX:
+			child = ArcSlash.new()
+			child._slot_pooled = true
+			_child_slot_news += 1
+			_child_slot_active += 1
+	if child == null:
+		child = ArcSlash.new()                # 溢出/回退臂：旧 new 路径（窗闭释放）
+		child.name = "ArcSlashChild%d" % (generation + 1)
+		host.add_child(child)
+	else:
+		child.name = "ArcSlashChild%d" % (generation + 1)
+		child._clear_children()               # 例外槽未尽孙代先收（单节点 reparent 前提）
+		var prev := child.get_parent()
+		if prev != host:
+			if prev != null:
+				prev.remove_child(child)
+			host.add_child(child)
 	child.weapon = weapon
 	child.enemy_grid = enemy_grid
 	child.enemy_bullet_grid = enemy_bullet_grid
@@ -498,18 +596,41 @@ func _tick_echo(p_game_delta: float) -> void:
 
 func _tick_children(p_game_delta: float, p_center: Vector2) -> void:
 	# 子斩窗推进（不入宿主 _slash_pool——本实体自驱，判定/消弹/窗末递归同构）
+	# R294 槽池回收扫描：窗闭（window_left≤0 ∧ _expire_fired）∧ 回斩已销账
+	# （_echo_left<0）∧ 自身无活动子代 的子件出活动链——池槽回池复用、溢出件
+	# queue_free。深度优先：child.tick 内其 _tick_children 先跑（孙代先于子代回收）。
+	# 池关（回退臂）不扫描——子件保持至 _clear_children（旧口径逐位）。
 	for child in _child_slashes:
 		if child != null and is_instance_valid(child):
 			child.tick(p_game_delta, p_center)
+	if not child_slot_pool_enabled or _child_slashes.is_empty():
+		return
+	var keep: Array[ArcSlash] = []
+	for child in _child_slashes:
+		if child == null or not is_instance_valid(child):
+			continue
+		if child.window_left <= 0.0 and child._expire_fired \
+				and child._echo_left < 0.0 and child._child_slashes.is_empty():
+			_release_child_slot(child)
+		else:
+			keep.append(child)
+	_child_slashes = keep
 
 
 func _clear_children() -> void:
+	# R294：未完子件（窗还开/有挂账）不再 free——池槽连带孙代回收入池（孙代经
+	# child._clear_children 递归同款回收），溢出件与池关回退臂照旧 free。
+	# 不得 free() 池槽（free 后残引用=悬挂，pop 侧 valid 剔除是兜底不是许可）。
 	for child in _child_slashes:
-		if child != null and is_instance_valid(child):
-			if child.is_inside_tree():
-				child.queue_free()
-			else:
-				child.free()
+		if child == null or not is_instance_valid(child):
+			continue
+		if child_slot_pool_enabled and child._slot_pooled:
+			child._clear_children()           # 孙代先收（回池/溢出分流递归）
+			_recycle_child_slot(child)
+		elif child.is_inside_tree():
+			child.queue_free()
+		else:
+			child.free()
 	_child_slashes.clear()
 
 

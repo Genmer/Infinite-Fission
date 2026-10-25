@@ -65,6 +65,11 @@ class ProbeMirror extends MirrorImage:
 	func has_target_now() -> bool:
 		return true
 
+	# R294 镜像缓存 acquire-first（1 执行拍恰 1 实查）——桩同覆写 acquire 口
+	#（返回自身：无 dead 属性恒判活，缓存臂逐子拍复核通过）
+	func acquire_target() -> Node2D:
+		return self
+
 	func try_fire() -> bool:
 		fires += 1
 		return true

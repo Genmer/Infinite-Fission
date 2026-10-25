@@ -13,9 +13,64 @@ extends RefCounted
 class TelegraphCircle:
 	extends Node2D
 
+	# R294 池（照 DeathPop 协议 enemy.gd DeathPop._free/_acquire/_release）：SpellRing/
+	# BlinkRing/BossMine 三链原每发 new+queue_free=真 churn；入池后 LIFO 复用，跨场景
+	# 悬挂引用由 is_instance_valid 剔除。池件随持久父存活（创建父=施法世界层——BossMine
+	# 圈挂雷本体父层〔雷静态，全局位渲染等价〕，防雷亡被连带 free）。
+	const POOL_MAX := 48                        # 并发帽（三链峰值远低；超池弃用不缓存）
+	static var _free: Array = []                # 空闲件栈（LIFO）
+	static var _pool_news: int = 0              # 遥测：新建累计
+	static var _pool_hits: int = 0              # 遥测：复用累计
+
+	var holder: Node2D = null                   # 防别名：当前持有者（acquire 置位/release
+	                                             # 清 null——推进消费点 holder==self 硬门；
+	                                             # 入池后节点仍 valid，is_instance_valid 拦不住池复用别名）
 	var radius: float = 110.0
 	var color: Color = Color(1.0, 0.36, 0.36)   # 红 = 爆炸/定点 AOE（§1.2）
 	var progress: float = 0.0                    # 引导进度 0~1（宿主推进）
+
+	static func acquire(p_holder: Node2D, p_parent: Node) -> TelegraphCircle:
+		DebugStats.bucket_begin(&"telegraph")   # R269 警µs 桶口径不变（取件/挂树/复位）
+		var item: TelegraphCircle = null
+		while not _free.is_empty():
+			var cand = _free.pop_back()
+			if cand != null and is_instance_valid(cand):
+				_pool_hits += 1
+				if p_parent != null and cand.get_parent() != p_parent:
+					if cand.get_parent() != null:
+						cand.reparent(p_parent)     # 跨父复用兜底（生产三链同父零 reparent）
+					else:
+						p_parent.add_child(cand)    # 无父件（裸 new 误入池）挂父兜底——reparent 需在树
+				item = cand
+				break
+		if item == null:
+			_pool_news += 1
+			item = TelegraphCircle.new()
+			if p_parent != null:
+				p_parent.add_child(item)
+		item.holder = p_holder
+		item.radius = 110.0                        # 复位照 DeathPop 协议（消费链取件即覆写——
+		                                           # 防 visible=true 触发重绘窗吃到上一持有者残值）
+		item.color = Color(1.0, 0.36, 0.36)
+		item.progress = 0.0
+		item.visible = true
+		DebugStats.bucket_end(&"telegraph")
+		return item
+
+	static func release(p_item) -> void:
+		# 归还：复位 + 隐藏入栈（超池/重入弃用 queue_free）；释放点调用方同步断开持有引用
+		if p_item == null or not is_instance_valid(p_item):
+			return
+		DebugStats.bucket_begin(&"telegraph")
+		p_item.holder = null
+		p_item.progress = 0.0
+		p_item.visible = false
+		if _free.size() < POOL_MAX and not _free.has(p_item):
+			_free.append(p_item)
+		else:
+			p_item.queue_free()
+			DebugStats.count(&"perffx_qfree")    # 释N 计数（超池真释放——池复用路径零 free）
+		DebugStats.bucket_end(&"telegraph")
 
 	func _draw() -> void:
 		# R271 P4：绘µs wrap（自绘件 _draw 计时入 &"draw" 桶——只加计不改行为；

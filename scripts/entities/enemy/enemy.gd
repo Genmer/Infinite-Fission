@@ -1399,7 +1399,9 @@ func _tick_ranged(p_game_delta: float, p_player: Node2D, p_speed_factor: float) 
 	# R253 SpellRing 进度弧推进（_blink_ring 同款）：宿主活着推进读条重绘——原静态
 	# 虚线圈玩家无从读条（c9a 缓办清账·表现补全）；宿主死亡/归还后停推（圈停最后
 	# 进度，SceneTreeTimer 照炸=宿主无关引爆设计口径不动）
-	if _spell_ring != null and is_instance_valid(_spell_ring) and _spell_delay > 0.0:
+	# R294 holder 硬门：圈入池后仍 valid，被敌 B 再取走时本敌不再推进（防别名双防线之一）
+	if _spell_ring != null and is_instance_valid(_spell_ring) \
+			and _spell_ring.holder == self and _spell_delay > 0.0:
 		_spell_ring.progress = minf(_spell_ring.progress + p_game_delta / _spell_delay, 1.0)
 		_spell_ring.queue_redraw()
 	if fire_cd_left <= 0.0 and dist <= fire_range:
@@ -1449,22 +1451,21 @@ func _cast_spell(p_player: Node2D) -> void:
 	# 随战斗冻结，读条不偷跑）。施法者本体安全（远距威胁，逼走位不逼贴脸）
 	if p_player == null or not is_instance_valid(p_player):
 		return
-	DebugStats.bucket_begin(&"telegraph")   # R269：警µs 桶（SpellRing 创建/挂树/配置）
-	var ring := Telegraph.TelegraphCircle.new()
+	DebugStats.bucket_begin(&"telegraph")   # R269：警µs 桶（SpellRing 取件/配置——R294 池化）
+	var ring := Telegraph.TelegraphCircle.acquire(self, get_parent())
 	ring.name = "SpellRing"
 	ring.radius = float(_spell_cfg.get("radius", 95.0))
 	ring.color = Color(0.62, 0.4, 1.0)          # 紫 = 法术/狙击读条（§1.2 语义）
 	ring.position = p_player.global_position
-	ring.progress = 0.0
-	get_parent().add_child(ring)
 	DebugStats.bucket_end(&"telegraph")
 	var delay := float(_spell_cfg.get("delay", 0.9))
 	_spell_ring = ring                          # R253 进度弧宿主引用（_tick_ranged 推进）
 	_spell_delay = maxf(delay, 0.05)            # 防除零（delay 数据退化护栏）
 	var tree := get_tree()
 	if tree == null:
-		ring.queue_free()
-		DebugStats.count(&"perffx_qfree")        # R269：释N 计数（警示件 queue_free）
+		Telegraph.TelegraphCircle.release(ring)   # R294：池归还（超池释N 在 release 内计）
+		if _spell_ring == ring:
+			_spell_ring = null
 		return
 	var timer := tree.create_timer(delay, false, false, true)
 	var center: Vector2 = ring.position
@@ -1472,8 +1473,9 @@ func _cast_spell(p_player: Node2D) -> void:
 	timer.timeout.connect(func() -> void:
 		_detonate_spell(center, radius)
 		if is_instance_valid(ring):
-			ring.queue_free()
-			DebugStats.count(&"perffx_qfree"))    # R269：释N 计数（Telegraph 定时回收处）
+			Telegraph.TelegraphCircle.release(ring)   # R294：池归还（timer 回调自理口径不变）
+		if _spell_ring == ring:                       # 释放点同步断开持有者引用（防推进别名）
+			_spell_ring = null)
 
 
 func _detonate_spell(p_center: Vector2, p_radius: float) -> void:
@@ -1545,7 +1547,8 @@ func _tick_blink(p_dt: float, p_player: Node2D, p_sf: float) -> void:
 			if p_sf <= 0.0:
 				return
 			_blink_left -= p_dt
-			if _blink_ring != null and is_instance_valid(_blink_ring):
+			if _blink_ring != null and is_instance_valid(_blink_ring) \
+					and _blink_ring.holder == self:   # R294 holder 硬门（池复用防别名）
 				_blink_ring.progress = 1.0 - clampf(_blink_left / _blink_fuse, 0.0, 1.0)
 				_blink_ring.queue_redraw()
 			if _blink_left <= 0.0:
@@ -1565,14 +1568,12 @@ func _blink_teleport() -> void:
 	_blink_state = 2
 	_blink_left = _blink_fuse
 	_blink_threat = true                        # R251 需求①：落地引信期威胁成立（读条已锁定玩家位）
-	DebugStats.bucket_begin(&"telegraph")   # R269：警µs 桶（BlinkRing 创建/挂树/配置）
-	_blink_ring = Telegraph.TelegraphCircle.new()
+	DebugStats.bucket_begin(&"telegraph")   # R269：警µs 桶（BlinkRing 取件/配置——R294 池化）
+	_blink_ring = Telegraph.TelegraphCircle.acquire(self, get_parent())
 	_blink_ring.name = "BlinkRing"
 	_blink_ring.radius = _blink_blast_r
 	_blink_ring.color = Color(1.0, 0.36, 0.36)    # 红 = 爆炸/定点 AOE（§1.2 语义）
 	_blink_ring.position = _blink_target
-	_blink_ring.progress = 0.0
-	get_parent().add_child(_blink_ring)
 	DebugStats.bucket_end(&"telegraph")
 
 
@@ -1607,8 +1608,7 @@ func _cancel_blink(p_cd: float = -1.0) -> void:
 
 func _clear_blink_ring() -> void:
 	if _blink_ring != null and is_instance_valid(_blink_ring):
-		_blink_ring.queue_free()
-		DebugStats.count(&"perffx_qfree")      # R269：释N 计数（警示件 queue_free）
+		Telegraph.TelegraphCircle.release(_blink_ring)   # R294：池归还（置 null 保持——引用随释放断链）
 	_blink_ring = null
 
 
@@ -2427,9 +2427,17 @@ func _place_in_bucket() -> void:
 	# 覆盖点：_sync_visual 尾（spawn/分型）+ _tick_boss 怒相变脸；桶为原点无变换，
 	# local position 语义恒等。host 为 null（老测试直连池）零操作。
 	# R240：place 尾追本体镜像注册/注销（贴图变化自动换 mm 键——与换桶同款语义）。
+	# R294：_mm_on 期跳过 place（镜像敌换贴图只换 mm 键——mirror_register 本就零
+	# reparent，敌根恒留出生桶；闪白窗/变脸免 2×子树摘挂）。生命周期自洽：出生首
+	# place 先于 _mm_on 置位、归池 unplace 链 _reset_state 清 _mm_on=下次出生 place
+	# 照走；shortcircuit_place 期仍走 place（S1 台架计数契约）。BODY_MM 翻 false 后
+	# 首次调用走 _apply_body_mirror 注销支复显，其后 place 复原 reparent。
 	if bucket_host != null and _sprite != null and _sprite.texture != null:
-		bucket_host.place(self, _sprite.texture)
-		_apply_body_mirror()
+		if _mm_on and not TexBucketHost.shortcircuit_place:
+			_apply_body_mirror()
+		else:
+			bucket_host.place(self, _sprite.texture)
+			_apply_body_mirror()
 
 
 func _mm_eligible() -> bool:
@@ -3595,12 +3603,20 @@ class BossMine:
 	var _done: bool = false                       # c4④：已引爆旗（宿主失效臂防重复引爆——queue_free 帧末摘除前重入防线）
 
 	func _ready() -> void:
-		DebugStats.bucket_begin(&"telegraph")   # R269：警µs 桶（BossMine 落点红圈创建/挂树/配置）
-		_ring = Telegraph.TelegraphCircle.new()
+		DebugStats.bucket_begin(&"telegraph")   # R269：警µs 桶（BossMine 落点红圈取件/配置——R294 池化）
+		_ring = Telegraph.TelegraphCircle.acquire(self, get_parent())
+		_ring.name = "MineRing"
 		_ring.radius = blast_r
 		_ring.color = Color(1.0, 0.36, 0.36)     # 红 = 爆炸/定点 AOE（§1.2 语义）
-		add_child(_ring)
+		_ring.position = global_position        # 雷静态：挂雷父层全局位=原挂雷本地零位等价渲染；
+		                                        # 池件须持久父（挂雷本体随雷亡连带 free 即失池）
 		DebugStats.bucket_end(&"telegraph")
+
+	func _exit_tree() -> void:
+		# R294：多点 queue_free（宿主失效臂/引爆臂）单点收口——出树即池归还，_ring=null
+		if _ring != null and is_instance_valid(_ring):
+			Telegraph.TelegraphCircle.release(_ring)
+		_ring = null
 
 	func _process(p_delta: float) -> void:
 		if host != null and (not is_instance_valid(host) or host.get("data") == null):
@@ -3617,11 +3633,13 @@ class BossMine:
 			return
 		_t += p_delta
 		if _t < telegraph_s:
-			_ring.visible = true
-			_ring.progress = _t / maxf(telegraph_s, 0.01)
-			_ring.queue_redraw()
+			if _ring != null and is_instance_valid(_ring) and _ring.holder == self:
+				_ring.visible = true            # R294：holder 硬门（池复用防别名——圈被再取走不推进）
+				_ring.progress = _t / maxf(telegraph_s, 0.01)
+				_ring.queue_redraw()
 			return
-		_ring.visible = false
+		if _ring != null and is_instance_valid(_ring) and _ring.holder == self:
+			_ring.visible = false
 		if _t < telegraph_s + arm_s:
 			queue_redraw()                        # 落地展开（arm 期不触发）
 			return

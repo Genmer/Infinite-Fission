@@ -139,11 +139,21 @@ func _drive_until_shop_closed(p_max: int) -> int:
 
 
 func _kill_player() -> void:
-	# 必死一击（pkg4 Q-16 简化路径）：清复活/护盾/无敌 → 接触伤害超血线
+	# 必死一击（pkg4 Q-16 简化路径）：清全部生存面 → 接触伤害超血线。
+	# spawner rng 非确定 → 随机构筑可得任意生存词条：MEC_SHIELD 格挡单元/橙盾
+	#（R253 r188 假红同款）/磐岩护壁/结晶晶盾窗/医疗矩阵窗/遗物减伤（dr 乘区下
+	# hp+1 伤不致死——E1/E2 被吸 E3 才死的电池假红源）。
 	var p := _gl.player
 	p.set("revives_left", 0)
+	p._shield_units.clear()
+	p.set("temp_shield_stacks", 0)
+	p.set("temp_shield_left", 0.0)
 	p.set("shield_ready", false)
 	p.set("invuln_left", 0.0)
+	p.set("_stomp_barrier", 0.0)
+	p.set("dr_left", 0.0)
+	p.set("_dr_window_left", 0.0)
+	p.set("relic_dr", 0.0)
 	p.take_contact_damage(float(p.get("hp")) + 1.0)
 
 

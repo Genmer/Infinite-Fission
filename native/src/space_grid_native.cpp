@@ -2,6 +2,7 @@
 
 #include <godot_cpp/core/class_db.hpp>
 
+#include <cmath>
 #include <cstring>
 
 using namespace godot;
@@ -29,6 +30,14 @@ inline int32_t trunc_to_i32(double v) {
 	return static_cast<int32_t>(v);
 }
 
+// GDScript wrapf(v, -PI, PI) double 域复刻（实测探针 30009 样本 0 失配；range=TAU 恒
+// 非零，is_zero_approx 早退分支不可达）。注意不能用 godot_cpp Math::wrapf——其入参
+// real_t=float32 域，与 GDScript double 域逐位不同。
+inline double wrapf_pi_mirror(double p_value) {
+	const double range = Math_PI - (-Math_PI);
+	return p_value - (range * ::floor((p_value - (-Math_PI)) / range));
+}
+
 } // namespace
 
 void FissionSpaceGrid::_bind_methods() {
@@ -36,6 +45,8 @@ void FissionSpaceGrid::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("feed_snapshot", "cells", "pos"), &FissionSpaceGrid::feed_snapshot);
 	ClassDB::bind_method(D_METHOD("query_circle_snap_nodes", "items", "pos", "radius"), &FissionSpaceGrid::query_circle_snap_nodes);
 	ClassDB::bind_method(D_METHOD("query_circle_snap_indices", "pos", "radius"), &FissionSpaceGrid::query_circle_snap_indices);
+	ClassDB::bind_method(D_METHOD("query_nearest_nodes", "items", "pos", "radius", "exclude"), &FissionSpaceGrid::query_nearest_nodes);
+	ClassDB::bind_method(D_METHOD("query_arc_nodes", "items", "pos", "radius", "dir_from", "half_arc"), &FissionSpaceGrid::query_arc_nodes);
 	ClassDB::bind_method(D_METHOD("get_candidate_count"), &FissionSpaceGrid::get_candidate_count);
 }
 
@@ -211,6 +222,121 @@ PackedInt32Array FissionSpaceGrid::query_circle_snap_indices(const Vector2 &p_po
 
 int64_t FissionSpaceGrid::get_candidate_count() const {
 	return static_cast<int64_t>(snap_x.size());
+}
+
+void FissionSpaceGrid::_scan_candidates(const Vector2 &p_pos, double p_radius, std::vector<int32_t> &r_out) const {
+	// R294 nearest/arc 共用覆盖格扫描：候选=覆盖格内全部快照索引（**无快照距离精判**
+	// ——GDScript query_nearest/query_arc 精判用 live 位，桶成员即候选全集），行主序×
+	// 插入序与 GDScript _cells_in_range×_buckets 双循环逐位同序。入口不变量闸同
+	// _collect_hits；覆盖格 reach 同 _cells_in_range（maxf(radius,0) 式——radius 负值
+	// 钳 0，与精判侧无 maxf 式形成 GDScript 原体同款两域差）。
+	r_out.clear();
+	const size_t n_cells_u = bucket_off.empty() ? 0 : bucket_off.size() - 1;
+	if (cols <= 0 || rows <= 0 || bucket_off.empty() ||
+			n_cells_u != static_cast<size_t>(cols) * static_cast<size_t>(rows) ||
+			static_cast<int64_t>(bucket_off.back()) != static_cast<int64_t>(bucket_flat.size()) ||
+			snap_x.size() != snap_y.size()) {
+		return;
+	}
+	const double reach = (p_radius > 0.0 ? p_radius : 0.0) + max_entity_radius;
+	const int32_t hi_c = cols - 1;
+	const int32_t hi_r = rows - 1;
+	const double div = 128.0;
+	const double px = static_cast<double>(p_pos.x);
+	const double py = static_cast<double>(p_pos.y);
+	const double ox = static_cast<double>(origin_x);
+	const double oy = static_cast<double>(origin_y);
+	const int32_t c0 = clampi_mirror(trunc_to_i32((px - reach - ox) / div), 0, hi_c);
+	const int32_t c1 = clampi_mirror(trunc_to_i32((px + reach - ox) / div), 0, hi_c);
+	const int32_t r0 = clampi_mirror(trunc_to_i32((py - reach - oy) / div), 0, hi_r);
+	const int32_t r1 = clampi_mirror(trunc_to_i32((py + reach - oy) / div), 0, hi_r);
+	for (int32_t row = r0; row <= r1; row++) {
+		const int64_t row_base = static_cast<int64_t>(row) * cols;
+		for (int32_t col = c0; col <= c1; col++) {
+			const int64_t cell = row_base + col;
+			int64_t k = bucket_off[static_cast<size_t>(cell)];
+			const int64_t end = bucket_off[static_cast<size_t>(cell) + 1];
+			for (; k < end; k++) {
+				r_out.push_back(bucket_flat[static_cast<size_t>(k)]);
+			}
+		}
+	}
+}
+
+Object *FissionSpaceGrid::query_nearest_nodes(const Array &p_items, const Vector2 &p_pos, double p_radius, Node2D *p_exclude) {
+	// R294：GDScript query_nearest 原体下沉（space_grid.gd:217-233 逐位口径）。
+	// 精判 reach 无 maxf 式（radius 原值 + max_entity_radius——负 radius 时小于覆盖格
+	// reach，GDScript 两域差复刻）；距离同 Vector2.distance_squared_to float32 域
+	//（-ffp-contract=off），升 double 比较；`d < best_d` 严格比较=首个最小值取向同序。
+	// exclude 同一性=指针相等（GDScript 对象 == 同款）；live 位=逐候选
+	// is_inside_tree→global_position / 树外 position（_pos_of :280-284 口径）。
+	if (static_cast<int64_t>(p_items.size()) != static_cast<int64_t>(snap_x.size())) {
+		return nullptr; // 失配护栏（调用方错误）——同 query_circle_snap_nodes 返空语义
+	}
+	_scan_candidates(p_pos, p_radius, result_scratch);
+	const double reach = p_radius + max_entity_radius;
+	const double reach_sq = reach * reach;
+	double best_d = INFINITY;
+	Node2D *best = nullptr;
+	for (size_t j = 0; j < result_scratch.size(); j++) {
+		const int32_t i = result_scratch[j];
+		Object *obj = p_items[static_cast<int>(i)];
+		Node2D *c = Object::cast_to<Node2D>(obj);
+		if (c == nullptr || c == p_exclude) {
+			continue;
+		}
+		const Vector2 cp = c->is_inside_tree() ? c->get_global_position() : c->get_position();
+		const float dx = cp.x - p_pos.x;
+		const float dy = cp.y - p_pos.y;
+		const float d2 = dx * dx + dy * dy;
+		const double d = static_cast<double>(d2);
+		if (d <= reach_sq && d < best_d) {
+			best_d = d;
+			best = c;
+		}
+	}
+	return best;
+}
+
+Array FissionSpaceGrid::query_arc_nodes(const Array &p_items, const Vector2 &p_pos, double p_radius, double p_dir_from, double p_half_arc) {
+	// R294：GDScript query_arc 原体下沉（space_grid.gd:236-254 逐位口径）：d>reach² 剔；
+	// :249 `d > 0.0001` 门内才做角度判（圆心重叠候选直入）；方位角=(cp-pos).angle()
+	//（Vector2::angle 同式——引擎 float32 atan2 vs double atan2→float32 实测探针
+	// 60006 样本 0 失配）− dir_from 后 wrapf(-PI,PI)（double 域复刻，探针 0 失配）、
+	// absf>half_arc 剔。返回新建类型化数组（头注契约——非成员复用缓冲）。
+	Array out;
+	out.set_typed(Variant::OBJECT, StringName("Node2D"), Variant());
+	if (static_cast<int64_t>(p_items.size()) != static_cast<int64_t>(snap_x.size())) {
+		return out; // 失配护栏——空类型化数组（GDScript typed return 校验直通）
+	}
+	_scan_candidates(p_pos, p_radius, result_scratch);
+	const double reach = p_radius + max_entity_radius;
+	const double reach_sq = reach * reach;
+	for (size_t j = 0; j < result_scratch.size(); j++) {
+		const int32_t i = result_scratch[j];
+		Object *obj = p_items[static_cast<int>(i)];
+		Node2D *c = Object::cast_to<Node2D>(obj);
+		if (c == nullptr) {
+			continue;
+		}
+		const Vector2 cp = c->is_inside_tree() ? c->get_global_position() : c->get_position();
+		const float dx = cp.x - p_pos.x;
+		const float dy = cp.y - p_pos.y;
+		const float d2 = dx * dx + dy * dy;
+		const double d = static_cast<double>(d2);
+		if (d > reach_sq) {
+			continue;
+		}
+		if (d > 0.0001) {
+			const double rel = wrapf_pi_mirror(
+					static_cast<double>((cp - p_pos).angle()) - p_dir_from);
+			if (::fabs(rel) > p_half_arc) {
+				continue;
+			}
+		}
+		out.push_back(obj);
+	}
+	return out;
 }
 
 FissionSpaceGrid::FissionSpaceGrid() {}

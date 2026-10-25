@@ -76,12 +76,12 @@ func run(p_tree: SceneTree) -> void:
 	var row0_b: Node = gl.blessing_pick_ui._list_box.get_child(0)
 	_check("行缓存：同池同档重开=同行实例零重建", row0_b == row0_a,
 		"same=%s" % str(row0_b == row0_a))
-	# 池变夹具：确定性双元素池（本档池可能仅单元素——取首元素+池外一个词条，
-	# UI 对池内容零过滤（池合法性由 GameLoop 侧保证），直传必建行）。
-	# R262 P1 修：第二项用 AFF_GOLD（rarity=1 实查）——同蓝档直传不经 GameLoop
-	# 过滤无需解锁（pool[0] 恒=AFF_CRIT_DMG）；原 AFF_CRIT_RATE 实为 r0 白档，
-	# R262 默认签=蓝（difficulty0）下混档池 _filtered=1≠2 行数断言必红。
-	var pool2: Array[StringName] = [StringName(String(pool[0])), &"AFF_GOLD"]
+	# 池变夹具：确定性双元素池。R294 修环：原「取 pool[0]+AFF_GOLD」依赖
+	# 「pool[0] 恒=AFF_CRIT_DMG」——前提是解锁面仅本套件两词条；持久化 codex 随
+	# 真实对局套件增长后 GameLoop 池首元素漂移（混档池 _filtered=1≠2 必红）——
+	# 改直传双蓝档词条（R262 本意：AFF_CRIT_DMG 与 AFF_GOLD 同蓝档；
+	# UI 对池内容零过滤，直传必建行）。
+	var pool2: Array[StringName] = [&"AFF_CRIT_DMG", &"AFF_GOLD"]
 	gl.blessing_pick_ui.confirm()
 	gl.blessing_pick_ui.open(pool2, "", 0)
 	var row0_c: Node = gl.blessing_pick_ui._list_box.get_child(0)

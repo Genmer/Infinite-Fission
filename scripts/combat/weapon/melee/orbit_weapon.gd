@@ -74,6 +74,9 @@ var _enemy_bullet_grid: SpaceGrid = null      # 敌弹网格（消弹查询—�
 # R243 §2.5-6 cleave 常驻警戒弧状态
 var _guard_left: float = 0.0                  # 警戒节拍倒计时（0.1s 检查节拍）
 var _guard_facing: float = AIM_FALLBACK.angle()   # 最近 aim_direction 缓存（无目标保持上次朝向）
+var _guard_buf: Array[Node2D] = []            # R294：警戒弧候选拷贝缓冲（arc_slash._bullet_buf
+                                              # 同款协议——nullify/EventBus 链横跨持有面时
+                                              # query_arc 内部共享缓冲不得裸持）
 # R243 §4.3 幻影斩计时队列（[{left: float, facing: float}]——轻量数组仿 _pulse_left）
 var _phantom_queue: Array[Dictionary] = []
 
@@ -260,10 +263,13 @@ func _tick_guard_arc(p_game_delta: float) -> void:
 	if chance <= 0.0:
 		return
 	var reach := block_radius_for(level)
-	var bullets: Array[Node2D] = _enemy_bullet_grid.query_arc(muzzle_position(), reach,
-		_guard_facing, deg_to_rad(GUARD_HALF_ARC_DEG))
+	# R294：拷贝进成员缓冲再迭代——query_arc 返回网格内部共享缓冲，环内 nullify/
+	# EventBus 链再触发同网格查询会覆写迭代面（arc_slash._bullet_buf 同款拷贝协议）
+	_guard_buf.clear()
+	_guard_buf.append_array(_enemy_bullet_grid.query_arc(muzzle_position(), reach,
+		_guard_facing, deg_to_rad(GUARD_HALF_ARC_DEG)))
 	var blocks := 0
-	for bullet in bullets:
+	for bullet in _guard_buf:
 		if blocks >= GUARD_BLOCK_CAP:
 			break
 		if bullet is ProjectileBase and (bullet as ProjectileBase).team == 1:

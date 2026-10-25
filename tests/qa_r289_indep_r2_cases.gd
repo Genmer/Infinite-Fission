@@ -392,8 +392,11 @@ func _assert_resolution(p_label: String, p_css: Vector2i, p_zoom: float,
 
 
 func _assert_hud(p_label: String, p_expect_x: float) -> void:
+	# R294 迁移：notch2 补偿层内坐标=设计域（画布÷0.75=720）——视口/右沿断言随域换算
 	var ro: Control = _gl.hud._r187_readout
 	var vw: float = _gl.hud.get_viewport().get_visible_rect().size.x
+	if int(_gl._boost_applied_notch) == 2:
+		vw /= 0.75
 	var right := ro.position.x + ro.size.x
 	_check("%s 读数盒在视口内" % p_label,
 		ro.position.x >= 0.0 and right <= vw + 1.0,
@@ -440,7 +443,7 @@ func _p1_2_state_hud() -> void:
 			str(_gl.get_window().content_scale_size),
 			str(_gl.hud._r187_readout.position),
 			str(_gl.hud._r187_readout.size)])
-	_assert_hud("r2-c5 PLAYING 540 读数位", maxf(vw0 - 354.0, 186.0))
+	_assert_hud("r2-c5 PLAYING 540 读数位", maxf(vw0 / 0.75 - 380.0, 186.0))
 
 	# PLAYING → LEVEL_UP：R291 定格——用户档跨态恒定（自动回 85 已删，540 保持）
 	_change_state_checked(GameConst.GameStatus.LEVEL_UP, "r2-c6 PLAYING→LEVEL_UP")
@@ -449,13 +452,13 @@ func _p1_2_state_hud() -> void:
 	print("  OBSERVE | LEVEL_UP deep: applied_notch=%d diag_state=%d css=%s "
 		% [int(_gl._boost_applied_notch), diag_lu, str(_gl.get_window().content_scale_size)]
 		+ "（R291：促N=用户档真值恒定，跨态画布定格）")
-	_assert_hud("r2-c8 LEVEL_UP 读数位（定格 540 布局）", maxf(vw0 - 354.0, 186.0))
+	_assert_hud("r2-c8 LEVEL_UP 读数位（定格 540 布局）", maxf(vw0 / 0.75 - 380.0, 186.0))
 
 	# 回 PLAYING：定格幂等
 	_change_state_checked(GameConst.GameStatus.PLAYING, "r2-c9 LEVEL_UP→PLAYING")
 	_assert_resolution("r2-c10 回 PLAYING 定格幂等", Vector2i(540, 960), 0.75, 2, 0.75)
 	var vw1: float = _gl.hud.get_viewport().get_visible_rect().size.x
-	_assert_hud("r2-c11 回 PLAYING 读数位", maxf(vw1 - 354.0, 186.0))
+	_assert_hud("r2-c11 回 PLAYING 读数位", maxf(vw1 / 0.75 - 380.0, 186.0))
 
 	# PLAYING → PAUSED：定格（不再回 85 档）
 	_change_state_checked(GameConst.GameStatus.PAUSED, "r2-c12 PLAYING→PAUSED")
@@ -464,7 +467,7 @@ func _p1_2_state_hud() -> void:
 	print("  OBSERVE | PAUSED deep: applied_notch=%d diag_state=%d css=%s "
 		% [int(_gl._boost_applied_notch), diag_pa, str(_gl.get_window().content_scale_size)]
 		+ "（R291：促N=用户档真值恒定，跨态画布定格）")
-	_assert_hud("r2-c14 PAUSED 读数位（定格 540 布局）", maxf(vw1 - 354.0, 186.0))
+	_assert_hud("r2-c14 PAUSED 读数位（定格 540 布局）", maxf(vw1 / 0.75 - 380.0, 186.0))
 	_change_state_checked(GameConst.GameStatus.PLAYING, "r2-c15 PAUSED→PLAYING")
 	_assert_resolution("r2-c16 再回 PLAYING 定格", Vector2i(540, 960), 0.75, 2, 0.75)
 

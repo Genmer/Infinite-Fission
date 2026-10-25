@@ -128,6 +128,11 @@ func _read_src(p_path: String) -> String:
 # ── ② 敌分桶：place 同桶相邻 / 换贴图换桶 / release 归位 / local 语义 ──
 func _test_2_enemy_bucket_place_release() -> void:
 	print("── ② 敌分桶 ──")
+	# R294 敌本体镜像（_mm_on 期 _place_in_bucket 跳 place——换脸只换 mm 键零 reparent）
+	# 使「换贴图→换桶」Sprite 路径断言失义；本段测 Sprite 桶机制，关敌 MM 走原路径
+	#（MM 行为面由 qa_r294_enemy_mm 覆盖）。
+	var body_mm_saved: bool = Enemy.BODY_MM
+	Enemy.BODY_MM = false
 	var pool := _gl.pools[&"enemy"] as EnemyPool
 	var host: Node = pool.bucket_host
 	var e1 := pool.acquire() as Enemy
@@ -182,6 +187,7 @@ func _test_2_enemy_bucket_place_release() -> void:
 	var st: Dictionary = pool.stats()
 	_check("池计数不受分桶影响（free 回满）",
 		int(st["free"]) == int(st["capacity"]), "free=%d cap=%d" % [int(st["free"]), int(st["capacity"])])
+	Enemy.BODY_MM = body_mm_saved
 
 
 # ── ③ 弹分桶：变体落桶 / 归还归位 ────────────────────────────────

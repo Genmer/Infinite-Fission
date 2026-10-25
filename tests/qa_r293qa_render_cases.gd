@@ -172,8 +172,8 @@ func run(p_tree: SceneTree) -> void:
 	print("探针汇总：%d/%d 通过" % [_pass, _pass + _fail])
 	if _fail > 0:
 		var mismatch := ""
-		if _pass + _fail + 1 != EXPECTED_TOTAL:
-			mismatch = "｜计数缺口：%d≠%d（有用例中途未执行）" % [_pass + _fail + 1, EXPECTED_TOTAL]
+		if _pass + _fail != EXPECTED_TOTAL:   # ⑧ 已计入 _pass/_fail（勿再 +1——R294 修环订正）
+			mismatch = "｜计数缺口：%d≠%d（有用例中途未执行）" % [_pass + _fail, EXPECTED_TOTAL]
 		if not _phase_gaps.is_empty():
 			mismatch += "｜阶段缺口：" + "、".join(_phase_gaps)
 		print("FAIL 合并明细：%s%s" % [" ⦿ ".join(_failures), mismatch])
@@ -521,9 +521,9 @@ func _p4a_lazy() -> void:
 	var host := _host()
 	_idle = _spawn(0, GameConst.Element.ICE)
 	if _idle != null:
-		pool.release(_idle)                     # boost 开 → unplace_lazy（留桶不 reparent）
-	_check("4a boost 开 release：镜像注销+留桶（parent≠池根）+根隐+is_clean+池账本剔除+零污染",
-		_idle != null and host.mirror_tex_of(_idle) == null and _idle.get_parent() != pool
+		pool.release(_idle)                     # boost 开 → unplace_lazy（R294 弹根恒池根零 reparent）
+	_check("4a boost 开 release：镜像注销+留池根（R294 弹根恒池根）+根隐+is_clean+池账本剔除+零污染",
+		_idle != null and host.mirror_tex_of(_idle) == null and _idle.get_parent() == pool
 			and not _idle.visible and _idle.is_clean
 			and not pool.active_projectiles().has(_idle)
 			and int((pool.stats())["pollution"]) == _pol0,

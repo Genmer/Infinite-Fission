@@ -2837,7 +2837,16 @@ class SummonDrone:
 		if grid == null or pool == null or pipeline == null:
 			return
 		var world_pos: Vector2 = p_host.global_position + position
-		var target: Node2D = grid.call(&"query_nearest", world_pos, 340.0, null)
+		# R294 查询帧级共享：生产路径护航舰组在 player.tick 相位括号内（SimQueryShare
+		# 同帧同位条目跨僚机共享）；括号外（测试直驱 drone.tick）经 shared_nearest
+		# 既有门自动回落原查询路径（sim_query_share.gd:142-145）。非 SpaceGrid 桩
+		# 网格保持原鸭子调用。
+		var target: Node2D = null
+		if grid is SpaceGrid:
+			target = SimQueryShare.shared_nearest(true, grid as SpaceGrid,
+				world_pos, 340.0)
+		else:
+			target = grid.call(&"query_nearest", world_pos, 340.0, null)
 		if target == null or bool(target.get("dead")):
 			return
 		# 弹伤 = 12% 主武器 ATK（僚机定位=伴随输出，不抢主武器戏）

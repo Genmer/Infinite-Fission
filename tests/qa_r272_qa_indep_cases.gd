@@ -464,11 +464,13 @@ func _q6_fullload_release_fix_adjudication() -> void:
 	ea.bucket_host = host
 	ea.spawn(_fixture_enemy(&"E_R272_QA_FLG", 100.0), 1, 0)
 	var body_bucket_a: Node = ea.get_parent()
-	ea.call(&"_apply_flash", 1.0)               # 闪白起：白变体贴图+换闪桶（活跃路径）
+	ea.call(&"_apply_flash", 1.0)               # 闪白起：白变体贴图（R294 起镜像敌免 reparent——只换 mm 键）
 	var flash_bucket_a: Node = ea.get_parent()
-	_check("q6.1 前置：满载闪白换桶（活跃路径不受本刀影响）",
-		flash_bucket_a != body_bucket_a and host.is_ancestor_of(ea),
-		"body=%s flash=%s" % [str(body_bucket_a), str(flash_bucket_a)])
+	var _spr_a: Sprite2D = ea.get(&"_sprite")
+	_check("q6.1 前置：满载闪白换键不换桶（R294 迁移：镜像敌恒留出生桶，mm 键=白变体）",
+		flash_bucket_a == body_bucket_a and host.is_ancestor_of(ea) \
+		and host.mirror_tex_of(ea) == _spr_a.texture,
+		"body=%s flash=%s mirror=%s" % [str(body_bucket_a), str(flash_bucket_a), str(host.mirror_tex_of(ea))])
 	_added = 0
 	_removed = 0
 	ea._on_died()                               # 带闪死亡：真实链 → spawner → release（lazy）

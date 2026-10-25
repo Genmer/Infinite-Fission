@@ -161,13 +161,17 @@ func _test_b2_sentinel() -> void:
 # ── b3 释N 差分 ─────────────────────────────────────────────────────
 
 func _test_b3_release_delta() -> void:
-	print("── b3 释N 差分（拉取立基线 / queue_free wrap 触发 / 重复拉取 0） ──")
+	print("── b3 释N 差分（拉取立基线 / 超池释N wrap 触发 / 重复拉取 0） ──")
+	# R294 TelegraphCircle 池化：_clear_blink_ring 走池归还——释N 计数只在超池真释放
+	#（queue_free）时触发；先填满空闲栈（POOL_MAX 件裸 new 直接入栈）再释放一件即超池。
 	var e := Enemy.new()
 	_host.add_child(e)
-	var ring := Telegraph.TelegraphCircle.new()   # 挂件不入树亦可 queue_free（idle 期释放）
-	e._blink_ring = ring
 	DebugStats._diag_dispatch_delta(&"perffx_qfree")    # 立基线（消费此前各段累计）
-	e._clear_blink_ring()                               # wrap 点：queue_free + count(&"perffx_qfree")
+	while Telegraph.TelegraphCircle._free.size() < Telegraph.TelegraphCircle.POOL_MAX:
+		Telegraph.TelegraphCircle._free.append(Telegraph.TelegraphCircle.new())
+	var ring := Telegraph.TelegraphCircle.new()   # 裸 new 亦可 release（非池件同口径）
+	e._blink_ring = ring
+	e._clear_blink_ring()                               # wrap 点：超池 → queue_free + count(&"perffx_qfree")
 	_check("b3释N：wrap 点触发 → 差分恰 1",
 		DebugStats._diag_dispatch_delta(&"perffx_qfree") == 1, "")
 	_check("b3释N：重复拉取增量=0（拉取立基线口径）",

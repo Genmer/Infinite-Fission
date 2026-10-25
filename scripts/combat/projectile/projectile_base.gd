@@ -1825,10 +1825,17 @@ func _place_in_bucket() -> void:
 	# pool 未注入/host 未装配（老测试）零操作。is_clean 闸（false=激活期）：spawn 先置
 	# is_clean=false 再 _sync_visual → 落桶；归还链 _reset_state 先置 is_clean=true 再
 	# _sync_visual 重排贴图 → 闸挡回，unplace 归位池根不被覆盖。
+	# R294：is_eligible 时不 place 只 notify_place——boost 全程弹根恒在池根（非仅翻转
+	# 瞬态），变体切换=换 mm 键零 reparent（跨变体 reparent churn 清零）。披露：弹根
+	# 拖尾画布树序从桶序变池序（R293 拖尾翻「体上」同款披露面——池根树序在 host 前，
+	# 拖尾恒沉全部桶 MM 之下）。shortcircuit_place 期仍走 place（S1 台架计数契约）；
+	# 不 eligible 走原 place+notify_place 逐位。
 	if is_clean:
 		return
 	if pool != null and pool.bucket_host != null and _sprite != null and _sprite.texture != null:
-		pool.bucket_host.place(self, _sprite.texture)
+		if not ProjBodyMM.is_eligible(pool.bucket_host) \
+				or TexBucketHost.shortcircuit_place:
+			pool.bucket_host.place(self, _sprite.texture)
 		ProjBodyMM.notify_place(self, _sprite, pool.bucket_host)   # R293 刀A：place 尾镜像自报
 		                                                          # （敌方先例 enemy.gd:2432 同构——
 		                                                          # 贴图变化自动换 mm 键；注销挂

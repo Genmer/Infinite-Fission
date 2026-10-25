@@ -131,8 +131,8 @@ func run(p_tree: SceneTree) -> void:
 	# 下一轮修环可直接拿到全部失败名与计数缺口（绿态不打印，保持电池行序惯例）。
 	if _fail > 0:
 		var mismatch := ""
-		if _pass + _fail + 1 != EXPECTED_TOTAL:
-			mismatch = "｜计数缺口：%d≠%d（有用例中途未执行）" % [_pass + _fail + 1, EXPECTED_TOTAL]
+		if _pass + _fail != EXPECTED_TOTAL:   # ⑧ 已计入 _pass/_fail（勿再 +1——R294 修环订正）
+			mismatch = "｜计数缺口：%d≠%d（有用例中途未执行）" % [_pass + _fail, EXPECTED_TOTAL]
 		if not _phase_gaps.is_empty():
 			mismatch += "｜阶段缺口：" + "、".join(_phase_gaps)
 		print("FAIL 合并明细：%s%s" % [" ⦿ ".join(_failures), mismatch])
@@ -475,23 +475,30 @@ func _p4_trails() -> void:
 		sword != null and sword._trail_redraw_acc == 0.0
 			and host.mirror_tex_of(sword) != null,
 		"acc=%f" % (sword._trail_redraw_acc if sword != null else -1.0))
-	# 4e 叠序翻转披露面（修轮1）：本体让位 MM 后拖尾叠序翻转——原 _sprite 为弹根子件
-	#（父 _draw 恒绘于子件之下=拖尾在体下）；现桶内 BodyMM 恒首位（最低层）、弹根（拖尾
-	# 画布）恒在其上 → 拖尾翻为「体上」且同桶全部拖尾恒压全部弹本体（跨个体面）。
-	# 结构口径三件：MMI 首位最低层 + 弹根索引恒 > MMI（绘序在其上）+ _sprite 仍为弹根
-	# 子件且恒隐（原叠序对照位与让位事实）。
-	var mmi_idx := -1
-	if boom != null and boom.get_parent() is Node2D:
-		for i in range((boom.get_parent() as Node2D).get_child_count()):
-			if (boom.get_parent() as Node2D).get_child(i) is MultiMeshInstance2D:
-				mmi_idx = i
+	# 4e 叠序披露面（R294）：eligible 弹根恒池根（_place_in_bucket 不 place）——拖尾画布
+	#（弹根 _draw）随弹根从桶序变池序，与桶内 MMI 的叠序由池根兄弟序（弹根 vs host）决定。
+	# 结构口径：弹根 parent==池根 + 池根序在 host 前（弹根子树恒沉全部桶 MMI 之下——
+	# R294 披露面，观感差属披露项非缺陷）+ MMI 桶首位（桶内最低层不变）+ _sprite 仍为
+	# 弹根子件且恒隐（原叠序对照位与让位事实）。
+	var host_idx := -1
+	var mmi_first := false
+	if boom != null and _host() != null and boom.get_parent() == _pool() \
+			and _host().get_parent() == boom.get_parent():
+		host_idx = _host().get_index()
+		for b in _host().get_children():   # 桶=host 子级；MMI 恒桶首位（1f 同口径）
+			if b is Node2D:
+				for c in (b as Node).get_children():
+					if c is MultiMeshInstance2D:
+						mmi_first = (c as Node).get_index() == 0
+						break
+			if mmi_first:
 				break
-	_check("4e 拖尾/本体叠序翻转披露（MMI 桶首位最低层，弹根拖尾画布恒压其上；_sprite 仍为弹根子件=原「拖尾在体下」对照位；观感差属披露项非缺陷）",
-		boom != null and boom.get_parent() is Node2D and mmi_idx == 0
-			and boom.get_index() > mmi_idx
+	_check("4e 拖尾/本体叠序披露（R294 弹根恒池根：弹根拖尾画布沉桶 MMI 之下；MMI 桶首位最低层；_sprite 仍为弹根子件=原「拖尾在体下」对照位；观感差属披露项非缺陷）",
+		boom != null and boom.get_parent() == _pool() and boom.get_index() < host_idx
+			and mmi_first
 			and boom._sprite.get_parent() == boom and not boom._sprite.visible,
-		"mmi_idx=%d boom_idx=%d sprite_child_of_root=%s sprite_hidden=%s" % [mmi_idx,
-			(boom.get_index() if boom != null else -1),
+		"boom_idx=%d host_idx=%d mmi_first=%s sprite_child_of_root=%s sprite_hidden=%s" % [
+			(boom.get_index() if boom != null else -1), host_idx, str(mmi_first),
 			str(boom != null and boom._sprite.get_parent() == boom),
 			str(boom != null and not boom._sprite.visible)])
 	_release_all()
@@ -644,14 +651,14 @@ func _p7_lifecycle() -> void:
 	if a != null:
 		pool.release(a)
 		_live.erase(a)
-	_check("7a boost 开 release：镜像注销+留桶（lazy）+根不可见+零池污染",
-		a != null and host.mirror_tex_of(a) == null and a.get_parent() != pool and not a.visible
+	_check("7a boost 开 release：镜像注销+留池根（lazy·R294 弹根恒池根）+根不可见+零池污染",
+		a != null and host.mirror_tex_of(a) == null and a.get_parent() == pool and not a.visible
 			and int((pool.stats())["pollution"]) == pol0,
-		"unreg=%s inbucket=%s inv=%s pol=%d/%d" % [str(a != null and host.mirror_tex_of(a) == null),
-			str(a != null and a.get_parent() != pool), str(a != null and not a.visible),
+		"unreg=%s atroot=%s inv=%s pol=%d/%d" % [str(a != null and host.mirror_tex_of(a) == null),
+			str(a != null and a.get_parent() == pool), str(a != null and not a.visible),
 			int((pool.stats())["pollution"]), pol0])
 	var b := _spawn_bullet(0, GameConst.Element.ICE, {"position": Vector2(480.0, 300.0)})
-	_check("7b 同变体复用（LIFO 同件）：重落桶即复注册+sprite 复隐",
+	_check("7b 同变体复用（LIFO 同件）：复用即复注册（零 reparent）+sprite 复隐",
 		b != null and b == a and host.mirror_tex_of(b) == tex_a and not b._sprite.visible,
 		"same=%s reg=%s hid=%s" % [str(b == a), str(host.mirror_tex_of(b) == tex_a),
 			str(b != null and not b._sprite.visible)])

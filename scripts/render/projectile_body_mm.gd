@@ -66,6 +66,12 @@ static func notify_place(p_proj: Node2D, p_body: Sprite2D, p_host: Node) -> void
 	_ensure_layer(p_host)
 
 
+static func is_eligible(p_host: Node) -> bool:
+	# 公开读口（R294）：弹侧 _place_in_bucket 跳 place 判据——门体不拆（BODY_MM 单点
+	# 回退语义不变），仅暴露同谓词给调用方。
+	return _eligible(p_host)
+
+
 static func _eligible(p_host: Node) -> bool:
 	# 镜像资格：单点门 × boost 谓词 × host 能力（老测试直连池/桩容错——enemy._mm_eligible 同款）
 	if not BODY_MM:
@@ -82,6 +88,8 @@ static func catchup_sweep(p_host: Node) -> void:
 	# boost 开侧追赶：翻转前已活弹（spawn 早于层创建/上一 boost 会话遗珠）沿桶实扫补注册。
 	# 桶=host 子级 Node2D；桶内件=活弹+留桶空闲弹+host 惰建 BodyMM——非弹件（MMI）与
 	# is_clean 件（R271 留桶空闲弹：invisible 不绘不断批）逐类跳过，notify_place 同口径注册。
+	# R294：boost 全程弹根恒在池根（_place_in_bucket 不 place）→ 池根（host 父级）在活弹
+	# 与桶内遗珠同扫（旧会话留桶弹+新会话池根弹双形态全覆盖；host/非弹件无 is_clean 自跳）。
 	if TexBucketHost.shortcircuit_place:          # R271 S1 共门（短路期不追赶——verdict 表保真）
 		return
 	if not _eligible(p_host):
@@ -89,21 +97,28 @@ static func catchup_sweep(p_host: Node) -> void:
 	for b in p_host.get_children():
 		if not (b is Node2D):
 			continue                              # 本层等非桶件（桶=host 子级 Node2D）
-		for child in (b as Node).get_children():
-			if child is MultiMeshInstance2D:
-				continue                          # host 惰建 BodyMM（桶首位）
-			var clean_v: Variant = child.get("is_clean")
-			if clean_v == null:
-				continue                          # 非弹件（防御桩——弹必带 is_clean 池清洁标记）
-			if bool(clean_v):
-				continue                          # 留桶空闲件（不绘不断批——不补注册）
-			if not (child as CanvasItem).is_visible_in_tree():
-				continue                          # 池根待命/隐藏件
-			if _hidden.has(child):
-				continue                          # 已在册（幂等）
-			var body_v: Variant = child.get("_sprite")
-			if body_v is Sprite2D and (body_v as Sprite2D).texture != null:
-				notify_place(child as Node2D, body_v as Sprite2D, p_host)
+		_sweep_children((b as Node).get_children(), p_host)
+	var root: Node = p_host.get_parent()
+	if root != null:
+		_sweep_children(root.get_children(), p_host)
+
+
+static func _sweep_children(p_children: Array, p_host: Node) -> void:
+	for child in p_children:
+		if child is MultiMeshInstance2D:
+			continue                              # host 惰建 BodyMM（桶首位）
+		var clean_v: Variant = child.get("is_clean")
+		if clean_v == null:
+			continue                              # 非弹件（防御桩——弹必带 is_clean 池清洁标记）
+		if bool(clean_v):
+			continue                              # 留桶空闲件（不绘不断批——不补注册）
+		if not (child as CanvasItem).is_visible_in_tree():
+			continue                              # 池根待命/隐藏件
+		if _hidden.has(child):
+			continue                              # 已在册（幂等）
+		var body_v: Variant = child.get("_sprite")
+		if body_v is Sprite2D and (body_v as Sprite2D).texture != null:
+			notify_place(child as Node2D, body_v as Sprite2D, p_host)
 
 
 static func teardown_mirrors() -> void:

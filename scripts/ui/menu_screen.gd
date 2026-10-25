@@ -668,10 +668,14 @@ func _build_export_overlay() -> void:
 	_export_bar.max_value = 100.0
 	_export_bar.value = 0.0
 	_export_bar.show_percentage = false
-	_export_bar.custom_minimum_size = Vector2(340.0, 16.0)
+	_export_bar.custom_minimum_size = Vector2(340.0, 30.0)   # R294 细条抬厚 16→30
 	# R292-L3（评审）：贴纸风格式——引擎默认灰蓝条游离于全局 UI 之外
+	# R294：track 加藏青 1px 描边——fill 满值段不吞 track（背景 StyleBox 边框计入内容
+	# 边距，fill 区内缩 1px 描边恒可见）
 	var bar_bg := StyleBoxFlat.new()
 	bar_bg.bg_color = Color(0.13, 0.14, 0.18, 0.92)
+	bar_bg.border_color = PopPalette.INK
+	bar_bg.set_border_width_all(1)
 	bar_bg.corner_radius_top_left = 8
 	bar_bg.corner_radius_top_right = 8
 	bar_bg.corner_radius_bottom_left = 8

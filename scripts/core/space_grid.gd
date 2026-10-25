@@ -23,7 +23,10 @@
 # 窗口=单次同步调用）；C++ 另有纯几何 indices 口（PackedInt32Array 快照索引）供对拍；
 # ④ 扩展缺失/加载失败（.gdextension 未被编辑器扫描入 .godot/extension_list.cfg——
 # 原生工具链探索 §5 坑）时 _native_on 恒 false 自动回落 GDScript 路径，无崩溃面。
-# live 三查询（circle/nearest/arc）不走原生，口径不动。
+# R294 查询下沉第二刀：live nearest/arc 也走原生（query_nearest_nodes/query_arc_nodes
+# 两口——候选序=覆盖格行主序×插入序 CSR 镜像，精判逐候选读 live 位与 GDScript 原体
+# 逐位对齐，等价性由 qa_r294 P0/r239 T5 两臂对拍锁定）；query_circle 仍走 GDScript，
+# 口径不动。
 class_name SpaceGrid
 extends RefCounted
 
@@ -217,6 +220,17 @@ func query_circle(pos: Vector2, radius: float) -> Array[Node2D]:
 func query_nearest(pos: Vector2, radius: float, exclude: Node2D) -> Node2D:
 	# 折射寻的/索敌：radius 范围内最近实体（exclude 排除原目标；空返回 null）。
 	# R231 刀A：半径常量口径同 query_circle；live 读不动。
+	# R294 查询下沉：原生分支（_native_on 时惰性 feed_snapshot 后调原生口；精判逐候选
+	# live 位与下方 GDScript 原体同口径）。
+	# 缓冲别名契约：GDScript 臂返共享 _query_buffer（与 query_circle 共享）、原生臂返
+	# 新建数组——返回值不得跨嵌套同网格查询持有。
+	if _native_on:
+		if exclude != null and not is_instance_valid(exclude):
+			exclude = null   # freed 实参过原生绑定会 SCRIPT ERROR 中止调用方——两臂归一
+		if _nat_dirty:
+			_native_obj.feed_snapshot(_nat_cells, _nat_pos)
+			_nat_dirty = false
+		return _native_obj.query_nearest_nodes(_snap_items, pos, radius, exclude)
 	var best: Node2D = null
 	var best_d := INF
 	var mr := max_entity_radius()
@@ -236,6 +250,15 @@ func query_nearest(pos: Vector2, radius: float, exclude: Node2D) -> Node2D:
 func query_arc(pos: Vector2, radius: float, dir_from: float, half_arc: float) -> Array[Node2D]:
 	# 挥斩扇形：radius 圆内且相对 dir_from 的方位角 ∈ [−half_arc, +half_arc]。
 	# R231 刀A：半径常量口径；live 读不动（arc_slash 消弹 ② 相位口径不变）。
+	# R294 查询下沉：原生分支（候选序=覆盖格行主序×插入序，精判 live 位/角度门与
+	# 下方 GDScript 原体逐位同式——原生臂返回新建类型化数组）。
+	# 缓冲别名契约：GDScript 臂返共享 _query_buffer（与 query_circle 共享）、原生臂返
+	# 新建数组——返回值不得跨嵌套同网格查询持有。
+	if _native_on:
+		if _nat_dirty:
+			_native_obj.feed_snapshot(_nat_cells, _nat_pos)
+			_nat_dirty = false
+		return _native_obj.query_arc_nodes(_snap_items, pos, radius, dir_from, half_arc)
 	_query_buffer.clear()
 	var mr := max_entity_radius()
 	for idx in _cells_in_range(pos, radius):

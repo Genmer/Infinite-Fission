@@ -259,17 +259,24 @@ func _a3_soak() -> void:
 		"hits %d→%d" % [hits0, int((pool.stats())["hits"])])
 	_check("a3.5 soak 期运行期实例化恒 0（projectile 池直读）",
 		int((pool.stats())["runtime_instantiates"]) == ri0, "ri=%d" % int((pool.stats())["runtime_instantiates"]))
-	# lazy 口真实流量证明：空闲栈存在留桶件（parent != pool 根 ∧ 不可见）
-	var parked := 0
-	var parked_invisible := true
+	# lazy 口真实流量证明：R294 eligible 弹根恒池根（boost 开不 place——release 件
+	# 恒在池根零 reparent churn；旧「留桶」口径已废，真实流量由上方 hits 增量证明）。
+	# 空闲栈全部在池根 + 不可见（不绘不断批）。
+	var at_root := 0
+	var free_n := 0
+	var free_invisible := true
 	for n in pool._free_list:
 		var node := n as Node2D
-		if node != null and node.get_parent() != pool:
-			parked += 1
-			if node.visible:
-				parked_invisible = false
-	_check("a3.5 lazy 口真实流量（空闲栈存在留桶件 >0）", parked > 0, "parked=%d" % parked)
-	_check("a3.5 留桶空闲件全部不可见（不绘不断批）", parked_invisible, "parked=%d" % parked)
+		if node == null:
+			continue
+		free_n += 1
+		if node.get_parent() == pool:
+			at_root += 1
+		if node.visible:
+			free_invisible = false
+	_check("a3.5 release 件恒池根（R294 弹根恒池根——零 reparent churn）",
+		free_n > 0 and at_root == free_n, "at_root=%d/%d" % [at_root, free_n])
+	_check("a3.5 空闲件全部不可见（不绘不断批）", free_invisible, "free=%d" % free_n)
 	_check("a3.5 soak 末仍在 PLAYING（会话保活）", int(_gl.state) == GameConst.GameStatus.PLAYING,
 		"state=%d" % int(_gl.state))
 

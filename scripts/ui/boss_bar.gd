@@ -26,11 +26,15 @@ var _poise_style: StyleBoxFlat = null
 var _ghost_fill: Panel = null                 # E6 白色残影段（本次掉血量速读）
 var _last_pct: float = 1.0                    # E6 上一帧 HP 比例（掉血检测）
 
-const BAR_SIZE := Vector2(560.0, 18.0)
+const BAR_SIZE := Vector2(560.0, 24.0)   # R294 细条抬厚 18→24（bar 底 178+poise 底 189 < TB 让位 y190）
 const BAR_POS := Vector2(80.0, 154.0)
 const BANNER_TIME := 2.2                      # 预警横幅展示时长 s
 const BANNER_FADE := 0.35                     # 末段淡出 s
 const HURT_FLASH_TIME := 0.12                 # E6 受击白闪时长 s
+
+# ── R294 降档画布 CanvasLayer 补偿（同 hud.gd——BAR 560 宽 > 540 画布，无补偿必右溢） ──
+var _boost_scale: float = 1.0                 # 当前层补偿比例（1=未补偿；_apply_safe_area 换算用）
+var _boost_canvas: Vector2 = Vector2.ZERO     # 补偿画布域缓存（Root 尺寸托底用）
 
 
 func _ready() -> void:
@@ -42,7 +46,7 @@ func _ready() -> void:
 	_apply_safe_area()
 	if SafeAreaHelper.enabled(get_window()):          # 守卫外恒零→零协程悬挂（headless 全绿面）
 		_apply_safe_area_deferred()                # 真值环境延迟重读（SafeAreaHelper 契约）
-	SafeAreaHelper.bind_reread(get_window(), _apply_safe_area)
+	SafeAreaHelper.bind_reread(get_window(), _on_window_reread)
 	EventBus.boss_spawned.connect(_on_boss_spawned)
 	EventBus.enemy_killed.connect(_on_enemy_killed)
 	EventBus.state_changed.connect(_on_state_changed)
@@ -53,11 +57,44 @@ func _apply_safe_area() -> void:
 	# R195 安全区应用（消费式契约=SafeAreaHelper.insets 注释）：根 FULL_RECT
 	# offset 左/上取正、右/下取负；血条组左上锚随根让位，banner 全宽拉伸随根域。
 	# 仅 realize/size_changed/焦点事件驱动，非每帧路径（R188 纪律）。
+	# R294：insets 是画布 px，层补偿下 Root 位移/尺寸是设计 px——×(1/scale) 换算；
+	# 补偿态 FULL_RECT 锚式尺寸会缩回画布域，Root 须显式铺设计域（画布÷scale——
+	# banner 全宽锚随 Root 满画布宽；custom_minimum_size 不上抬锚式尺寸，4.3 实测）。
 	var ins := SafeAreaHelper.insets(get_window())
-	_root.offset_left = ins.position.x
-	_root.offset_top = ins.position.y
-	_root.offset_right = -ins.size.x
-	_root.offset_bottom = -ins.size.y
+	var k := 1.0 / _boost_scale if _boost_scale > 0.0 else 1.0
+	_root.offset_left = ins.position.x * k
+	_root.offset_top = ins.position.y * k
+	_root.offset_right = -ins.size.x * k
+	_root.offset_bottom = -ins.size.y * k
+	if _boost_scale > 0.0 and not is_equal_approx(_boost_scale, 1.0):
+		_root.position = Vector2(ins.position.x * k, ins.position.y * k)
+		_root.size = _boost_canvas / _boost_scale - Vector2(
+			(ins.position.x + ins.size.x) * k, (ins.position.y + ins.size.y) * k)
+
+
+func _on_window_reread() -> void:
+	# R294 修轮：窗口事件链先刷补偿画布快照再放安全区（直调路径信任传入画布——与
+	# hud 同款，r294_ui_fix c2 注入臂契约 + r289_r2 540 视口双绿锚）。
+	if _boost_scale > 0.0 and not is_equal_approx(_boost_scale, 1.0) \
+			and get_window() != null and _root != null:
+		var live := Vector2(SafeAreaHelper.canvas_size(get_window()))
+		if live.x > 0.0 and live != _boost_canvas:
+			_boost_canvas = live
+			_root.custom_minimum_size = live / _boost_scale
+	_apply_safe_area()
+
+
+func _apply_boost_canvas(p_canvas: Vector2, p_scale: float) -> void:
+	# R294 boost 应用器调口（生产=canvas_size() 真值、测试=注入）。层补偿：scale≠1 时
+	# 720 设计域（BAR_POS/BAR_SIZE/fill 几何零改动）映回画布宽，Root 显式铺画布÷t.z；
+	# scale==1 复位锚式 FULL_RECT。幂等。
+	_boost_scale = p_scale
+	_boost_canvas = p_canvas
+	var on := p_scale > 0.0 and not is_equal_approx(p_scale, 1.0)
+	scale = Vector2(p_scale, p_scale) if on else Vector2.ONE
+	if _root != null:
+		_root.custom_minimum_size = (p_canvas / p_scale) if on else Vector2.ZERO
+	_apply_safe_area()
 
 
 func _apply_safe_area_deferred() -> void:
@@ -110,7 +147,7 @@ func tick(p_raw_delta: float) -> void:
 		_poise_fill.visible = pmax > 0.0
 		if pmax > 0.0:
 			var pratio := clampf(float(boss.get("poise")) / pmax, 0.0, 1.0)
-			_poise_fill.size = Vector2(BAR_SIZE.x * 0.6 * pratio, 5.0)
+			_poise_fill.size = Vector2(BAR_SIZE.x * 0.6 * pratio, 8.0)   # R294 细条抬厚 5→8
 	if _banner_left > 0.0:
 		_banner_left = maxf(_banner_left - p_raw_delta, 0.0)
 		if _banner_left <= 0.0:
@@ -237,8 +274,8 @@ func _build_ui() -> void:
 	_poise_style.bg_color = PopPalette.XP
 	_poise_style.set_corner_radius_all(4)
 	_poise_fill.add_theme_stylebox_override("panel", _poise_style)
-	_poise_fill.position = BAR_POS + Vector2(0.0, BAR_SIZE.y + 7.0)
-	_poise_fill.size = Vector2(0.0, 5.0)
+	_poise_fill.position = BAR_POS + Vector2(0.0, BAR_SIZE.y + 3.0)   # 底沿 189 < TB 让位 y190（7px 档抬厚后越界 3px）
+	_poise_fill.size = Vector2(0.0, 8.0)          # R294 同 tick 口径（首帧前一致）
 	_poise_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_poise_fill)
 

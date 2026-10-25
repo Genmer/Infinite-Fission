@@ -3841,6 +3841,13 @@ func _apply_boost_resolution() -> void:
 	var win := get_window()
 	if win != null:
 		win.content_scale_size = Vector2i(int(t.x), int(t.y))
+		# R294：写 content_scale_size 同分支给两 HUD 层补画布域补偿（540/612 降档下 720
+		# 设计域逐位映回画布；notch0 复位臂 scale=1+minimum 清零——两 HUD 类同款调口）。
+		var canvas := Vector2(SafeAreaHelper.canvas_size(win))
+		if hud != null:
+			hud._apply_boost_canvas(canvas, t.z)
+		if boss_bar != null:
+			boss_bar._apply_boost_canvas(canvas, t.z)
 	if camera != null:
 		camera.zoom = Vector2(t.z, t.z)
 	_boost_applied_notch = notch
