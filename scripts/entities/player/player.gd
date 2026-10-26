@@ -1724,6 +1724,11 @@ func add_fallback_atk(p_pct: float) -> void:
 	_apply_resonance(-1)
 
 
+func global_atk_pct() -> float:
+	# 构筑详情读口：全武器攻击合成终值（与 meta_atk_pct 三注入点同式——局外养成+角色修正+局内应急累计）
+	return Meta.atk_pct() + character_atk_pct + run_fallback_atk_pct
+
+
 func enable_sublime() -> void:
 	# 升华统一入口（卡系统唯一授予口；幂等——已升华零副作用）。内部置位后按角色分发
 	# 初始化：fission 走替代分支含追溯回填（本局已击杀 ×0.5 折层，帽 500——「晚抽不亏」）；

@@ -307,7 +307,7 @@ func _rebuild_details() -> void:
 	# 个人所有属性」）：全局三行 + 武器侧（暴击率/暴伤/穿透/间隔）见各武器区块头行
 	var pstats := Panel.new()
 	pstats.add_theme_stylebox_override("panel", StickerTheme.panel_style(12.0, 3, false))
-	pstats.custom_minimum_size = Vector2(576.0, 110.0)
+	pstats.custom_minimum_size = Vector2(576.0, 130.0)
 	pstats.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pstats.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var ptitle := Label.new()
@@ -352,10 +352,28 @@ func _rebuild_details() -> void:
 	prow3.size = Vector2(552.0, 20.0)
 	prow3.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pstats.add_child(prow3)
+	# R295 全武器攻击行（用户反馈「全武器攻击总共加了多少，构筑详情没写」——R70 技能急速同款）：
+	# 终值与分项同屏（局内=终值−养成−角色，与 player.global_atk_pct 三注入点同式）
+	var prow4 := Label.new()
+	StickerTheme.label_sticker(prow4, 15, PopPalette.INK, 0, Color.WHITE, true)
+	if _player_ref.has_method("global_atk_pct"):
+		var atk_total: float = float(_player_ref.call("global_atk_pct"))
+		var atk_meta: float = float(Meta.atk_pct())
+		var atk_char_v: Variant = _player_ref.get("character_atk_pct")
+		var atk_char: float = float(atk_char_v) if atk_char_v != null else 0.0
+		prow4.text = "全武器攻击 +%.1f%%（养成+%.1f 角色+%.1f 局内+%.1f）" % [
+			atk_total * 100.0, atk_meta * 100.0, atk_char * 100.0,
+			(atk_total - atk_meta - atk_char) * 100.0]
+	else:
+		prow4.text = "全武器攻击 +0.0%"
+	prow4.position = Vector2(12.0, 90.0)
+	prow4.size = Vector2(552.0, 20.0)
+	prow4.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pstats.add_child(prow4)
 	var pnote := Label.new()
 	StickerTheme.label_sticker(pnote, 13, PopPalette.INK_SOFT)
 	pnote.text = "暴击率 / 爆伤 / 穿透（贯穿敌人数）/ 出招间隔 随每把武器独立生效——见下方各武器区块"
-	pnote.position = Vector2(12.0, 90.0)
+	pnote.position = Vector2(12.0, 110.0)
 	pnote.size = Vector2(552.0, 16.0)
 	pnote.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pstats.add_child(pnote)
