@@ -258,3 +258,4 @@
 [qa_r294_ui_fix] EXIT=0 | 验收汇总：269/269 通过
 [qa_r294_w9core] EXIT=0 | 验收汇总：35/35 通过
 [qa_r295_atktotal] EXIT=0 | 验收汇总：9/9 通过
+[qa_r296_splash] EXIT=0 | 验收汇总：6/6 通过

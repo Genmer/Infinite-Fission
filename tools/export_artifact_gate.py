@@ -76,14 +76,15 @@ GATED_GDC_CHAIN = [
     "assets/scripts/ui/theme.gdc",
     "assets/scripts/ui/palette.gdc",
 ]
-# A9 启动器贴图 3+1 张（.import 在包 + .ctex 计数基线；全仓被导入贴图现值恰 4 张）
+# A9 启动器贴图 3+1+1 张（.import 在包 + .ctex 计数基线；全仓被导入贴图现值恰 5 张——R296 splash_432 入列）
 LAUNCHER_IMPORTS = [
     "assets/assets/icons/icon_192.png.import",
     "assets/assets/icons/icon_bg_432.png.import",
     "assets/assets/icons/icon_fg_432.png.import",
+    "assets/assets/icons/splash_432.png.import",
     "assets/design_sheet.png.import",
 ]
-LAUNCHER_CTEX_COUNT = 4
+LAUNCHER_CTEX_COUNT = 5
 
 # 锚定式正则（aapt2 dump xmltree 实测行格式，行尾精确值——禁宽松 .* 版；
 # re.M 必带：对整段 stdout 检索，$ 须按"行尾"语义）

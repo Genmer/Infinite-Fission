@@ -119,12 +119,26 @@ def make_bg_432():
     return img.resize((432, 432), Image.LANCZOS)
 
 
+def make_splash_432():
+    """432×432 启动闪屏（R296）：藏青底 + 大号母题（无自适应图标安全区约束，构图放大）。"""
+    size = 432 * SS
+    img = _bg_base(size).convert("RGB")
+    draw = ImageDraw.Draw(img)
+    c = size / 2.0
+    _draw_motif(
+        draw, c,
+        player_r=52 * SS, orbit_r=112 * SS, dot_r=19 * SS, ring_w=3 * SS,
+    )
+    return img.resize((432, 432), Image.LANCZOS)
+
+
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     jobs = (
         ("icon_192.png", make_main_192()),
         ("icon_fg_432.png", make_fg_432()),
         ("icon_bg_432.png", make_bg_432()),
+        ("splash_432.png", make_splash_432()),
     )
     for name, img in jobs:
         path = os.path.join(OUT_DIR, name)

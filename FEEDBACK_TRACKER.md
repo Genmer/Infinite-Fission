@@ -2155,3 +2155,10 @@
 - **实施（2026-10-26）**：player.gd 新增 `global_atk_pct()` 读口（与三注入点同式）；pause_overlay.gd 个人属性区第 4 行「全武器攻击 +T%（养成+A 角色+B 局内+C）」（局内=终值−养成−角色；has_method 守卫桩玩家回退 +0.0%）+pstats 高 110→130。
 - **测试**：qa_r295_atktotal 9/9（裸 Player+PauseOverlay 直挂、EventBus 真链 PAUSED 开详情、分项相对 Meta.atk_pct 运行时真值断言〔R270 盘档毒先例——不假设 0〕、add_fallback_atk 真实授予口叠加+toggle 重建随动）；回归 verify_feedback 685/0+menuscope 21/21+r292qa 47/47。
 - **vc94 真机验收**：暂停→构筑详情→个人属性第 4 行应见「全武器攻击 +X%（养成+… 角色+… 局内+…）」，局内段随应急强化卡/保底转化实时累计。
+
+## R296 用户反馈（2026-10-26，vc94 验收间隙）
+- **反馈**：「启动页面是游戏引擎的图标换成我们自己的图标吧」——Android 启动瞬间的 Godot 引擎默认机器人闪屏（project.godot 的 boot_splash/image 从未设置；config/icon 同样未设=桌面窗口也是默认图标；Android 启动器图标 R194 起已是自有资产不受影响）。
+- **分诊**：game-dev-auto → 档位 0（配置+资产生成，无机制改动）。
+- **实施（2026-10-26）**：make_icon.py 新增 make_splash_432()（藏青径向底+大号轨道母题，同构图函数同源，432×432）→ project.godot 接 boot_splash（show_image/image/bg_color=藏青(50,81,107)/use_filter）+config/icon=icon_192（桌面窗口）；A9 门禁锚 4→5 抬锚（脚本注释要求的配套动作）。
+- **测试**：qa_r296_splash 6/6（boot_splash 三键+config/icon+文件在盘+纹理 432×432 可载+底色=藏青主色）；出包门禁 A9 5 张 .import+.ctex 验证（vc95 包上）。
+- **vc95 真机验收**：冷启动首屏应见藏青底+白玩家圆+轨道蓝点闪屏（替代引擎机器人）；启动器图标不变（本就自有）。
