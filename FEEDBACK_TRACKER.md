@@ -2162,3 +2162,4 @@
 - **实施（2026-10-26）**：make_icon.py 新增 make_splash_432()（藏青径向底+大号轨道母题，同构图函数同源，432×432）→ project.godot 接 boot_splash（show_image/image/bg_color=藏青(50,81,107)/use_filter）+config/icon=icon_192（桌面窗口）；A9 门禁锚 4→5 抬锚（脚本注释要求的配套动作）。
 - **测试**：qa_r296_splash 6/6（boot_splash 三键+config/icon+文件在盘+纹理 432×432 可载+底色=藏青主色）；出包门禁 A9 5 张 .import+.ctex 验证（vc95 包上）。
 - **vc95 真机验收**：冷启动首屏应见藏青底+白玩家圆+轨道蓝点闪屏（替代引擎机器人）；启动器图标不变（本就自有）。
+- **R296 修轮（包瘦身——历史泄漏定谳）**：完整门禁跑 vc95 首版 A9 红（ctex=36）→ 定谳 docs/qa/r255-play 31 张 QA 截图被导入扫描成资源、all_resources 模式整族入包——**回溯 vc93 包实测 ctex=35/798 条/36.6MB 同样混入**（R294 工作流期导入扫描即开始；出包脚本内置 13 项不含 A9 全检故未红，vc95 起完整门禁复归出包流程）。修=export_presets exclude_filter+="docs/*"+删 docs 下 32 个散装 .import（含 design_sheet——R264 起住 docs/ 且零运行时引用）+A9 锚回落 4（三图标+闪屏）。新 vc95=v0.1.94 重导（同号覆写，R285 先例）：**完整门禁 GREEN 17 项 0 FAIL、4 ctex/704 条、33.9MB**（较 vc93 瘦 2.7MB=截图族净重）。经验：**每次出包必须跑完整 export_artifact_gate.py**（内置 13 项是子集）；--import/全量扫描后 docs 族必须被 exclude 挡住。
