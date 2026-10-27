@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"MEC_BULLET_PARRY"
 display_name = "弹反刀意"
-description = "近战武器格挡子弹概率 +8%（基础 30%），可叠 3 层"
+description = "近战武器格挡子弹概率 +8%（基础 30%），可叠 3 层；叠满 3 层全部 ×1.6 质变，此后每层仍递增"
 pool = 0
 pool_id = &"add_block"
 effect_id = &"EF_STAT"

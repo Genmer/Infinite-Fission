@@ -405,9 +405,9 @@ func _test_a10_spell_ring() -> void:
 		"dodge %d→%d" % [dodge1, _dodge_count])
 
 
-# ── A12：授盾数值（帽 5 / 刷新 10s / 橙先于蓝） ───────────────────
+# ── A12：授盾数值（帽 3 / 刷新 10s / 橙先于蓝） ───────────────────
 func _test_a12_shield_values() -> void:
-	print("── A12 授盾数值：帽 5、刷新 10s、橙分支先于蓝盾 ──")
+	print("── A12 授盾数值：帽 3（R297 迁移 5→3）、刷新 10s、橙分支先于蓝盾 ──")
 	var p: Player = _gl.player
 	p.temp_shield_stacks = 0
 	p.temp_shield_left = 0.0
@@ -415,7 +415,7 @@ func _test_a12_shield_values() -> void:
 	for i in range(6):
 		p._dodge_frame_stamp = -1                 # R253 同帧合并语义——手动归零模拟跨帧逐躲
 		p._on_mine_dodged(Vector2.ZERO)
-	_check("A12-1 跨帧连躲 6 次钳 5（TEMP_SHIELD_MAX）", p.temp_shield_stacks == 5,
+	_check("A12-1 跨帧连躲 6 次钳 3（TEMP_SHIELD_MAX；R297 迁移 5→3）", p.temp_shield_stacks == 3,
 		"stacks=%d" % p.temp_shield_stacks)
 	_check("A12-2 叠层整体刷新 ≈10s（TEMP_SHIELD_TIME）", p.temp_shield_left >= 9.99,
 		"left=%.2f" % p.temp_shield_left)

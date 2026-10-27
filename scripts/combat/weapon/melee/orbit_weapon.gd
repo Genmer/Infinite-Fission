@@ -354,13 +354,15 @@ static func block_radius_for(p_level: int) -> float:
 
 func effective_slash_radius() -> float:
 	# R65 挥砍判定半径 = 逐级参数 × 巨刃乘区（MEC_GIANT_BLADE 每层 +20%）
-	# R196 ×_range_mult()：AFF_RANGE 广域印刻（W9/W13 判定半径 + 追击 leash _orbit_params
+	# R196 AFF_RANGE 广域印刻（W9/W13 判定半径 + 追击 leash _orbit_params
 	# 同源联动——判定半径经 ArcSlash.open_window 注入，本值即唯一真源）
 	# R243 ⑨：巨刃/广域乘区 helper 已上移 WeaponBase（调用点零改名——
 	# R_cleave = slash_radius_levels[L] × (1+0.2×G) × (1+Σadd_range)，公式逐位同源）
 	# R243 §7.2 尾乘 transcend.radius_mult（W9 碧涛旋舞 ×1.15；W13 无此键恒 1.0 零位移）
+	# R297：巨刃层数走 G_eff 软化、广域走 _melee_range_softmult（渐近 ×2.25——判定轴
+	# 次线性化，视觉另受 arc_slash bscale 帽管）
 	return _leveled_param("slash_radius", float(data.melee.get("slash_radius", 150.0))) \
-		* (1.0 + 0.2 * float(_giant_blade_layers())) * _range_mult() \
+		* (1.0 + 0.2 * _giant_blade_eff_layers()) * _melee_range_softmult() \
 		* _tc_mult("radius_mult", 1.0)
 
 
@@ -426,10 +428,10 @@ func _orbit_params() -> Dictionary:
 		orb_r = float(data.melee.get("orb_r", data.melee.get("orb_radius", 16.0)))
 		orbs_n = float(data.melee.get("orbs", 2))
 		phase_offset_deg = COPY_PHASE_OFFSET_DEG
-	# R196 广域印刻（AFF_RANGE / add_range 池）：环绕轨道半径 ×(1+Σadd_range)——
-	# 置于 copy 分支之后，本体与复制体同享（复制体仅锁等级成长，词条栈 copy_full
-	# 全量带入——R183 只锁等级、词条不锁口径）
-	orbit_radius *= _range_mult()
+	# R196 广域印刻（AFF_RANGE / add_range 池）：环绕轨道半径走 R297 软乘区
+	# _melee_range_softmult（渐近 ×2.25；置于 copy 分支之后，本体与复制体同享——
+	# 复制体仅锁等级成长，词条栈 copy_full 全量带入——R183 只锁等级、词条不锁口径）
+	orbit_radius *= _melee_range_softmult()
 	var hit_cd := float(data.melee.get("hit_cd", 0.5))
 	var knockback := float(data.melee.get("knockback", 40.0))
 	# 蓄能闸终值：melee.charge_gain_cd(_levels) 优先，未声明回落 hit_cd（旧数据兼容）
@@ -439,8 +441,9 @@ func _orbit_params() -> Dictionary:
 	else:
 		gain_cd = hit_cd
 	# 引爆半径改义乘区：巨刃 +15%/层（R65 视觉轴追加引爆当量轴）+ 斧形态 +15%/层
+	# R297：巨刃层数走 G_eff 软化（min(G,2)+0.4×溢出——与判定半径同轴）
 	var radius_bonus := 1.0 + OrbitField.DETONATE_RADIUS_PER_LAYER \
-		* float(_giant_blade_layers() + _trait_layers(&"MEC_ORBIT_AXE"))
+		* (_giant_blade_eff_layers() + float(_trait_layers(&"MEC_ORBIT_AXE")))
 	# R199 F04 形态乘区真源化：sword 再命中节奏 / axe 范围 / bolt 转速改读形态卡
 	# data.value（_orbit_style_value；白基准与旧硬编码同值——0.25/0.25/0.50，存量断言
 	# 零位移；金卡经 value×scale 链路与卡面一致）。次要乘区（体积/击退/转速微调/
@@ -469,7 +472,9 @@ func _orbit_params() -> Dictionary:
 	var out := {
 		# R243 §7.2 W8 苍狼啸月：orbs 终值 +transcend.orbs_bonus（+2——MEC_ORBIT_LINK
 		# 同通道加算，仅质变；未质变 _tc_mult 缺省 0.0 零位移）
-		"orbs": int(orbs_n) + orbs_bonus + _orbit_link_count()
+		# R297：谐振轨道改走折算表 _orbit_link_capped（前 2 层全值此后半值梯——
+		# 金 L6=16 到顶渐近，不再线性直触 16 帽）
+		"orbs": int(orbs_n) + orbs_bonus + _orbit_link_capped()
 			+ int(round(_tc_mult("orbs_bonus", 0.0))),
 		"orbit_radius": orbit_radius,
 		"angular_speed": angular,
@@ -492,8 +497,11 @@ func _orbit_params() -> Dictionary:
 		"effective_blade_cap": int(data.melee.get("effective_blade_cap", 8)),
 		"detonate_global_icd": float(data.melee.get("detonate_global_icd", 0.5)),
 		"style": String(style) if style != &"" else "orb",
-		"knife_scale": 1.0 + _giant_blade_value() * float(_giant_blade_layers()),
-		# R65 巨刃：刀体视觉 +value/层（R199 F01：改读 data.value——白 0.25/金 0.65 与卡面一致）
+		# R297 刀体视觉次线性：1 + v×min(L,2) + 0.5×v×max(L−2,0)（渐近无帽——金 0.65
+		# L2=2.3/L8=4.25/L12=5.55，改前 L12=8.8；白 0.25×1=1.25 存量零位移）
+		# 消费端 orbit_field 视觉帽 VISUAL_KNIFE_CAP=2.4 另行钳制
+		"knife_scale": 1.0 + _giant_blade_value() * float(mini(_giant_blade_layers(), 2)) \
+			+ 0.5 * _giant_blade_value() * float(maxi(_giant_blade_layers() - 2, 0)),
 	}
 	if _is_slash_mode() and not _is_cleave_mode():
 		# R65 W9 追击键组（R243 §2.5-3 cleave 守卫：巨斩不注入追击键——无追击刀/无 leash）
@@ -513,6 +521,37 @@ func _trait_layers(p_id: StringName) -> int:
 	return 0
 
 
+func _orbit_link_capped() -> int:
+	# R297 谐振轨道折算表（OrbitWeapon 家族本地口——W11/W12 仍走 weapon_base 原版）：
+	# extra = round(v)×min(L,2) + ceil(v/2)×max(L−2,0)。前 2 层全值，此后半值梯——
+	# 金（round 3.77=4）L1/2/3/6 = 4/8/10/16（L3 改前 12 直触 16 帽），白 L12=12。
+	if trait_stack == null:
+		return 0
+	for tb in trait_stack.traits:
+		if tb.data != null and tb.data.id == &"MEC_ORBIT_LINK":
+			var v := float(tb.data.value)
+			var l := int(tb.get("layers"))
+			return int(round(v)) * mini(l, 2) + int(ceil(v * 0.5)) * maxi(l - 2, 0)
+	return 0
+
+
+func _melee_range_softmult() -> float:
+	# R297 近战范围软乘区（OrbitWeapon 家族本地口——W11/W12 仍走 weapon_base 线性版）：
+	# 1 + x/(1+0.8x)，x = Σadd_range。渐近 ×2.25 无硬帽（3 白 0.54→1.377、金极值
+	# 2.246→1.803——环半径极端 389px→216px）。
+	if trait_stack == null:
+		return 1.0
+	var x := float(trait_stack.aggregate_panel().get("add_range", 0.0))
+	return 1.0 + x / (1.0 + 0.8 * x)
+
+
+func _giant_blade_eff_layers() -> float:
+	# R297 巨刃软化层数：G_eff = min(G,2)+0.4×max(G−2,0)（前 2 层全值，此后 0.4 值梯；
+	# G=6 → 3.6，半径乘区 1.72 vs 原 2.2）。刀体视觉另受 orbit_field VISUAL_KNIFE_CAP。
+	var g := float(_giant_blade_layers())
+	return minf(g, 2.0) + 0.4 * maxf(g - 2.0, 0.0)
+
+
 func _is_summon_copy() -> bool:
 	# R183 副本身份判定（player.gd _summon_copies 独立数组通道——homing_weapon 同款）
 	if player == null or not is_instance_valid(player):
@@ -529,11 +568,14 @@ func _crit_mass_mult_bonus() -> float:
 	# MEC_CRITICAL_MASS「临界质量」引爆倍率加算（每层 +data.value；缺省 0——卡未挂/桩
 	# 夹具零声明不失能）。消费点在 _orbit_params detonate_mult 键——refresh_orbit_field
 	# 重铺即生效（挂卡即时口径，同 MEC_KNOCK add_knock 平加池先例）。
+	# R297 次线性：v×min(L,4)+0.4×v×max(L−4,0)（v=1.0：4 层 +4.0、8 层 +5.6——改前 8.0）。
 	if trait_stack == null:
 		return 0.0
 	for tb in trait_stack.traits:
 		if tb.data != null and tb.data.id == &"MEC_CRITICAL_MASS":
-			return float(tb.data.value) * float(tb.get("layers"))
+			var v := float(tb.data.value)
+			var l := int(tb.get("layers"))
+			return v * float(mini(l, 4)) + 0.4 * v * float(maxi(l - 4, 0))
 	return 0.0
 
 

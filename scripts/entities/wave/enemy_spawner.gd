@@ -30,6 +30,24 @@ var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var difficulty: int = 0                         # R72 难度档（GameLoop 开局注入；0=普通）
 var queue_rejected: int = 0                    # R188 档3：高水位拒收累计（DebugStats 同步计数）
 var _queue_warned: bool = false                # R188 档3：高水位一次告警闸（回落重臂，不刷屏）
+var _player_ref: WeakRef = null                # R297 构筑强度感知注入（GameLoop 装配点 set_player；
+                                               # 弱引用——局清/换局不持强引用，调用处守卫有效性）
+
+
+func set_player(p_player: Variant) -> void:
+	# R297 C6：显式注入通道（无每帧 group 查找成本）；测试可注桩（消费侧 has_method 守卫）
+	_player_ref = weakref(p_player) if p_player != null else null
+
+
+func _sense_hp_mult() -> float:
+	# R297 T2 构筑强度感知 HP 软乘区：g=global_atk_pct()（养成+角色+局内应急合成读口）→
+	# ×(1+0.6×ln(1+max(g,0)))，ln 渐进无帽（g=0.5→1.24 / g=2→1.66 / g=10→2.44）；
+	# 无 player 引用（未注入/已释放/桩无读口）时恒 1.0 直通（回归门）
+	var pl: Variant = _player_ref.get_ref() if _player_ref != null else null
+	if pl == null or not is_instance_valid(pl) or not pl.has_method(&"global_atk_pct"):
+		return 1.0
+	var g := maxf(float(pl.call(&"global_atk_pct")), 0.0)
+	return 1.0 + 0.6 * log(1.0 + g)
 
 
 func _ready() -> void:
@@ -126,6 +144,11 @@ func tick(p_game_delta: float, p_grid: SpaceGrid) -> void:
 		enemy.max_hp = enemy.max_hp * 1.2 * GameConst.difficulty_hp_mult(difficulty)
 		enemy.hp = enemy.max_hp
 		enemy.contact_dmg = enemy.contact_dmg * 1.2 * GameConst.difficulty_dmg_mult(difficulty)
+		# R297 T2 构筑强度感知 HP 软乘区（只乘 HP 不乘攻——玩家越强敌越厚，节奏对冲）
+		var sense := _sense_hp_mult()
+		if sense != 1.0:
+			enemy.max_hp = enemy.max_hp * sense
+			enemy.hp = enemy.max_hp
 		# R188 档3：深层无尽「变强不变多」乘区（WaveDirector count 钳 ≤200 溢出转乘区，
 		# "pressure" 键随生成请求下发；总血量预算守恒、攻击 √p 折算防单触秒杀）。
 		# 召唤请求（enemy 侧 enqueue）不携带该键 → 天然不受影响

@@ -459,7 +459,7 @@ func _group_f_mult_order() -> void:
 		ok13 and ok9 and absf(r13 - 228.0) < 0.01 and absf(r9 - 276.0) < 0.01
 			and r13 < r9,
 		"w13=%s w9=%s" % [str(r13), str(r9)])
-	# F2 广域 ×1.18：W13 L5 190×1.18=224.2 < W9 L5 230×1.18=271.4
+	# F2 广域 ×1.15734（R297 软乘区迁移）：W13 L5 190×softmult(0.18)=219.90 < W9 L5 230×=266.19
 	var w13r := _fresh_w13()
 	var ok13r: bool = w13r != null and _attach_by_id(w13r, &"AFF_RANGE")
 	w13r.level = 5
@@ -468,11 +468,11 @@ func _group_f_mult_order() -> void:
 	var ok9r: bool = w9r != null and _attach_by_id(w9r, &"AFF_RANGE")
 	w9r.level = 5
 	var rr9: float = w9r.effective_slash_radius() if w9r != null else -1.0
-	_check("F2 广域 ×1.18 序保持（W13 L5 224.2 < W9 L5 271.4）",
-		ok13r and ok9r and absf(rr13 - 224.2) < 0.05 and absf(rr9 - 271.4) < 0.05
+	_check("F2 广域 softmult(0.18) 序保持（R297：W13 L5 219.90 < W9 L5 266.19）",
+		ok13r and ok9r and absf(rr13 - 219.90) < 0.05 and absf(rr9 - 266.19) < 0.05
 			and rr13 < rr9,
 		"w13=%s w9=%s" % [str(rr13), str(rr9)])
-	# F3 双乘极端序：W13 L5 190×1.2×1.18=269.04 < W9 230×1.2×1.18=325.68
+	# F3 双乘极端序（R297 迁移）：W13 L5 190×1.2×softmult(0.18)=263.87 < W9 230×1.2×=319.43
 	var w13d := _fresh_w13()
 	var ok13d1: bool = w13d != null and _attach_by_id(w13d, &"MEC_GIANT_BLADE")
 	var ok13d2: bool = ok13d1 and _attach_by_id(w13d, &"AFF_RANGE")
@@ -483,9 +483,9 @@ func _group_f_mult_order() -> void:
 	var ok9d2: bool = ok9d1 and _attach_by_id(w9d, &"AFF_RANGE")
 	w9d.level = 5
 	var rd9: float = w9d.effective_slash_radius() if w9d != null else -1.0
-	_check("F3 双乘序保持（巨刃+广域 W13 L5 269.04 < W9 325.68——同乘区序不破）",
-		ok13d2 and ok9d2 and absf(rd13 - 269.04) < 0.05
-			and absf(rd9 - 325.68) < 0.05 and rd13 < rd9,
+	_check("F3 双乘序保持（R297：巨刃+广域 W13 L5 263.87 < W9 319.43——同乘区序不破）",
+		ok13d2 and ok9d2 and absf(rd13 - 263.87) < 0.05
+			and absf(rd9 - 319.43) < 0.05 and rd13 < rd9,
 		"w13=%s w9=%s" % [str(rd13), str(rd9)])
 
 

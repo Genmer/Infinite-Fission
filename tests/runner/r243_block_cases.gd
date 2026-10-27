@@ -27,7 +27,7 @@ const EXPECTED_TOTAL := 32
 const DT := 1.0 / 120.0
 const MAIN_SCENE := "res://scenes/main.tscn"
 const CARD_ID := &"MEC_BULLET_PARRY"
-const CARD_DESC := "近战武器格挡子弹概率 +8%（基础 30%），可叠 3 层"
+const CARD_DESC := "近战武器格挡子弹概率 +8%（基础 30%），可叠 3 层；叠满 3 层全部 ×1.6 质变，此后每层仍递增"   # R297 迁移：C4 池口径文案同步（主会话授权）
 
 var tree: SceneTree
 var _pass: int = 0

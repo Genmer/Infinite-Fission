@@ -188,13 +188,13 @@ func _test_4_h2_fallback_banner() -> void:
 	print("── ④ H2 栈满降级横幅（原静默替换） ──")
 	var p := _gl.player
 	var w1: WeaponBase = p.weapon_slots[0]
-	var prefill := _pick_prefill_ids(12)
-	if prefill.size() < 12:
-		_check("④a 前置：ADD 池可取 12 种类", false, "n=%d" % prefill.size())
+	var prefill := _pick_prefill_ids(16)
+	if prefill.size() < 16:
+		_check("④a 前置：ADD 池可取 16 种类（R297 帽迁移 12→16）", false, "n=%d" % prefill.size())
 		return
 	for tid in prefill:
 		w1.attach_trait(_gl.registry.get_trait(tid).duplicate() as TraitData)
-	_check("④a W1 栈 12 种类帽满", w1.trait_stack.size() == 12,
+	_check("④a W1 栈 16 种类帽满（R297 迁移）", w1.trait_stack.size() == 16,
 		"size=%d" % w1.trait_stack.size())
 	# R262d 迁移：fb 走全局授予（player.add_fallback_atk 全武器累计）——原「落 w1/下一
 	# 空位武器栈」口径退役；MEC_SHIELD 蓝卡（rarity=1）转化值=5%×1.4=7%

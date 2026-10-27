@@ -370,13 +370,14 @@ func _test_w9_chaser() -> void:
 	_check("刀数量：谐振轨道 ×2 → 3 刀（挂载即聚合直读重铺）",
 		w9.orbit_field != null and w9.orbit_field.orbs == 3,
 		"orbs=%d" % (w9.orbit_field.orbs if w9.orbit_field != null else -1))
-	# R69 品质梯：金卡第 3 层（LOCAL 取优 value 1.45×2.6=3.77 → round 4 ×3 层 = +12）
+	# R69 品质梯（R297 折算表迁移）：金卡第 3 层（LOCAL 取优 value 1.45×2.6=3.77 →
+	# round 4 ×min(3,2) + ceil(3.77/2)=2 ×(3−2) = 10，基 1 刀 → 11 刀；改前线性 4×3=12 → 13）
 	var link_gold: TraitData = link.duplicate()
 	link_gold.rarity = 3
 	link_gold.value = 1.45 * 2.6
 	w9.attach_trait(link_gold)
-	_check("刀数量：金卡取优梯 ×3 层 → 基1 + round(3.77)×3 = 13 刀",
-		w9.orbit_field != null and w9.orbit_field.orbs == 13,
+	_check("刀数量：金卡取优梯 ×3 层 → 基1 + 4×2 + 2×1 = 11 刀（R297 折算表）",
+		w9.orbit_field != null and w9.orbit_field.orbs == 11,
 		"orbs=%d" % (w9.orbit_field.orbs if w9.orbit_field != null else -1))
 	# ⑥ 大小轴：巨刃 ×1 → 判定 ×1.2 / 刀体视觉 ×1.25
 	w9.attach_trait(_gl.registry.get_trait(&"MEC_GIANT_BLADE"))

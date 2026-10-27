@@ -302,8 +302,8 @@ func _test_3_invalidation() -> void:
 	td3.condition = {"condition_id": GameConst.ConditionId.NONE, "params": {}}
 	stack.attach(td3)
 	var third := _collect_with(stack, true, tctx)
-	_check("③取优换定义后新值 1.1 可见（失效面③覆盖）", third.size() == 2
-		and is_equal_approx(float(third[1]["contrib"]), 1.1), _pools_dump(third))
+	_check("③取优换定义后新值 1.1×(1+0.15×(2−1))=1.265 可见（失效面③覆盖；R297 迁移：MULT 层边际）", third.size() == 2
+		and is_equal_approx(float(third[1]["contrib"]), 1.1 * 1.15), _pools_dump(third))
 
 
 # ── ④ 帧稳定条件跨帧变化 ──────────────────────────────────────────

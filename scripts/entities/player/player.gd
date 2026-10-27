@@ -226,6 +226,7 @@ var shield_ready: bool = false
 var shield_layers: int = 0                     # 二cv#1：词条当前总层数（HUD 护盾条「X N」读数源——
                                                # 原层数只折叠进充能间隔即丢弃，玩家无从得知叠了几层）
 var _shield_units: Dictionary = {}             # R253 独立计时单元表（uid → {interval,timer,ready,layers}）
+var _shield_tokens: float = SHIELD_TOKEN_CAP   # R297 全局格挡令牌桶（多盾交错 >2/s 超出部分漏出承伤）
 var _shield_pulse_left: float = 0.0            # 格挡扩散脉冲剩余（表现层）
 # 二db 橙盾（躲爆奖励）：敌方爆炸（地雷/自爆虫/闪现爆/法术圈）未伤人 → mine_dodged → +1 层，全盾 10s 刷新
 # （可叠至上限；每层挡下一次接触伤害——先于蓝盾消耗，临时过期资源先用先消）
@@ -268,7 +269,9 @@ const SHIELD_RING_R := 46.0                    # 力场环贴图基准半径 px�
 # 二db 橙盾参数（用户口径：躲过敌方爆炸给 10s 临时护盾、可叠加；上限为防 boss 满场雷
 # 一次吃满滚雪球的护栏值——用户否决可放宽）
 const TEMP_SHIELD_TIME := 10.0                 # 橙盾寿命 s（每次叠层整体刷新）
-const TEMP_SHIELD_MAX := 5                     # 叠层上限
+const TEMP_SHIELD_MAX := 3                     # 叠层上限（R297 无敌链收紧 5→3）
+const SHIELD_TOKEN_RATE := 2.0                 # R297 全局格挡令牌桶回充速率 格/s（单盾 0.5s 最频恰不被卡）
+const SHIELD_TOKEN_CAP := 2.0                  # R297 桶容量（满桶起手 2 格）
 # ── P2 角色技能参数（数值真源：META_ROADMAP §5.10 角色扩展 ×2） ──
 const POISON_CLOUD_RADIUS := 300.0             # 毒云半径 px
 const POISON_CLOUD_DURATION := 6.0             # 毒云持续 s
@@ -611,6 +614,8 @@ func tick(p_game_delta: float, p_move_delta: Vector2) -> void:
 			_apply_reaper_buffs(false)
 	# 格挡力场充能（R253 独立计时：逐单元充能各自就绪——真源 _shield_units；HUD 读
 	# 视图字段由 _sync_shield_view 尾部同步；单元数 ≤ 武器槽 5，纯算术循环零分配）
+	# R297 令牌桶回充与单元无关恒走（无盾直测语境免依赖挂盾；game_delta 驱动）
+	_shield_tokens = minf(_shield_tokens + p_game_delta * SHIELD_TOKEN_RATE, SHIELD_TOKEN_CAP)
 	if not _shield_units.is_empty():
 		for k in _shield_units:
 			var u: Dictionary = _shield_units[k]
@@ -850,12 +855,16 @@ func take_contact_damage(p_dmg: float) -> void:
 		if temp_shield_stacks == 0:
 			temp_shield_left = 0.0
 		_shield_pulse_left = SHIELD_PULSE_TIME
+		# R297 保留项（C9）：橙盾是计数型资源非回充循环资源，此 0.6s 无敌帧防同帧
+		# 多源齐爆穿透全部层帽（与 R253 同帧合并口径配套）——与格挡（回充型）语义不同源
 		invuln_left = GameConfig.balance.contact_tick if GameConfig.balance != null else 0.6
 		DebugStats.count(&"orange_blocks", 1)
 		EventBus.emit_shield_blocked(global_position)
 		return
 	# 格挡力场优先（A3 §4.4 MEC_SHIELD：任一独立单元就绪即挡。R253 独立计时：消耗
 	# 「间隔最大」的就绪单元——慢盾先挡归位重充，快充盾留给高频弹幕；格挡后进入再充能）
+	# R297 全局令牌桶：就绪单元外还需令牌（每秒回 2.0、容量 2.0）——多盾交错供给 >2/s
+	# 时超出部分漏出承伤（全局格挡频率上限）；无令牌本击不格挡、单元保持就绪
 	var block_key := -1
 	var block_interval := -1.0
 	for k in _shield_units:
@@ -863,12 +872,14 @@ func take_contact_damage(p_dmg: float) -> void:
 		if u.ready and float(u.interval) > block_interval:
 			block_interval = float(u.interval)
 			block_key = k
-	if block_key >= 0:
+	if block_key >= 0 and _shield_tokens >= 1.0:
+		_shield_tokens -= 1.0
 		var bu: Dictionary = _shield_units[block_key]
 		bu.ready = false
 		bu.timer = bu.interval
 		_shield_pulse_left = SHIELD_PULSE_TIME
-		invuln_left = GameConfig.balance.contact_tick if GameConfig.balance != null else 0.6
+		# R297：格挡不再附赠无敌帧（拆除「格挡→无敌→回充→再格挡」永动环；受击/
+		# 磐岩全吸收/橙盾三处无敌帧保留）
 		DebugStats.count(&"shield_blocks", 1)      # R238：格挡计数（1Hz 行「挡N」差分——护盾效果日志可判读口）
 		EventBus.emit_shield_blocked(global_position)
 		_sync_shield_view()
@@ -928,8 +939,8 @@ func _on_mine_dodged(_p_pos: Vector2) -> void:
 
 
 func grant_temp_shield(p_silent: bool = false) -> void:
-	# R253 公开授盾口：+1 层并整体刷新 10s（帽 5）。p_silent=true 为节奏授予（金钟罩
-	# 每 30s）——不发首获教学 toast、计独立键 orange_gain_relic（判读口径与躲爆分离）；
+	# R253 公开授盾口：+1 层并整体刷新 10s（帽 3）。p_silent=true 为节奏授予（金钟罩
+	# 每 45s）——不发首获教学 toast、计独立键 orange_gain_relic（判读口径与躲爆分离）；
 	# 躲爆路径 p_silent=false 保持原 toast/计数语义。
 	if _dead:
 		return
@@ -2681,7 +2692,7 @@ var _xp_curve_cached: bool = false
 
 
 func _xp_need_for(p_level: int) -> float:
-	# 14 × lv^1.4（balance.xp_curve 真源；lv → lv+1 升级所需）
+	# 14 × lv^1.55（balance.xp_curve 真源，表缺失兜底 1.4；lv → lv+1 升级所需）
 	# R189：曲线参数首次求值时缓存（balance 表 Boot 期加载后不变，测试无运行期改表）
 	if not _xp_curve_cached:
 		_xp_curve_cached = true

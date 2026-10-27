@@ -1,0 +1,26 @@
+[gd_resource type="Resource" script_class="TraitData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/core/data/resources/trait_data.gd" id="1_td"]
+
+[resource]
+script = ExtResource("1_td")
+id = &"SYN_ARC_RESONATE"
+display_name = "链隙协鸣"
+description = "对感电目标伤害 ×1.3（与链隙电弧同池相加，雷系纵深），叠 3 层后每层继续递增"
+pool = 1
+pool_id = &"shocked_dmg"
+effect_id = &"EF_STAT"
+value = 0.3
+value2 = 0.0
+params = {}
+event_hooks = [2]
+stack_max = 3
+decay_delta = 0.0
+cap_pool_p = 1.2
+cap_local = 0.0
+inheritable = false
+proc_chance = 1.0
+cooldown = 0.0
+rarity = 2
+tags = 0
+condition = {"condition_id": 2, "params": {}}

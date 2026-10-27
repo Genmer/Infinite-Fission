@@ -235,7 +235,7 @@ func _build_details_ui() -> void:
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_details_card.add_child(hint)
 
-	# 滚动列表（5 武器 × 12 词条上限口径——超出可视高度可滚）
+	# 滚动列表（5 武器 × 16 词条上限口径（R297 12→16）——超出可视高度可滚）
 	var scroll := ScrollContainer.new()
 	scroll.name = "DetailsScroll"
 	scroll.position = Vector2(28.0, 122.0)

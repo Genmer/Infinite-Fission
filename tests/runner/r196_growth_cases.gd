@@ -203,13 +203,18 @@ func _test_1_range_trait() -> void:
 	var r0: float = w9.effective_slash_radius()
 	w9.attach_trait(t)
 	var r1: float = w9.effective_slash_radius()
-	_check("①消费端：挂 1 层挥砍半径 ×1.18（150→177）",
-		absf(r0 - 150.0) < 0.01 and absf(r1 - 150.0 * 1.18) < 0.01,
+	# R297 迁移：近战范围软乘区 1+x/(1+0.8x)（orbit_weapon._melee_range_softmult 渐近 ×2.25，
+	# qa_r297_blade_curve C 组同锚）——原线性 ×1.18/×1.54 断言退役
+	var sm1 := 1.0 + 0.18 / (1.0 + 0.8 * 0.18)
+	_check("①消费端：挂 1 层挥砍半径 ×%.4f（150→%.1f·R297 软乘区迁移）" % [sm1, 150.0 * sm1],
+		absf(r0 - 150.0) < 0.01 and absf(r1 - 150.0 * sm1) < 0.05,
 		"r0=%.2f r1=%.2f" % [r0, r1])
 	w9.attach_trait(t)
 	w9.attach_trait(t)
 	var r3: float = w9.effective_slash_radius()
-	_check("①消费端：满 3 层 ×1.54（150→231）", absf(r3 - 150.0 * 1.54) < 0.01,
+	var sm3 := 1.0 + 0.54 / (1.0 + 0.8 * 0.54)
+	_check("①消费端：满 3 层 ×%.4f（150→%.1f·R297 软乘区迁移）" % [sm3, 150.0 * sm3],
+		absf(r3 - 150.0 * sm3) < 0.05,
 		"r3=%.2f" % r3)
 	# 消费端（环绕轨道半径）：W8 _orbit_params.orbit_radius ×(1+Σadd_range)
 	var w8 := OrbitWeapon.new()
@@ -218,8 +223,9 @@ func _test_1_range_trait() -> void:
 	var orb0: float = float(w8._orbit_params()["orbit_radius"])
 	w8.attach_trait(t)
 	var orb1: float = float(w8._orbit_params()["orbit_radius"])
-	_check("①消费端：环绕轨道半径 90→106.2（×1.18，置于 copy 分支后本体/复制体同享）",
-		absf(orb0 - 90.0) < 0.01 and absf(orb1 - 106.2) < 0.01,
+	_check("①消费端：环绕轨道半径 90→%.1f（×%.4f 软乘区·置于 copy 分支后同享·R297 迁移）"
+		% [90.0 * sm1, sm1],
+		absf(orb0 - 90.0) < 0.01 and absf(orb1 - 90.0 * sm1) < 0.05,
 		"orb0=%.2f orb1=%.2f" % [orb0, orb1])
 	w9.queue_free()
 	w8.queue_free()
@@ -246,16 +252,19 @@ func _test_2_overcap() -> void:
 		"layers=%d" % int(w.trait_stack.traits[0].layers))
 	_check("②真无限：第 13 层仍成功（无任何帽）",
 		w.attach_trait(t) and w.trait_stack.traits[0].layers == 13)
-	# 聚合收益：R226 全额——13×0.15 = 1.95（原「前 3 全额+超帽 ×0.7」折算退役）
+	# 聚合收益：R297 边际递减软折算——前 stack_max=3 层全额、超段 w(i)=1/(1+0.35×(i−3))
+	#（R226 全额退役：13×0.15=1.95 → 0.15×wsum(3,13)=1.0404，每层仍正边际）
 	var agg: float = float(w.trait_stack.aggregate_panel().get("add_atk", 0.0))
-	_check("②收益：逐层路 13×0.15 = 1.95 全额", absf(agg - 1.95) < 0.001,
+	_check("②收益：13 层 = 0.15×wsum(3,13)=%.4f 折算（R297 迁移）" % (0.15 * TraitStack.weight_sum(3, 13)),
+		absf(agg - 0.15 * TraitStack.weight_sum(3, 13)) < 0.001,
 		"agg=%.4f" % agg)
 	var entries := w.trait_stack.aggregate_add_entries()
 	var oc_contrib := 0.0
 	if entries.size() > 3:
 		oc_contrib = float(entries[3].get("contrib", 0.0))
-	_check("②收益：add_entries 第 4 层（原首个超帽层）contrib=0.15 全额",
-		absf(oc_contrib - 0.15) < 0.001,
+	_check("②收益：add_entries 第 4 层 contrib=0.15×w(4)=%.4f 递减（R297 迁移）"
+		% (0.15 * TraitStack.layer_weight(3, 4)),
+		absf(oc_contrib - 0.15 * TraitStack.layer_weight(3, 4)) < 0.001,
 		"contrib=%.4f entries=%d" % [oc_contrib, entries.size()])
 	# R226 契约锁定：add_hp 直挂消费端全额回血（原超帽层 ×0.7 折算退役——
 	# 血条/面板/卡面三口径自然一致）
@@ -287,8 +296,9 @@ func _test_2_overcap() -> void:
 		if tb.data.id == &"AFF_ATK_UP":
 			mult = float(tb.value_mult)
 	var agg2: float = float(w2.trait_stack.aggregate_panel().get("add_atk", 0.0))
-	_check("②质变兼容：满层质变 ×1.6 触发，4 层聚合 = 4×0.24 = 0.96 全额",
-		absf(mult - 1.6) < 0.001 and absf(agg2 - 0.96) < 0.001,
+	_check("②质变兼容：满层质变 ×1.6 触发，4 层聚合 = 0.24×wsum(3,4)=%.4f（R297 折算迁移，前 3 层仍全额）"
+		% (0.24 * TraitStack.weight_sum(3, 4)),
+		absf(mult - 1.6) < 0.001 and absf(agg2 - 0.24 * TraitStack.weight_sum(3, 4)) < 0.001,
 		"mult=%.2f agg=%.4f" % [mult, agg2])
 	w2.queue_free()
 	Meta.set_run_map(&"")
@@ -504,9 +514,9 @@ func _test_4_xp_tiers() -> void:
 	shard2.merge_value(50.0, 1.0)
 	_check("④实件：合并爬档 55/1.0 → 重分档七彩（满池合并珠随面值爬档）",
 		shard2.value == 55.0 and int(shard2.get("_tier")) == 4)
-	_check("④通胀锚：exp_inflation_per_wave=1.085（balance_tables 真源连通）",
+	_check("④通胀锚：exp_inflation_per_wave=1.07（balance_tables 真源连通；R297 迁移 1.085→1.07）",
 		GameConfig.balance != null
-		and absf(float(GameConfig.balance.exp_inflation_per_wave) - 1.085) < 0.0001)
+		and absf(float(GameConfig.balance.exp_inflation_per_wave) - 1.07) < 0.0001)
 	# ── R202 真实击杀链回归（断环修复：分档基线锚=注册表最低 exp_base，非死者自身） ──
 	# 修复前 baseline=死者 exp_base×通胀^(w-1) 与 value=exp_value×点金×early 同乘通胀
 	# → 比值恒=e_exp×点金×early 自相消 → 普通/Boss 恒白档、精英恒金档（probe_r202_xpcolor

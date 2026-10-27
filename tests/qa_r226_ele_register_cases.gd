@@ -90,8 +90,8 @@ func _test_ele_register_downgrade() -> void:
 	_check(ok_white and absf(float(mounted.data.value) - 4.68) < 0.001,
 		"② 白卡后挂成功且挂载定义保持金 4.68（ELE 取优语义不变）",
 		"data=%.2f" % float(mounted.data.value))
-	_check(absf(mult_after - 4.68) < 0.001,
-		"③ 注册乘区不降级（期望 ×4.68，实测 %.3f——降级=探针红）" % mult_after,
+	_check(absf(mult_after - 5.007) < 0.01,
+		"③ 注册乘区不降级且随层递增（R297 收敛式迁移：L=2 → 4.68×(1+0.5×ln1.15)=%.3f，实测 %.3f）" % [4.68 * (1.0 + 0.5 * log(1.15)), mult_after],
 		"mult=%.3f" % mult_after)
 	w.queue_free()
 	sys.free()

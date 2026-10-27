@@ -669,7 +669,9 @@ func _test_data_registry() -> void:
 	# ADD 池内容词条 16 → 17（data_validator.gd:19 add_range 第 16 员追加）
 	# R243 有意契约变更：新增词条卡 MEC_THROW_RANGE（回旋刀范围变长，w2-boom）+
 	# MEC_BULLET_PARRY（挡弹构筑，w3-block）入册 → ADD 池内容词条 17 → 19
-	_check("trait_ids_by_pool（ADD）= 19 条内容词条（R243 迁移：17 + MEC_THROW_RANGE + MEC_BULLET_PARRY）", reg.trait_ids_by_pool(GameConst.PoolClass.ADD).size() == 19)
+	# R297 有意契约变更：新增词条卡 AFF_PRECISION_CORE（add_crit）+
+	# AFF_SWIFT_STRIKES（add_rof）入册 → ADD 池内容词条 19 → 21
+	_check("trait_ids_by_pool（ADD）= 21 条内容词条（R297 迁移：19 + AFF_PRECISION_CORE + AFF_SWIFT_STRIKES）", reg.trait_ids_by_pool(GameConst.PoolClass.ADD).size() == 21)
 	var wave_tbl := reg.get_wave_table()
 	_check("波表加载：30 波 entries（pkg3 内容落地）", wave_tbl != null and wave_tbl.entries.size() == 30)
 	# 注入坏词条 → validate_all 剔除 + 错误清单含文件名/字段名

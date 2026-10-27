@@ -608,7 +608,8 @@ func _test_enemy() -> void:
 	_check("成长 w3：hp=72×1.12²=90.32", _approx(e3.hp, 72.0 * 1.12 * 1.12, 0.01))
 	_check("成长 w3：spd=75×(1+0.008×2)=76.2", _approx(e3.speed, 75.0 * 1.016, 0.01))
 	_check("成长 w3：dmg=8×1.06²=8.98", _approx(e3.contact_dmg, 8.0 * 1.06 * 1.06, 0.01))
-	_check("成长 w3：exp=3×1.085²=3.53", _approx(e3.exp_value, 3.0 * 1.085 * 1.085, 0.01))
+	_check("成长 w3：exp=3×1.07²=3.43（R297 迁移：通胀 1.085→1.07）",
+		_approx(e3.exp_value, 3.0 * 1.07 * 1.07, 0.01))
 	# 抗性快照
 	ed.resist = [0.3, 0.0, 0.0, 0.0]
 	var er := _spawn_enemy_at(ed, Vector2(100, 100), 1)
@@ -700,13 +701,13 @@ func _test_player() -> void:
 		player.tick(DT, Vector2.ZERO)
 	player.take_contact_damage(10.0)
 	_check("无敌帧过期后可再受击", is_equal_approx(player.hp, hp0 - 20.0))
-	# 经验/等级（14×lv^1.4）与升级事件
+	# 经验/等级（14×lv^1.55——R297 迁移：power 1.4→1.55）与升级事件
 	var lv0: int = int(_probe.get("level_up_hits"))
 	player.gain_xp(14.0)
 	_check("升级：14 经验 → LV2 + level_up 事件", player.level == 2 and int(_probe.get("level_up_hits")) == lv0 + 1)
-	_check("升级曲线：xp_need = 14×2^1.4 ≈ 36.94", _approx(player.xp_need, 14.0 * pow(2.0, 1.4), 0.01),
+	_check("升级曲线：xp_need = 14×2^1.55 ≈ 40.99（R297 迁移）", _approx(player.xp_need, 14.0 * pow(2.0, 1.55), 0.01),
 		"need=%s" % str(player.xp_need))
-	player.gain_xp(100.0)                           # 63.06 < 65.18 → 连升一级停在 LV3
+	player.gain_xp(100.0)                           # 59.01 < 76.86 → 连升一级停在 LV3
 	_check("多级连升：xp 100 → LV3（余量不足 LV4）", player.level == 3 and player.xp < player.xp_need,
 		"lv=%d xp=%s need=%s" % [player.level, str(player.xp), str(player.xp_need)])
 	# 死亡事件（只一次）——先退无敌帧再补致死一击

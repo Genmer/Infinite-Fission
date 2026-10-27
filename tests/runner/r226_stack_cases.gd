@@ -100,7 +100,8 @@ func _test_1_player_pool_caps_removed() -> void:
 		t_xp != null and t_gold != null and t_pk != null and t_cd != null and w != null)
 	if t_xp == null or t_gold == null or t_pk == null or t_cd == null or w == null:
 		return
-	# 各挂 10 层（value=白卡基值；和 = 10×value——超原帽即证无帽）
+	# 各挂 10 层（R297 迁移：超 stack_max 层按 layer_weight 软折算——和 = value×wsum(2,10)
+	# =value×5.4727；拆帽语义保留于「每层仍正边际、无拒绝计数」）
 	_attach_n(w, t_xp, 10)
 	_attach_n(w, t_gold, 10)
 	_attach_n(w, t_pk, 10)
@@ -109,18 +110,25 @@ func _test_1_player_pool_caps_removed() -> void:
 	var gold_sum := float(w.trait_stack.aggregate_panel().get("add_gold", 0.0))
 	var pk_sum := float(w.trait_stack.aggregate_panel().get("add_pickup", 0.0))
 	var cd_sum := float(w.trait_stack.aggregate_panel().get("add_skillcdr", 0.0))
-	_check("①聚合：四池 10 层全额（xp 和=%.2f > 原帽 2.0 / gold=%.2f > 3.0 / pickup=%.2f > 2.0 / cdr=%.2f > 0.6）"
-		% [xp_sum, gold_sum, pk_sum, cd_sum],
-		xp_sum > 2.0 + 1e-9 and gold_sum > 3.0 + 1e-9
-		and pk_sum > 2.0 + 1e-9 and cd_sum > 0.6 + 1e-9)
+	var w10 := TraitStack.weight_sum(2, 10)
+	# 质变乘区按挂载实际值读（大关门随盘档进度开合——机器态无关化，R297 迁移）
+	var vm := {}
+	for tb_v in w.trait_stack.traits:
+		vm[tb_v.data.id] = tb_v.value_mult
+	_check("①聚合：四池 10 层=wsum(2,10)×value×质变乘区 折算逐位（R297：wsum=%.4f）" % w10,
+		absf(xp_sum - 0.15 * w10 * float(vm.get(&"AFF_XP_GAIN", 1.0))) < 1e-6
+			and absf(gold_sum - 0.2 * w10 * float(vm.get(&"AFF_GOLD", 1.0))) < 1e-6
+			and absf(pk_sum - 0.3 * w10 * float(vm.get(&"AFF_PICKUP", 1.0))) < 1e-6
+			and absf(cd_sum - 0.12 * w10 * float(vm.get(&"AFF_SKILL_HASTE", 1.0))) < 1e-6,
+		"xp=%.4f gold=%.4f pk=%.4f cd=%.4f vm=%s" % [xp_sum, gold_sum, pk_sum, cd_sum, str(vm)])
 	# getter 端（消费真源）同 reflect 超帽值（xp_gain_pct = (1+养成)×地图×(1+Σ池)−1，
 	# 夹具无地图祝福/养成 → 恰等于 Σ池值；gold/haste 直返池和）
 	var xp_pct: float = _gl.player.call(&"xp_gain_pct")
 	var gold_pct: float = _gl.player.call(&"gold_find_pct")
 	var haste: float = _gl.player.call(&"skill_haste_pct")
-	_check("①getter：xp_gain_pct=%.3f ≥ Σ池 %.2f / gold_find_pct=%.3f > 3.0 / skill_haste_pct=%.3f > 0.6"
-		% [xp_pct, xp_sum, gold_pct, haste],
-		xp_pct >= xp_sum - 1e-6 and gold_pct > 3.0 + 1e-9 and haste > 0.6 + 1e-9)
+	_check("①getter（R297 迁移：getter 反映折算池和）：xp_gain_pct=%.3f ≥ Σ池 %.2f / gold_find_pct=%.3f ≥ Σ池 %.2f / skill_haste_pct=%.3f ≥ Σ池 %.2f"
+		% [xp_pct, xp_sum, gold_pct, gold_sum, haste, cd_sum],
+		xp_pct >= xp_sum - 1e-6 and gold_pct >= gold_sum - 1e-6 and haste >= cd_sum - 1e-6)
 	# 清场：槽位摘除（player 无 remove_weapon——按 verify 惯例直清槽位防跨用例污染）
 	for si in range(_gl.player.weapon_slots.size()):
 		if _gl.player.weapon_slots[si] == w:
@@ -176,9 +184,9 @@ func _test_4_pickup_radius_uncapped() -> void:
 	var got_r: float = float(_gl.player.get("pickup_radius"))
 	var expect: float = base_r * (1.0 + float(Meta.magnet_pct())
 		+ maxf(float(w.trait_stack.aggregate_panel().get("add_pickup", 0.0)), 0.0))
-	_check("④半径：pickup_radius=%.0f == 基准×(1+养成+10 层池值)=%.0f（原 +200%% 帽拆）"
+	_check("④半径：pickup_radius=%.0f == 基准×(1+养成+10 层折算池值)=%.0f（R297 迁移：wsum(2,10) 折算，超原 +200%% 帽仍生效）"
 		% [got_r, expect],
-		absf(got_r - expect) < 0.5 and got_r > base_r * 3.0,
+		absf(got_r - expect) < 0.5 and got_r > base_r * 2.5,
 		"got=%.1f expect=%.1f" % [got_r, expect])
 	for si in range(_gl.player.weapon_slots.size()):
 		if _gl.player.weapon_slots[si] == w:

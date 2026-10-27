@@ -13,6 +13,9 @@
 class_name ElementalSystem
 extends Node
 
+# R297：反应乘区聚合钳（reaction_mult 连乘积上界——单武器收敛值不触，拦多源复合）
+const REACTION_MULT_CAP := 24.0
+
 # R192：反应结算优先级（伤害转化 χ>0 头部 → 减益/工具层化；碎裂>过载>超导相对位保持）
 const RXN_ORDER: Array[int] = [
 	GameConst.ReactionType.RXN_FIR_ICE,        # 碎裂 1
@@ -216,11 +219,13 @@ func clear_reaction_mults() -> void:
 
 
 func reaction_mult() -> float:
-	# 反应强化聚合（多源连乘；金卡唯一 → 实际单源 ×1.8）
+	# 反应强化聚合（多源连乘）。R297 乘区护栏级钳：∏ ≤ REACTION_MULT_CAP=24——补
+	# R183 注释自认的「全表连乘无钳」缺口（多武器复合注册滚雪球无上界）；单武器任意
+	# 层数收敛值（金 1000 层 16.42）不触钳，只拦多源连乘。
 	var product := 1.0
 	for key in _reaction_mults:
 		product *= float(_reaction_mults[key])
-	return product
+	return minf(product, REACTION_MULT_CAP)
 
 
 func apply_attach(p_enemy: Node2D, p_element: int, p_value: float,

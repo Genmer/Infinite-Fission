@@ -30,7 +30,8 @@ LOG_DIR = WORKSPACE / "tools" / "_batt_latest"
 BASELINE = REPO / "tools" / "battery_baseline.txt"
 # 单套件超时：须 > play 套件内部硬帽 560s（qa_r255_play_* TIMEOUT_S——低于它则
 # 随机构筑坦克局先撞 runner 帽变 124 假超时，R294 修环教训）
-SUITE_TIMEOUT = 600
+# R297：growth_bench 3 跑中位改造（3×180s T1 帽）后抬 600→900 防边距假超时
+SUITE_TIMEOUT = 900
 
 # 套件特殊参数（沿用 docs/qa/_r269_batt/battery.sh 既有口径）
 SUITE_ARGS = {

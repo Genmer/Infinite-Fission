@@ -1,6 +1,6 @@
 # scripts/combat/trait/trait_stack.gd
 # M-10 TraitStack（架构 §2.9.3，引擎核心）。
-# · 挂载序 = 派发序（确定性，AC-07.2）；同 ID 叠层 / 新建；单栈词条上限 MAX_TRAITS=12。
+# · 挂载序 = 派发序（确定性，AC-07.2）；同 ID 叠层 / 新建；单栈词条上限 MAX_TRAITS=16。
 # · 链式深度 3 熔断（>3 → chain_fused 事件 + 计数，M-10）+ 同事件重入保护（E-03）。
 # · copy_runtime：武器主栈 → 投射物/光束运行时栈（全定义复制 + 运行时重置；
 #   定义引用复制非深拷贝，E-13）。
@@ -15,15 +15,17 @@ class_name TraitStack
 extends RefCounted
 
 const MAX_CHAIN_DEPTH: int = 3                # 链式反应深度上限（B_spec M-10）
-const MAX_TRAITS: int = 12                    # 单投射物词条上限（B_spec §1.2）
+const MAX_TRAITS: int = 16                    # 单投射物词条上限（R297 12→16：构筑宽度帽，同种叠层仍无限）
 # 整数语义加算池（线性全额，不走 F3 衰减：穿透/弹丸数为整数增量）
 const LINEAR_ADD_POOLS: Array[StringName] = [&"add_pierce", &"add_pellets"]
 # R196 超质变叠层（有意契约变更——原「至 stack_max 拒绝」，测试断言改动须落 R196 注释）：
 # R226 有意契约变更（用户拍板「肉鸽别搞上限，就是给人爽叠的」）：叠层帽与 ×0.7 超帽衰减
 # 全量拆除——所有池无限叠、每层全额（OVERCAP_VALUE_MULT/OVERCAP_EXT_MAX 两常量退役删除）。
 # stack_max 语义收窄为「满层质变里程碑触发点」（WeaponBase.attach_trait：达层 ×1.6 一次性
-# 奖励 + 金色 toast，幂等）；构筑宽度帽 MAX_TRAITS=12（词条种类数）保留不动——与同种叠层
-# 不同轴，且受构筑面板 UI 承载限制（用户点名再扩）。
+# 奖励 + 金色 toast，幂等）；构筑宽度帽 MAX_TRAITS（词条种类数）R297 起 12→16——与同种
+# 叠层不同轴；R297 边际递减软折算（layer_weight）：超 stack_max 层每层权重递减、每层仍
+# 正边际（对冲「随便满了/无敌了」体感，无新硬帽、前 stack_max 层逐位不变）。
+# R297 MULT 层边际：MULT/ELE 取优池只注单份贡献 → 贡献 ×(1+0.15×(layers−1)) 真边际。
 
 var traits: Array[TraitBase] = []             # 挂载序 = 派发序（确定性，AC-07.2）
 var _depth: int = 0                           # 当前派发链深度
@@ -283,7 +285,10 @@ func collect_mult_pools(p_ctx: TraitContext) -> Array[Dictionary]:
 	for mounted in traits:
 		if mounted.data.pool != GameConst.PoolClass.MULT:
 			continue
-		var contrib := mounted.get_contribution(p_ctx)
+		# R297 MULT 层边际：取优池叠层从只注单份贡献 → 贡献×(1+0.15×(layers−1))
+		# 真边际（入区后受单区 cap_pool_p/top-N/cap_prod 既有护栏管束）
+		var contrib := mounted.get_contribution(p_ctx) \
+			* (1.0 + 0.15 * float(mounted.layers - 1))
 		if contrib == 0.0:
 			continue                        # 条件不满足 → 该区不注入
 		out.append({
@@ -307,14 +312,17 @@ func _pre_build_cache() -> void:
 		if mounted.data == null or mounted.data.pool != GameConst.PoolClass.MULT:
 			continue
 		var cond: Dictionary = mounted.data.condition
+		# R297 MULT 层边际：缓存基值 = data.value×(1+0.15×(layers−1))（attach 失效重建，
+		# 层数变化随之刷新；PIERCE 贡献式同乘）
+		var base := float(mounted.data.value) * (1.0 + 0.15 * float(mounted.layers - 1))
 		_pre_cache.append({
 			"cond": int(cond.get("condition_id", GameConst.ConditionId.NONE)),
 			"params": cond.get("params", {}),
-			"base": mounted.data.value,
+			"base": base,
 			"dict": {
 				"pool_id": mounted.data.pool_id,
 				"source_uid": 0,
-				"contrib": mounted.data.value,
+				"contrib": base,
 				"cap_pool": mounted.data.cap_pool_p,
 				"priority": 0,
 			},
@@ -338,15 +346,19 @@ func aggregate_panel() -> Dictionary:
 		var pool_id: StringName = mounted.data.pool_id
 		var effective := 0.0
 		if mounted.layer_values.size() > 0:
-			# R14 直接叠加：每层全额（1 层 12%、2 层 24%），不再 F3 递减；R226 起无超帽折算
-			for v_k in mounted.layer_values:
-				effective += v_k * mounted.value_mult
+			# R14 直接叠加：每层全额（1 层 12%、2 层 24%）；R297 边际递减：超 stack_max
+			# 层乘 layer_weight 软折算（前段逐位不变，超段每层正边际递减）
+			for k in range(mounted.layer_values.size()):
+				effective += float(mounted.layer_values[k]) * mounted.value_mult \
+					* layer_weight(mounted.data.stack_max, k + 1)
 		else:
 			var effective_value := mounted.data.value * mounted.value_mult
-			# R226 起整数/衰减两路同形：按层数全额展开（原 cap+0.7×extra 折算退役）
-			effective = effective_value * float(mounted.layers) \
-				if LINEAR_ADD_POOLS.has(pool_id) \
-				else decay_sum(effective_value, mounted.layers, mounted.data.decay_delta)
+			# R297：整数/衰减展开路同 w(i) 折算（消费端 int(round) 取整口径不变）；
+			# 衰减路保持 F3 原式（layer_values 空=测试直设层语境）
+			if LINEAR_ADD_POOLS.has(pool_id):
+				effective = effective_value * weight_sum(mounted.data.stack_max, mounted.layers)
+			else:
+				effective = decay_sum(effective_value, mounted.layers, mounted.data.decay_delta)
 		sums[pool_id] = float(sums.get(pool_id, 0.0)) + effective
 	_panel_cache = sums
 	_panel_cache_gen = runtime_generation
@@ -357,22 +369,23 @@ func aggregate_add_entries() -> Array[Dictionary]:
 	# add_atk 池 → DamageContext.add_entries（管线步骤 3 F3 衰减真源；面板段唯一入列池）
 	var out: Array[Dictionary] = []
 	# R14 直接叠加：每层一条贡献（层内全额；同 ID 混品级各按自身数值）；
-	# R226 有意契约变更：超帽层 ×0.7 折算退役——每层全额入列（"layer"/decay_delta
-	# 记账键不变——管线侧零改动）
+	# R297 边际递减：超 stack_max 层乘 layer_weight（"layer"/decay_delta 记账键不变
+	# ——管线侧零改动；管线 _effective_add 按 layer=1 直取 contrib）
 	for mounted in traits:
 		if mounted.data.pool != GameConst.PoolClass.ADD:
 			continue
 		if mounted.data.pool_id != &"add_atk":
 			continue
-		for v_k in mounted.layer_values:
-			var contrib := v_k * mounted.value_mult
+		for k in range(mounted.layer_values.size()):
+			var contrib := float(mounted.layer_values[k]) * mounted.value_mult \
+				* layer_weight(mounted.data.stack_max, k + 1)
 			out.append({
 				"trait_id": mounted.data.id,
 				"pool_id": mounted.data.pool_id,
 				"layer": 1,                     # R14 直接叠加：每层全额（无衰减）
 				"contrib": contrib,
 				"decay_delta": mounted.data.decay_delta,
-				"is_curse": contrib < 0.0,
+				"is_curse": float(mounted.layer_values[k]) < 0.0,
 			})
 	return out
 
@@ -418,6 +431,22 @@ static func decay_sum(p_value: float, p_layers: int, p_delta: float) -> float:
 	if p_delta >= 1.0:
 		return p_value * float(p_layers)
 	return p_value * (1.0 - pow(p_delta, float(p_layers))) / (1.0 - p_delta)
+
+
+static func layer_weight(p_stack_max: int, p_layer: int) -> float:
+	# R297 边际递减软折算：前 stack_max 层全额（w=1，存量构筑逐位不变）；超段第 i 层
+	# w=1/(1+0.35×(i−stack_max))——调和型递减，每层正边际、渐近发散无封顶断崖
+	if p_layer <= p_stack_max:
+		return 1.0
+	return 1.0 / (1.0 + 0.35 * float(p_layer - p_stack_max))
+
+
+static func weight_sum(p_stack_max: int, p_layers: int) -> float:
+	# R297：Σ w(i)（i=1..layers）——无 layer_values 的展开路（整数池直设层数）折算用
+	var s := 0.0
+	for i in range(1, p_layers + 1):
+		s += layer_weight(p_stack_max, i)
+	return s
 
 
 static func _clone_trait(p_source: TraitBase) -> TraitBase:

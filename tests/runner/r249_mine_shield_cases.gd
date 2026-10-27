@@ -166,7 +166,7 @@ func _test_b2_far_mine_no_grant() -> void:
 
 # ── C：叠层与上限 ─────────────────────────────────────────────────
 func _test_c_stack_cap() -> void:
-	print("── C 叠层至上限 5（R253 起同帧多源合并 1 层——跨帧断言） ──")
+	print("── C 叠层至上限（R253 起同帧多源合并 1 层——跨帧断言；R297 迁移：帽 5→3） ──")
 	_gl.player.temp_shield_left = 3.0              # 模拟已消耗 7s
 	_gl.player.temp_shield_stacks = 0
 	_gl.player._dodge_frame_stamp = -1             # 帧戳净态
@@ -180,8 +180,8 @@ func _test_c_stack_cap() -> void:
 	for i in range(6):
 		_gl.player._dodge_frame_stamp = -1         # 直调无真帧推进——手动归零模拟跨帧
 		_gl.player._on_mine_dodged(Vector2.ZERO)
-	_check("C3 跨帧连躲逐层叠至 5 帽（TEMP_SHIELD_MAX）",
-		_gl.player.temp_shield_stacks == 5,
+	_check("C3 跨帧连躲逐层叠至 3 帽（TEMP_SHIELD_MAX；R297 迁移 5→3）",
+		_gl.player.temp_shield_stacks == 3,
 		"stacks=%d" % _gl.player.temp_shield_stacks)
 	_gl.player._dodge_frame_stamp = -1             # 组尾净态（组间残留防线）
 
@@ -278,8 +278,8 @@ func _test_h_source_anchors() -> void:
 	var pal_src := _read_source(PALETTE_SOURCE)
 	_check("H2 调色板 ORANGE 常量在位（ff8c1a）", pal_src.contains("ORANGE := Color(\"ff8c1a\")"))
 	var pl_src := _read_source(PLAYER_SOURCE)
-	_check("H3 橙盾参数锚（10s/上限 5）",
-		pl_src.contains("TEMP_SHIELD_TIME := 10.0") and pl_src.contains("TEMP_SHIELD_MAX := 5"))
+	_check("H3 橙盾参数锚（10s/上限 3——R297 迁移帽 5→3）",
+		pl_src.contains("TEMP_SHIELD_TIME := 10.0") and pl_src.contains("TEMP_SHIELD_MAX := 3"))
 	# 吸收顺序：橙分支在 take_contact_damage 函数体内先于蓝盾（R253 蓝臂=独立单元循环）
 	var fn_at := pl_src.find("func take_contact_damage(")
 	var fn_end := pl_src.find("\nfunc ", fn_at + 10)

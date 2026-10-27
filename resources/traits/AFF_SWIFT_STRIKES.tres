@@ -1,0 +1,26 @@
+[gd_resource type="Resource" script_class="TraitData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/core/data/resources/trait_data.gd" id="1_td"]
+
+[resource]
+script = ExtResource("1_td")
+id = &"AFF_SWIFT_STRIKES"
+display_name = "迅击阵列"
+description = "弹道/激光形态射速 +6%，可叠 5 层；叠满 5 层全部 ×1.6 质变，此后每层仍递增"
+pool = 0
+pool_id = &"add_rof"
+effect_id = &"EF_STAT"
+value = 0.06
+value2 = 0.0
+params = {"stat": "rof_pct", "required_forms": [0, 1]}
+event_hooks = []
+stack_max = 5
+decay_delta = 0.85
+cap_pool_p = 0.0
+cap_local = 0.0
+inheritable = false
+proc_chance = 1.0
+cooldown = 0.0
+rarity = 1
+tags = 0
+condition = {}

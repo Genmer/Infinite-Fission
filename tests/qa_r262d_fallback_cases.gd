@@ -102,7 +102,7 @@ func _test_overflow_conversion() -> void:
 	var gl = _mk_gl("R262dC")
 	var player = gl.player
 	var weapon = player.weapon_slots[0]
-	# 填满 12 种类帽（运行期唯一 id——构造宽度帽 MAX_TRAITS=12）
+	# 填满 16 种类帽（运行期唯一 id——构造宽度帽 MAX_TRAITS=16，R297 12→16 迁移）
 	for i in range(TraitStack.MAX_TRAITS):
 		var filler := TraitData.new()
 		filler.id = StringName("R262D_FILL_%d" % i)
@@ -113,10 +113,10 @@ func _test_overflow_conversion() -> void:
 		filler.value = 1.0
 		filler.stack_max = 99
 		if not weapon.trait_stack.attach(filler):
-			_check("C 前置：填满 12 种类", false, "i=%d" % i)
+			_check("C 前置：填满 16 种类（R297 迁移）", false, "i=%d" % i)
 			gl.queue_free()
 			return
-	_check("C 前置：填满 12 种类", weapon.trait_stack.size() == TraitStack.MAX_TRAITS)
+	_check("C 前置：填满 16 种类（R297 迁移）", weapon.trait_stack.size() == TraitStack.MAX_TRAITS)
 	var victim: TraitData = (gl.registry.get_trait(&"AFF_ATK_UP") as TraitData).duplicate()
 	victim.value = 0.25
 	victim.rarity = 2                              # 紫卡被转
@@ -267,5 +267,7 @@ func _test_decay_lock() -> void:
 		cg_src.count("遗留记账键") >= 1)
 	var p_src := FileAccess.get_file_as_string(PLAYER_SRC)
 	var n_inject: int = p_src.count("+ run_fallback_atk_pct")
-	_check("H2 player 三注入点全含 fallback 成分（add_weapon/动态注入/共鸣重写 count==3）",
-		n_inject == 3, "count=%d" % n_inject)
+	# R297 迁移：3→4——第 4 处为构筑详情读口 global_atk_pct()（与三注入点同式合成，
+	# 供 enemy_spawner 构筑强度感知乘区读取；非注入点，只读不写）
+	_check("H2 player 四读口全含 fallback 成分（add_weapon/动态注入/共鸣重写/global_atk_pct count==4）",
+		n_inject == 4, "count=%d" % n_inject)

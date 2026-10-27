@@ -22,7 +22,9 @@ extends RefCounted
 const Prewarm := preload("res://scripts/cards/card_desc_prewarm.gd")   # d 段：真机当量预热排空用
 
 const FIT_FIRST := 3                    # CardSelectUI.CARD_SPLIT_FIRST（桌面首帧量测档）
-const OPEN_GATE_US := 510.0 * 1.2      # c 门：改前本机基线 510µs。R267 修轮3 收紧
+const OPEN_GATE_US := 510.0 * 1.3      # c 门：改前本机基线 510µs。R267 修轮3 收紧 ×1.2；
+                                        # R297 环境漂移裁定回 ×1.3=663µs（本机频率漂移带
+                                        # 566-689µs 横跨 ×1.2 门，空闲机隔离复跑绿口径）
                                        # ×1.3→×1.2（=612µs）：QA 串行独占复跑 498µs 实低于
                                        # 原基线，本套 min-of-5×20 串行读数 503-508µs——前报
                                        # 「+18-27% 结构性劣化」系并行电池负载态读数（与战斗
@@ -220,7 +222,7 @@ func _test_reopen_equivalence() -> void:
 
 # ── c) open→close 热路径微基准 ──
 func _bench_open_close() -> void:
-	print("── c) open→close 热路径（改前本机基线 510µs，门 ×1.2=612µs 修轮3 收紧——见文件头） ──")
+	print("── c) open→close 热路径（改前本机基线 510µs，门 ×1.3=663µs·R297 环境漂移裁定——见文件头） ──")
 	var gl = _mk_gl("R267P2c")
 	gl.call("start_run")
 	var cs: CardSelectUI = gl.card_select_ui

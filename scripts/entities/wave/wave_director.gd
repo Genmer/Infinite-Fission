@@ -55,6 +55,13 @@ const EARLY_CLEAR_WINDOW := 0.8                # R92 快清截断窗（窗口内
 const WAVE_COUNT_CLAMP := 200                 # R188 档3：单波生成请求数钳制（深层无尽结构性失控——
                                               # 公式回退 count=TP/最便宜成本无钳，w233 建波单帧 41ms/
                                               # w293 221.7ms + RSS +165MB 根源；变强不变多）
+# R297 T2 无尽压力基线：w>40 起 HP 压力乘区 1.5×1.15^floor((w−40)/5)（每 5 波一档，
+# w41-44 档 1.5 / w45-49 档 1.725 / w60 档 2.6235）——全走乘区不加怪数（R188 先例，
+# WAVE_COUNT_CLAMP 与深载红线不动）
+const ENDLESS_PRESSURE_BASE := 1.5
+const ENDLESS_PRESSURE_GROWTH := 1.15
+const ENDLESS_PRESSURE_STEP := 5
+const ENDLESS_PRESSURE_FROM_WAVE := 40        # w>40 生效（w≤40 无注入）
 const BOSS_TRICKLE_INTERVAL := 2.5             # Boss 伴随怪节奏 fallback（A3 §2.4 w10 行：×1/2.5s 场上≤12）
 const BOSS_TRICKLE_CAP := 12
 # Boss 波伴随怪分波节奏（包 4 遗留项；真源 A3 §2.4 波表行原文：w10「Boss1+G×1/2.5s（场上≤12）」、
@@ -269,6 +276,7 @@ func _roll_composition(p_wave: int) -> Array[Dictionary]:
 				out.append({"data_id": id, "wave": p_wave, "tags": tags})
 		_apply_difficulty_weave(out, p_wave)   # R72 难度织入（普通零改动）
 		_clamp_wave_count(out, p_wave)
+		_apply_endless_pressure(out, p_wave)   # R297：w>40 无尽压力基线（表驱动出口）
 		return out
 	# —— 公式 fallback：最便宜敌填满 TP 预算（floor 扣减）；Boss 波伴随怪由 tick 流水补 ——
 	# R188 档3：钳制在构环前（O(count) 建波结构性消除——w293 曾 ~44k 请求单帧 221.7ms，
@@ -304,6 +312,7 @@ func _roll_composition(p_wave: int) -> Array[Dictionary]:
 	_apply_difficulty_weave(out, p_wave)
 	if raw_count > count:
 		_apply_wave_pressure(out, float(raw_count) / float(WAVE_COUNT_CLAMP), p_wave)
+	_apply_endless_pressure(out, p_wave)   # R297：w>40 无尽压力基线（公式出口，取 max 融合）
 	return out
 
 
@@ -317,6 +326,26 @@ func _apply_wave_pressure(p_out: Array[Dictionary], p_pressure: float, p_wave: i
 		_clamp_warned = true
 		push_warning("[WaveDirector] 波 %d 生成请求钳制 →%d（溢出转 HP×%.2f/攻×%.2f）——后续钳制仅计数" % [
 			p_wave, WAVE_COUNT_CLAMP, p_pressure, sqrt(p_pressure)])
+
+
+func _endless_pressure_for(p_wave: int) -> float:
+	# R297 无尽压力基线读口：1.5×1.15^floor((w−40)/5)，w≤40 恒 1.0（无注入哨兵）
+	if p_wave <= ENDLESS_PRESSURE_FROM_WAVE:
+		return 1.0
+	var tiers := (p_wave - ENDLESS_PRESSURE_FROM_WAVE) / ENDLESS_PRESSURE_STEP   # int 整除 = floor
+	return ENDLESS_PRESSURE_BASE * pow(ENDLESS_PRESSURE_GROWTH, float(tiers))
+
+
+func _apply_endless_pressure(p_out: Array[Dictionary], p_wave: int) -> void:
+	# R297：w>40 构波出口全体 entry 注入无尽压力（与 R188 count 钳乘区同 "pressure" 键
+	# ——取 max 不覆盖既有更强压力；消费侧 enemy_spawner 出生管线既有 HP×p/攻×√p）
+	var pr := _endless_pressure_for(p_wave)
+	if pr <= 1.0:
+		return
+	for entry in p_out:
+		var existing: Variant = entry.get("pressure", null)
+		var cur := 1.0 if existing == null else float(existing)
+		entry["pressure"] = maxf(cur, pr)
 
 
 func _clamp_wave_count(p_out: Array[Dictionary], p_wave: int) -> void:

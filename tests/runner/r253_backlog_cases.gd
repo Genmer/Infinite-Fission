@@ -88,7 +88,7 @@ func _test_a_shield_units_runtime() -> void:
 		p.shield_layers == 2 and p.shield_ready and p._shield_units.size() == 2,
 		"layers=%d ready=%s units=%d" % [p.shield_layers, str(p.shield_ready), p._shield_units.size()])
 	# 消耗两次：间隔大者（A 8s）先挡、再 B——两份各挡一次（独立计时的核心收益；
-	# 每击间清无敌帧——首次格挡给 0.6s contact_tick，不清则第二击被无敌帧吞）
+	# R297 迁移：格挡不再附赠无敌帧，两击间清 invuln 行保留为净态防线）
 	p.invuln_left = 0.0
 	p.take_contact_damage(50.0)
 	p.invuln_left = 0.0

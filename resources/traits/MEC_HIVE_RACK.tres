@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"MEC_HIVE_RACK"
 display_name = "蜂巢挂架"
-description = "微型导弹齐射 +1 枚/轮（硬顶 5 枚；可叠 2 层）"
+description = "微型导弹齐射 +1 枚/轮（每层全额、硬顶 5 枚），无层数上限"
 pool = 3
 pool_id = &""
 effect_id = &"EF_MECH"

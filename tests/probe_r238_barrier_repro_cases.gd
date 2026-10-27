@@ -10,7 +10,7 @@
 #   apply_choice → 断言 shield_interval/timer/ready 逐位不变、仅 TraitStack.layers=3；
 #   源级锚=工作树 _trait_candidates 无叠层上架帽（HEAD:474-477 有——git show 只读取证）。
 #   HEAD 运行时对照组不跑（工作树 358 脏路径禁 checkout——以源差分代运行差分，如实披露）。
-# · H2 挂载失败静默降级：W1 预填 12 种类（MAX_TRAITS 帽满）→ apply_choice(MEC_SHIELD)
+# · H2 挂载失败静默降级：W1 预填 16 种类（MAX_TRAITS 帽满，R297 12→16 迁移）→ apply_choice(MEC_SHIELD)
 #   → 断言全栈无 MEC_SHIELD / shield_interval==0 / FALLBACK_ATK 落他栈 / fallback_uses
 #   与 emit_card_chosen 遥测读数（testIdea 预期 +1，实测如实记）。
 # · H3 跨武器叠层互覆：W1 双金（就绪 interval≈2.115s）→ W2 直挂 1 白（attach_trait 真消费口
@@ -150,13 +150,14 @@ func _test_h2() -> void:
 	_reset_fixture()
 	var w1: WeaponBase = player.weapon_slots[0]
 	var w2: WeaponBase = player.weapon_slots[1]
-	# 预填 12 种类（真实 ADD 池词条 · 真 attach_trait；排除 add_hp 免血条副作用）
-	var prefill := _pick_prefill_ids(12)
-	_check("H2-#1 ADD 池可取 12 种类预填", prefill.size() == 12, "n=%d" % prefill.size())
+	# 预填 16 种类（真实 ADD 池词条 · 真 attach_trait；排除 add_hp 免血条副作用——
+	# R297 迁移：种类帽 12→16，ADD 池在册词条足以取满 16 种）
+	var prefill := _pick_prefill_ids(16)
+	_check("H2-#1 ADD 池可取 16 种类预填（R297 迁移）", prefill.size() == 16, "n=%d" % prefill.size())
 	for tid in prefill:
 		w1.attach_trait(_gl.registry.get_trait(tid).duplicate() as TraitData)
-	_check("H2-#2 W1 栈 12 种类（MAX_TRAITS=12 帽满）",
-		w1.trait_stack.size() == 12, "size=%d" % w1.trait_stack.size())
+	_check("H2-#2 W1 栈 16 种类（MAX_TRAITS=16 帽满，R297 迁移）",
+		w1.trait_stack.size() == 16, "size=%d" % w1.trait_stack.size())
 	var fb0: int = cg.fallback_uses
 	_last_card_chosen = &""
 	var card := _make_shield_card(0, w1)
@@ -186,7 +187,7 @@ func _test_h2() -> void:
 		"seg_chars=%d emits=%d" % [seg.length(), seg.count("EventBus.emit")])
 	var core_ok: bool = (not any_shield) and player.shield_interval == 0.0 and (fb_on_w1 or fb_on_w2)
 	_set_verdict("H2", core_ok,
-		"W1 预填 12 种类后 apply_choice(MEC_SHIELD)：全栈无 MEC_SHIELD=%s shield_interval=%.1f FALLBACK_ATK 落栈=%s（w1=%s w2=%s）fallback_uses Δ=%d（testIdea 预期 +1 实测 %s）card_chosen=%s 降级分支 EventBus.emit=0"
+		"W1 预填 16 种类后 apply_choice(MEC_SHIELD)：全栈无 MEC_SHIELD=%s shield_interval=%.1f FALLBACK_ATK 落栈=%s（w1=%s w2=%s）fallback_uses Δ=%d（testIdea 预期 +1 实测 %s）card_chosen=%s 降级分支 EventBus.emit=0"
 			% [str(not any_shield), player.shield_interval, str(fb_on_w1 or fb_on_w2),
 			str(fb_on_w1), str(fb_on_w2), fb_delta, str(fb_delta),
 			String(_last_card_chosen)])

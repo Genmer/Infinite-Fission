@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"MEC_GIANT_BLADE"
 display_name = "巨刃"
-description = "刀体 +25% 且攻击范围 +20%（近战/法器），可叠 2 层"
+description = "刀体 +25% 且攻击范围 +20%（近战/法器；前 2 层全额、其后放缓），无层数上限"
 pool = 3
 pool_id = &""
 effect_id = &"EF_STAT"

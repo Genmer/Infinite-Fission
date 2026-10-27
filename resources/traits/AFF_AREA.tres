@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"AFF_AREA"
 display_name = "扩大印刻"
-description = "弹丸体积与碰撞半径 +15%（弹丸更大更容易命中），可叠 3 层"
+description = "弹丸体积与碰撞半径 +15%（弹丸更大更容易命中），可叠 3 层；叠满 3 层全部 ×1.6 质变，此后每层仍递增"
 pool = 0
 pool_id = &"add_size"
 effect_id = &"EF_SIZE"

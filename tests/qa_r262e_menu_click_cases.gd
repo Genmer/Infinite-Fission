@@ -119,21 +119,23 @@ func _test_card_open() -> void:
 		if c.has("maxed"):
 			has_flag = true
 	_check("①生成侧候选带 maxed 键（满层徽标数据面）", has_flag)
-	# 直调组装口（候选随机货架不含护盾卡是常态——指定 target 断言判定面本体）：
-	# ①层（未满）→ false；2 层（=stack_max 满）→ true
+	# 直调组装口（候选随机货架不含该卡是常态——指定 target 断言判定面本体）：
+	# ①层（未满）→ false；满 stack_max 层 → true
+	# R297 迁移（主会话 A 授权同类）：maxed 徽标限 ADD 池质变语义——原样本 MEC_SHIELD
+	#（MECH 池）不再亮徽标，换 AFF_CRIT_RATE（ADD/add_crit stack_max=3，挂载零副作用）
 	var w0 = gl.player.weapon_slots[0]
-	var shield: TraitData = (gl.registry.get_trait(&"MEC_SHIELD") as TraitData).duplicate()
-	var shield_cap := int(shield.stack_max)
-	w0.call("attach_trait", shield)
+	var badge_trait: TraitData = (gl.registry.get_trait(&"AFF_CRIT_RATE") as TraitData).duplicate()
+	var badge_cap := int(badge_trait.stack_max)
+	w0.call("attach_trait", badge_trait)
 	var card_partial: Dictionary = gl.card_generator.call("_make_trait_card",
-		&"MEC_SHIELD", 0, w0)
-	_check("①未满层（1/%d）maxed=false（未满不亮徽标）" % shield_cap,
+		&"AFF_CRIT_RATE", 0, w0)
+	_check("①未满层（1/%d）maxed=false（未满不亮徽标）" % badge_cap,
 		not bool(card_partial.get("maxed", true)))
-	for i in range(shield_cap - 1):
-		w0.call("attach_trait", shield)
+	for i in range(badge_cap - 1):
+		w0.call("attach_trait", badge_trait)
 	var card_full: Dictionary = gl.card_generator.call("_make_trait_card",
-		&"MEC_SHIELD", 0, w0)
-	_check("①已满层（%d/%d）maxed=true（徽标触发面）" % [shield_cap, shield_cap],
+		&"AFF_CRIT_RATE", 0, w0)
+	_check("①已满层（%d/%d）maxed=true（徽标触发面）" % [badge_cap, badge_cap],
 		bool(card_full.get("maxed", false)),
 		"maxed=%s" % str(card_full.get("maxed")))
 	cs.call("close")
@@ -142,10 +144,10 @@ func _test_card_open() -> void:
 	var maxed_cands: Array[Dictionary] = []
 	var mk: CardGenerator = gl.card_generator
 	var w0b = gl.player.weapon_slots[0]
-	var sh2: TraitData = (gl.registry.get_trait(&"MEC_SHIELD") as TraitData).duplicate()
+	var sh2: TraitData = (gl.registry.get_trait(&"AFF_CRIT_RATE") as TraitData).duplicate()
 	for i in range(int(sh2.stack_max)):
 		w0b.call("attach_trait", sh2)
-	maxed_cands.append(mk.call("_make_trait_card", &"MEC_SHIELD", 0, w0b))
+	maxed_cands.append(mk.call("_make_trait_card", &"AFF_CRIT_RATE", 0, w0b))
 	maxed_cands.append(mk.call("_fallback_stat_card", 0))
 	cs.call("open", maxed_cands, false)       # open 无 state 前置（纯 UI 面——零迁移直测）
 	var btn0: Button = (cs.get("_buttons") as Array)[0]

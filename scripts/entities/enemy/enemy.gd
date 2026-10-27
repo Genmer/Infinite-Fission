@@ -973,10 +973,12 @@ func tick(p_game_delta: float) -> void:
 	# CHASE 在面内；未来新增近战型 DASHER 不享受贴脸豁免，届时需复评守卫面语义——二cv
 	# QA 边界记录）。
 	# 判读计数只在「本会结算」的重叠处自增（刃圈内未贴脸的常规抑制不计防 60Hz 膨胀）。
+	# R297 无敌链收紧：豁免核 = 刃圈 ×0.6（150px 刃圈 → 90px 豁免核——贴脸磨血保护收窄
+	# 到中心核）；TAG_ELITE 敌不豁免（精英贴脸照常磨血）。
 	var sanctuary := false
 	if player != null and player is Player and behavior == GameConst.EnemyBehavior.CHASE \
-			and not is_boss():
-		var sanctuary_r: float = (player as Player).melee_sanctuary_r
+			and not is_boss() and (tags & GameConst.TAG_ELITE) == 0:
+		var sanctuary_r: float = (player as Player).melee_sanctuary_r * 0.6
 		if sanctuary_r > 0.0:
 			sanctuary = _dist_sq_to_player <= sanctuary_r * sanctuary_r if _ensure_frame_geom(player) \
 				else global_position.distance_squared_to(player.global_position) <= sanctuary_r * sanctuary_r

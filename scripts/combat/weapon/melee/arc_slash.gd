@@ -675,7 +675,7 @@ func _draw_slash_window() -> void:
 	# 二cy#1 剑体随判定半径缩放：顶点表按 150px 设计半径固化（W13 半径 190→260 再乘
 	# 巨刃/广域乘区可达 300+——刀尖 150px 恒定=视觉只有判定圈六成，「没人也攻击/大小
 	# 到顶」读感根因）。视觉缩放与 slash_radius 同源（判定真值经 open_window 注入快照）
-	# =刀尖贴虚线圈；0.8 下限防桩半径过小时剑形糊成一团，3.4 上限防极端堆叠出屏。
+	# =刀尖贴虚线圈；0.8 下限防桩半径过小时剑形糊成一团，2.4 上限防极端堆叠出屏。
 	var bscale := blade_visual_scale()
 	var bvec := Vector2(bscale, bscale)
 	# §7.2 回扫读感：sweep_reverse（同心回斩子窗）进度镜像——刀身反向扫过（判定对称不变）
@@ -842,7 +842,9 @@ func blade_visual_scale() -> float:
 	# 二cy#1 剑体视觉缩放（与判定半径同源）：顶点表按 BLADE_TABLE_R=150 设计固化，
 	# 半径成长（W13 逐级/巨刃/广域乘区、W9 逐级 150→230）不再「剑不跟着圈长大」。
 	# 消费点 = _draw_slash_window 的 draw_set_transform 缩放（判定/顶点表零改动）。
-	return clampf(slash_radius / BLADE_TABLE_R, 0.8, 3.4)
+	# R297 视觉帽 3.4→2.4（弧窗刀尖 ≤360px——判定半径独立轴不受影响，广域乘区
+	# 已走 orbit_weapon._melee_range_softmult 软化，视觉另受本帽管）。
+	return clampf(slash_radius / BLADE_TABLE_R, 0.8, 2.4)
 
 
 func _a95(p_c: Color) -> Color:

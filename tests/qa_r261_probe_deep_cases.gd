@@ -92,9 +92,9 @@ func run(p_tree: SceneTree) -> void:
 	var pool_all: Array[StringName] = gl._blessing_pool()
 	var t1: Array[StringName] = gl._blessing_pool(1)
 	var t2: Array[StringName] = gl._blessing_pool(2)
-	# R263：W1 首发三态滤后蓝/紫子池静态值（蓝 21 适配+3 送武=24·紫 21 适配+5 送武=26；
-	# 全池 62={白6,蓝24,紫26,金6}；实跑校准）
-	_check("夹具：T1=24 T2=26（R263 送武后蓝/紫子池静态值）", t1.size() == 24 and t2.size() == 26,
+	# R263：W1 首发三态滤后蓝/紫子池静态值（蓝 21 适配+3 送武+3 新=27·紫 21 适配+5 送武+3 新=29；
+	# 全池 68={白6,蓝27,紫29,金6}；R297 迁移：+6 新词条；实跑校准）
+	_check("夹具：T1=27 T2=29（R263 送武后蓝/紫子池静态值·R297 迁移）", t1.size() == 27 and t2.size() == 29,
 		"t1=%d t2=%d" % [t1.size(), t2.size()])
 	# 预选跳页用锚点：T1 第 8 项（页 2）+ T2 第 8 项（页 2）
 	var t1_p2 := String(t1[7])
@@ -186,18 +186,18 @@ func run(p_tree: SceneTree) -> void:
 		"prev=%s next=%s label=%s rows=%d"
 			% [str(ui_b._page_prev_btn.disabled), str(ui_b._page_next_btn.disabled),
 				ui_b._page_label.text, ui_b._list_box.get_child_count()])
-	ui_b._on_filter_pick(2)                    # 紫签（26 项 4 页）
+	ui_b._on_filter_pick(2)                    # 紫签（29 项 5 页·R297 迁移）
 	await p_tree.process_frame
-	_check("b-多页筛选（紫档26项）：页数=4+首页边界（上禁下通）",
-		ui_b._page_count() == 4 and ui_b._page == 0
+	_check("b-多页筛选（紫档29项）：页数=5+首页边界（上禁下通·R297 迁移）",
+		ui_b._page_count() == 5 and ui_b._page == 0
 			and ui_b._page_prev_btn.disabled and not ui_b._page_next_btn.disabled
-			and String(ui_b._page_label.text) == "1/4",
+			and String(ui_b._page_label.text) == "1/5",
 		"pages=%d page=%d label=%s" % [ui_b._page_count(), ui_b._page, ui_b._page_label.text])
-	for _pn in range(3):
+	for _pn in range(4):
 		ui_b._on_page_next()
 		await p_tree.process_frame
-	_check("b-翻至末页：页码 4/4+末页边界（上通下禁）",
-		ui_b._page == 3 and String(ui_b._page_label.text) == "4/4"
+	_check("b-翻至末页：页码 5/5+末页边界（上通下禁·R297 迁移）",
+		ui_b._page == 4 and String(ui_b._page_label.text) == "5/5"
 			and not ui_b._page_prev_btn.disabled and ui_b._page_next_btn.disabled,
 		"page=%d label=%s" % [ui_b._page, ui_b._page_label.text])
 	ui_b._on_filter_pick(0)                    # 末页切白签（6 项单页）
@@ -367,14 +367,14 @@ func run(p_tree: SceneTree) -> void:
 
 	# ══ f：diag 事件新格式（池=筛=页=%d/%d；R262：open 重置默认签——diag 反映默认签构成）══
 	var ui_f: BlessingPickUI = _fresh_ui(gl, p_tree, "BlesFreshF")
-	ui_f.open(pool_all, "", 1)                 # 默认签=紫（difficulty1）——池 62 筛 26 页 1/4
+	ui_f.open(pool_all, "", 1)                 # 默认签=紫（difficulty1）——池 68 筛 29 页 1/5（R297 迁移）
 	await p_tree.process_frame
 	ui_f._on_filter_pick(2)                    # 同值早退（默认已是紫签）——diag 保持 open 时快照
 	await p_tree.process_frame
 	var ev_line := _last_diag_ev("祝福面板可见化")
-	var f_ok := ev_line.contains("池=62") and ev_line.contains("筛=26") \
-		and ev_line.contains("页=1/4") and ev_line.contains("层=40")
-	_check("f-diag 事件：池=62 筛=26 页=1/4 层=40 可读（实跑校准）",
+	var f_ok := ev_line.contains("池=68") and ev_line.contains("筛=29") \
+		and ev_line.contains("页=1/5") and ev_line.contains("层=40")
+	_check("f-diag 事件：池=68 筛=29 页=1/5 层=40 可读（实跑校准·R297 迁移）",
 		f_ok, "line=%s" % ev_line)
 	ui_f.close()
 

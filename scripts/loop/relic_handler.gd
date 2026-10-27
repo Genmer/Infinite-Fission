@@ -428,9 +428,10 @@ func _on_wave_cleared(p_wave: int) -> void:
 			if interest > 0:
 				player.set("gold", gold_now + interest)
 	# R252 战地医师：波末回复 heal_pct × max_hp（HARVEST 回血同形钳制）
+	# R297 无敌链收紧：8%→5%（回复流从「不死」转向维持）
 	if _listens(&"REL_EF_WAVE_HEAL", &"wave_cleared") and player != null \
 			and is_instance_valid(player):
-		var heal_pct := _effect_param(&"REL_EF_WAVE_HEAL", "heal_pct", 0.08)
+		var heal_pct := _effect_param(&"REL_EF_WAVE_HEAL", "heal_pct", 0.05)
 		var max_hp: float = player.get("max_hp")
 		player.set("hp", minf(float(player.get("hp")) + max_hp * heal_pct, max_hp))
 	# REL_BLACK_MARKET：w35 起每 10 波追加商店波（A3 §6.5 商店占位——本期仅排程计数）
@@ -605,7 +606,7 @@ func tick(p_game_delta: float) -> void:
 	_frost_ward_cd_left = maxf(_frost_ward_cd_left - p_game_delta, 0.0)
 	if _owned_effect(&"REL_EF_AEGIS_CLOCK") != null:
 		if _aegis_clock_left <= 0.0:
-			_aegis_clock_left = _effect_param(&"REL_EF_AEGIS_CLOCK", "every", 30.0)
+			_aegis_clock_left = _effect_param(&"REL_EF_AEGIS_CLOCK", "every", 45.0)
 		_aegis_clock_left -= p_game_delta
 		if _aegis_clock_left <= 0.0 and player != null and is_instance_valid(player) \
 				and not bool(player.get("_dead")):
@@ -689,9 +690,10 @@ func _process_damage_resolved(p_result: DamageResult) -> void:
 				_crit_chain_cd_left = float(_effect_param(&"REL_EF_CRIT_CHAIN", "cd", 30.0))
 				EventBus.emit_mechanics_intro("⚡ 暴击谐振：角色技能冷却已重置！")
 			DebugStats.count(&"relic_crit_chain")
-	# R72 汲血刻印：暴击回血（0.6s 内冷——高暴击多段构筑不无限奶）
+	# R72 汲血刻印：暴击回血（内冷——高暴击多段构筑不无限奶；R297 无敌链收紧
+	# 0.6→1.5s：≈3.3%/s→1.3%/s 回复速率）
 	if _listens(&"REL_EF_CRIT_LIFESTEAL", &"damage_resolved") and p_result.is_crit 			and _lifesteal_cd_left <= 0.0 and player != null and is_instance_valid(player):
-		_lifesteal_cd_left = float(_effect_param(&"REL_EF_CRIT_LIFESTEAL", "icd", 0.6))
+		_lifesteal_cd_left = float(_effect_param(&"REL_EF_CRIT_LIFESTEAL", "icd", 1.5))
 		var heal_pct := float(_effect_param(&"REL_EF_CRIT_LIFESTEAL", "heal_pct_max_hp", 0.02))
 		var mhp2: float = player.get("max_hp")
 		player.set("hp", minf(float(player.get("hp")) + mhp2 * heal_pct, mhp2))

@@ -145,6 +145,11 @@ const MERGED_OVERFLOW_BUDGET_MS := 35.0       # 单帧抽卡预算（§4.8-9 单
 # 同帧连环武器实例化（35ms 预算内 2-3 张）曾是 150-300ms 单帧形态。
 const MERGED_OVERFLOW_BUDGET_MS_MOBILE := 8.0 # mobile 收紧档（抽卡预算）
 const MERGED_EXPENSIVE_GUARD_US := 1500       # 高成本卡启动闸（帧内已耗 µs；≈首卡位）
+# R297 溢出批卡产 3:1 收敛：每 3 个溢出级才抽 1 张卡（升级/经验照常）——连升洪峰段
+# 卡产 -67%，配合 xp power 1.55 拉长成长期（用户「玩一玩就随便满了」主源之一）
+const MERGED_CARDS_PER_LEVELS := 3
+var merged_overflow_cards_dealt: int = 0      # R297 遥测：溢出批实际抽卡累计（3:1 观测口）
+var _merged_overflow_seq: int = 0             # R297 批内已消化级数（3:1 门的相位真源；批挂起归零）
 var merged_overflow_budget_override_ms: float = -1.0   # 测试覆写口：≥0 强制预算
                                                        # （<0 平台自动；套件用毕复位 -1）
 var _merged_overflow_deferred: Dictionary = {}   # 超帽让渡的高成本卡（下一帧首位应用）
@@ -2917,6 +2922,7 @@ func _finish_card_choice() -> void:
 		# 抑制态保持（begin 已入位），批清零由 _tick_merged_overflow end 结清。
 		# （R245 注：红卡门路径若于进大屏前已结清且本分支挂起溢出批——depth==0 下批
 		# 逐帧消化无摊薄保护；0.001%×连升溢出同批窗为 1e-5 级角案，如实记录不修）
+		_merged_overflow_seq = 0                   # R297 3:1：新批相位归零
 		_merged_overflow_draining = true
 	if not _merged_overflow_draining:
 		Meta.end_persist_defer()
@@ -2927,8 +2933,13 @@ func _apply_merged_level_ups(p_count: int) -> void:
 	# 冻结的结构性修复——帽外升级不再排队弹窗，逐批 generate_candidates 保持 roll
 	# 分布 + AutoIdleStrategy 评分取首选；零弹窗零逐张人工交互）
 	# R189：同步巨批入口保留（测试/特殊路径）；挂机链路走 _tick_merged_overflow 分帧
+	# R297 3:1 收敛：每 3 个溢出级才抽 1 张卡（与分帧消化口同口径）
 	Meta.begin_persist_defer()
+	var seq := 0
 	for _i in range(maxi(p_count, 0)):
+		seq += 1
+		if seq % MERGED_CARDS_PER_LEVELS != 0:
+			continue
 		_apply_one_merged_level_up()
 	Meta.end_persist_defer()
 
@@ -2962,6 +2973,7 @@ func _pick_merged_card() -> Dictionary:
 		if int(candidates[picked].get("kind", -1)) != CardGenerator.CardKind.SUBLIME:
 			break
 		picked = (picked + 1) % candidates.size()
+	merged_overflow_cards_dealt += 1           # R297 遥测：抽卡计数（3:1 收敛观测口）
 	return candidates[picked]
 
 
@@ -2987,11 +2999,18 @@ func _tick_merged_overflow() -> void:
 	# 主头）；②高成本卡（WEAPON 实例化）启动闸——帧内已耗超闸值即让渡该张至下一帧
 	# 首位应用（_merged_overflow_deferred 留存，roll 不作废），挡住「while 先检后做
 	# 挡不住单次 apply 独占 70-100ms」的同帧连环超帽。
+	# R297 3:1 收敛：批内已消化级数（seq）非 3 的倍数位（seq%3 != 2，即消化后非
+	# 3 整除）的溢出级跳过抽卡直接消计数——升级/经验照常，只收卡产；让渡卡续帧
+	# （deferred 非空）跳过门检查（该卡已按门通过时抽出）。
 	if not _merged_overflow_draining:
 		return
 	var t0 := Time.get_ticks_usec()
 	var deadline := t0 + int(_merged_overflow_budget_ms() * 1000.0)
 	while merged_overflow_level_ups > 0:
+		if _merged_overflow_deferred.is_empty() and _merged_overflow_seq % MERGED_CARDS_PER_LEVELS != MERGED_CARDS_PER_LEVELS - 1:
+			merged_overflow_level_ups -= 1
+			_merged_overflow_seq += 1
+			continue
 		var card: Dictionary = _merged_overflow_deferred
 		if card.is_empty():
 			var now_us := Time.get_ticks_usec()
@@ -3003,10 +3022,12 @@ func _tick_merged_overflow() -> void:
 				break
 		_merged_overflow_deferred = {}
 		merged_overflow_level_ups -= 1
+		_merged_overflow_seq += 1
 		card_generator.apply_choice(card, player)
 	if merged_overflow_level_ups <= 0:
 		_merged_overflow_draining = false
 		_merged_overflow_deferred = {}
+		_merged_overflow_seq = 0
 		Meta.end_persist_defer()
 		_capture_build_snapshot()             # R288 刀A（QA288-5 修）：溢出批消化末快照
 		                                      # 刷新——连升自动选卡不弹卡窗无 LEVEL_UP 迁移，
@@ -3477,6 +3498,7 @@ func _boot_build_actors() -> void:
 		"wave_director": wave_director,           # B.4：SYN_FIRST_STRIKE 波首命中位
 	})
 	relic_handler.setup({"registry": registry, "player": player})
+	spawner.set_player(player)                 # R297 构筑强度感知注入（spawner 持弱引用，C6）
 	# Q-4：首发手枪（R186：改走首发仲裁——fission 存档自定义首发；boot 期选角未定，
 	# 装错由 start_run 对账纠正）
 	_equip_starting_weapon(Meta.character_id)
@@ -4598,9 +4620,9 @@ func _on_enemy_killed_drop_xp(p_enemy: Node2D) -> void:
 	# exp_value 面值随死者通胀漂移，改锚后迟到 Boss 碎片 baseline 大幅回落（颜色边界
 	# 事件，接受：纯表现色变、数值零损）；基线计算不读 data，null 安全——本段必须先于
 	# 连杀计数，异常不得中断后续 _combo_count += 1（E9/G9 计数依赖）
-	# R208 五色递进：基线额外 ×0.982^(w-1) 随波轻衰减——通胀 1.085 同乘两端相消后
-	# 比值仍随波 ×1.105^(w-1) 上移（w10≈×2.1 / w20≈×4.4 / w40≈×19）：同怪开局低档色、
-	# 后半程逐级爬色（杂兵 w12 蓝档起步、中价 w8 紫/w15 金、末期彩档常见）——颜色随
+	# R208 五色递进：基线额外 ×0.982^(w-1) 随波轻衰减——通胀 1.07 同乘两端相消后
+	# 比值仍随波 ×1.09^(w-1) 上移（w10≈×2.2 / w20≈×5.1 / w40≈×28）：同怪开局低档色、
+	# 后半程逐级爬色（杂兵中期蓝档起步、中价更高、末期金/彩档常见）——颜色随
 	# 进程递进展开（用户口径「白-蓝-紫-金-彩 递进出现」）；阈值侧见 XpShard 五档表。
 	var baseline := _xp_tier_anchor_base * pow(inflation, float(maxi(w - 1, 0))) * pow(0.982, float(maxi(w - 1, 0)))
 	_spawn_xp_shard(p_enemy.global_position, value, baseline)

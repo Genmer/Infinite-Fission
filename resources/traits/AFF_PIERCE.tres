@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"AFF_PIERCE"
 display_name = "穿透弹头"
-description = "穿透 +1：攻击可再多贯穿 1 名敌人，可叠 2 层"
+description = "穿透 +1：攻击可再多贯穿 1 名敌人，可叠 2 层；叠满 2 层全部 ×1.6 质变，此后每层仍递增"
 pool = 0
 pool_id = &"add_pierce"
 effect_id = &"EF_STAT"

@@ -544,7 +544,7 @@ func _build_card_face(p_btn: Button, p_compact: bool = false) -> Dictionary:
 	# 左上角深底白字角标，_setup_button 按 "maxed" flag 显隐（一次装配零重建）
 	var maxed_badge := Label.new()
 	maxed_badge.name = "MaxedBadge"
-	maxed_badge.text = "已满层"
+	maxed_badge.text = "已质变（继续叠层仍递增）"   # R297：ADD 池质变语义（生成侧 flag 已限 pool==ADD）
 	var badge_style := StyleBoxFlat.new()
 	badge_style.bg_color = PopPalette.INK
 	badge_style.set_corner_radius_all(8)

@@ -1,7 +1,7 @@
 # tests/runner/r252_blessing_cases.gd
 # R252 需求②「祝福（开局自选词条）」用例体（入口 test_r252_blessing.gd 运行时 load——
 # -s 编译期禁引工程类名纪律；cases 文件命名禁带 test_ 前缀）。验收锚（R252 设计 §2.5）：
-#  B1 池容量（R263 送武迁移）：全解锁全池==62 且分档探针 {6,24,26,6}+逐项过
+#  B1 池容量（R263 送武迁移 + R297 新 6 词条）：全解锁全池==68 且分档探针 {6,27,29,6}+逐项过
 #     「fits 或 blessing_gift_weapon 送得出」三态自洽；MEC_RICOCHET_HALL/SYN_BOUNCE_SPEC∉全池、
 #     7×TH_*∉全池（过滤键断言非 id 黑名单）；金档探针 6 项（BEAM_SPECTRA/CRITICAL_MASS 送武上池）。
 #  B2 解锁门：codex_traits 空 → 池空、_on_menu_start 不弹面板直达战斗。
@@ -221,7 +221,7 @@ func _intro_contains(p_text: String) -> bool:
 
 # ── B1 池容量 ─────────────────────────────────────────────────────
 func _test_b1_pool_capacity() -> void:
-	print("── B1 池容量：全解锁全池 62={白6,蓝24,紫26,金6}（R263 送武三态）+ 过滤键断言 ──")
+	print("── B1 池容量：全解锁全池 68={白6,蓝27,紫29,金6}（R263 送武三态 + R297 新 6 词条）+ 过滤键断言 ──")
 	_unlock_all_traits()
 	var p_all := _gl._blessing_pool()
 	var p0 := _gl._blessing_pool(0)
@@ -232,8 +232,11 @@ func _test_b1_pool_capacity() -> void:
 		GameConst.blessing_rarity_tier(0) == 1 and GameConst.blessing_rarity_tier(1) == 2
 			and GameConst.blessing_rarity_tier(2) == 3)
 	# R263：W1 手枪首发三态滤——38 适配 + 24 武器绑定经送武通道上池（2 纯形态失配出局）
-	_check("B1 池容量：全池==62 且分档 {6,24,26,6}",
-		p_all.size() == 62 and p0.size() == 6 and p1.size() == 24 and p2.size() == 26 and p3.size() == 6,
+	# R297 迁移（同 qa_r263_gift G1 口径）：62={6,24,26,6} + 蓝 3=MEC_TWIN_SHIELD/
+	# AFF_SWIFT_STRIKES/AFF_PRECISION_CORE + 紫 3=SYN_GLASS_CANNON/SYN_EXECUTIONER/
+	# SYN_ARC_RESONATE → 68={6,27,29,6}
+	_check("B1 池容量：全池==68 且分档 {6,27,29,6}",
+		p_all.size() == 68 and p0.size() == 6 and p1.size() == 27 and p2.size() == 29 and p3.size() == 6,
 		"all=%d %d/%d/%d/%d" % [p_all.size(), p0.size(), p1.size(), p2.size(), p3.size()])
 	# R263 逐项三态自洽：全池每一项「过首发适配门」或「送得出」（blessing_gift_weapon
 	# 非空——武器绑定附赠通道）

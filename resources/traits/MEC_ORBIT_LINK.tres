@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"MEC_ORBIT_LINK"
 display_name = "谐振轨道"
-description = "近战/法器武器的攻击体 +1/层，可叠 3 层"
+description = "近战/法器武器的攻击体 +1/层（前 2 层全额、其后放缓），无层数上限"
 pool = 3
 pool_id = &""
 effect_id = &"EF_MECH"

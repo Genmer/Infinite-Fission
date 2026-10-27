@@ -383,15 +383,15 @@ func _test_r_cnt_right_edge() -> void:
 	for kid in content.get_children():
 		if kid is Label and (kid as Label).text == "×2":
 			cnt2 = kid
-	_check("R② ×2 右沿：position.x==80（R226 36 宽重定位）∧ 右沿 80+36=116 ≤ content 宽",
-		cnt2 != null and absf(cnt2.position.x - 80.0) < 0.01
+	_check("R② ×2 右沿：position.x==70（R297 46 宽重定位迁移）∧ 右沿 70+46=116 ≤ content 宽",
+		cnt2 != null and absf(cnt2.position.x - 70.0) < 0.01
 		and cnt2.position.x + cnt2.size.x <= content.size.x + 0.01,
 		"right=%s content_w=%s" % [str(cnt2.position.x + cnt2.size.x if cnt2 != null else -1.0),
 			str(content.size.x)])
 	_check("R③ ×2 右对齐：horizontal_alignment==RIGHT（右沿收敛机制）",
 		cnt2 != null and cnt2.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT)
-	_check("R④ ×2 不溢节点：min-size 未顶开（可达域文本 < 36px 承载，size.x==36）",
-		cnt2 != null and absf(cnt2.size.x - 36.0) < 0.01, str(cnt2.size.x if cnt2 != null else Vector2.INF))
+	_check("R④ ×2 不溢节点：min-size 未顶开（可达域文本 < 46px 承载，size.x==46；R297 迁移）",
+		cnt2 != null and absf(cnt2.size.x - 46.0) < 0.01, str(cnt2.size.x if cnt2 != null else Vector2.INF))
 	# R226 有意契约变更：叠层帽拆除后两位数 ×N 局内可达（原 R196 帽全池最高 ×9）
 	# ——承载宽 28→36、x 88→80（右沿 80+36=116 ≤ 118 收敛保持）。
 	# 度量契约按 R203 判据实测：「×9」「×12」@16pt 字符串宽 ≤ 承载 36
@@ -420,9 +420,9 @@ func _test_r_cnt_right_edge() -> void:
 		"found=%s" % str(cnt9 != null))
 	if cnt9 == null:
 		return
-	_check("R⑦ ×12 右沿：position.x==80（R226 同位）∧ 右沿 ≤ content 右沿（80+36=116 ≤ 116 恰等）",
-		absf(cnt9.position.x - 80.0) < 0.01
+	_check("R⑦ ×12 右沿：position.x==70（R297 同位迁移）∧ 右沿 ≤ content 右沿（70+46=116 ≤ 116 恰等）",
+		absf(cnt9.position.x - 70.0) < 0.01
 		and cnt9.position.x + cnt9.size.x <= content.size.x + 0.01,
 		"right=%s content_w=%s" % [str(cnt9.position.x + cnt9.size.x), str(content.size.x)])
-	_check("R⑧ ×12 恰等承载：min-size 未顶开节点宽（size.x==36，可达域内右沿恒 ≤ content）",
-		absf(cnt9.size.x - 36.0) < 0.01, str(cnt9.size))
+	_check("R⑧ ×12 恰等承载：min-size 未顶开节点宽（size.x==46，可达域内右沿恒 ≤ content；R297 迁移）",
+		absf(cnt9.size.x - 46.0) < 0.01, str(cnt9.size))

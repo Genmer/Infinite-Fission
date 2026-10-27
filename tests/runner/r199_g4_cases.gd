@@ -116,12 +116,14 @@ func _test_panel_overcap_desc() -> void:
 	var w: BallisticWeapon = BallisticWeapon.new()
 	tree.get_root().add_child(w)
 	w.setup(_gl.registry.get_weapon(&"W1_pistol"), null, {})
-	# 多层态：8 层全额（R226 起 8×0.15=1.20——原「前 3 全额+超帽 ×0.7=0.975」退役）
+	# 多层态：R297 边际递减迁移——超 stack_max 层 layer_weight 软折算 w=1/(1+0.35×(i−sm))
+	#（qa_r297_trait_depth T1-A 同锚）；8 层 = 0.15×weight_sum(3,8)≈0.8396，原 8×0.15=1.20 全额退役
 	for i in range(8):
 		w.attach_trait(t)
 	var agg: float = float(w.trait_stack.aggregate_panel().get("add_atk", 0.0))
-	_check("B0 真值源 aggregate_panel = 1.20（8 层全额——R226 超帽折算退役）",
-		absf(agg - 1.20) < 0.001, "agg=%.4f" % agg)
+	var want_agg := 0.15 * TraitStack.weight_sum(3, 8)
+	_check("B0 真值源 aggregate_panel = %.4f（8 层软折算——R297 边际递减迁移）" % want_agg,
+		absf(agg - want_agg) < 0.001, "agg=%.4f" % agg)
 	var tb: TraitBase = w.trait_stack.traits[0]
 	var desc: String = _gl.pause_overlay._trait_desc_bbcode(tb)
 	var rx: RegEx = RegEx.create_from_string("\\+([\\d.]+)%")

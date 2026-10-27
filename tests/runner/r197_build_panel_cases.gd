@@ -198,8 +198,8 @@ func _test_a_gem_column() -> void:
 		if kid is Label and (kid as Label).text == "×2":
 			cnt = kid
 	# R226 有意契约变更：徽标承载 28→36、x 88→80（两位数 ×N 可达，右沿 80+36=116 保持）
-	_check("A⑤ ×N 计数贴纸：×2 在位且 x=80（宝石右侧；R226 36 宽重定位）",
-		cnt != null and absf(cnt.position.x - 80.0) < 0.01,
+	_check("A⑤ ×N 计数贴纸：×2 在位且 x=70（宝石右侧；R297 46 宽重定位迁移）",
+		cnt != null and absf(cnt.position.x - 70.0) < 0.01,
 		"cnt=%s" % str(cnt.position if cnt != null else Vector2.INF))
 	# R198（r197-3）契约 + R200 重定：×N 贴纸右沿 ≤ content 宽（14pt 24 宽右对齐，
 	# 右沿 96+24=120 == content 宽 :866 口径不变）

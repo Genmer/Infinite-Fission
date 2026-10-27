@@ -1,7 +1,7 @@
 # scripts/combat/weapon/weapon_base.gd
 # M-05~M-08 WeaponBase（架构 §2.8.1）：武器抽象基类（四形态子类按 form 分派）。
 # · 冷却/射速节拍 tick(game_delta)：冷却推进 → 满足节拍时 try_fire（射速上限 30/s 双护栏）。
-# · 词条挂载 trait_stack（武器主栈 ≤12）：常驻面板聚合（build_panel_snapshot，F-13 母本）
+# · 词条挂载 trait_stack（武器主栈 ≤16）：常驻面板聚合（build_panel_snapshot，F-13 母本）
 #   + OnHit 注入源（copy_runtime → 投射物/光束运行时栈）。
 # · 面板快照：{base_atk, crit_rate, crit_mult, flat_bonus, add_entries[]}——分裂继承比例的
 #   母本（F-13）；add_atk 池经 add_entries 入管线步骤 3（F3 衰减真源），其余加算池
@@ -372,7 +372,7 @@ func try_fire() -> bool:
 
 
 func attach_trait(p_trait: TraitData) -> bool:
-	# 词条挂载（单武器 ≤12，超出拒绝 + 计数；卡牌流前置过滤）
+	# 词条挂载（单武器 ≤16（R297 12→16），超出拒绝 + 计数；卡牌流前置过滤）
 	if trait_stack == null or p_trait == null:
 		return false
 	var attached := trait_stack.attach(p_trait)
@@ -427,18 +427,24 @@ func attach_trait(p_trait: TraitData) -> bool:
 			# R69 品质梯分化：改读 data.value（旧读 params.reaction_mult 固定 ×1.8——
 			# 四品质完全一样；value 语义 = 反应乘数，白 1.8 → 蓝/紫/金 ×2.5/×3.4/×4.7）
 			# R226 QA-1 修复：注册值按挂载取优定义（mounted.data.value）——原读 p_trait.value
-			# 而 register_reaction_mult 是覆写语义；叠层帽时代 stack_max=1 二挂被拒不可达，
-			# 无限叠后「金(×4.68) 先挂、白(×1.8) 后挂」会把注册降级到 1.8（挂载侧 data
-			# 仍取优金 4.68=注册与聚合失诺）。取优口径与 MULT 池一致
+			# 而 register_reaction_mult 是覆写语义。取优口径与 MULT 池一致。
+			# R297 收敛式层边际：注册值 = 取优值×(1+0.5×ln(1+0.15×(layers−1))) 按当前层数
+			# 重算覆写（金 4.68 基：2 层 5.01/18 层 7.64/1000 层 16.42——对数收敛对冲线性
+			# ×L 千层 ~700 失控；L=1 因子 1 与旧值逐位一致）
 			var reg_value := float(p_trait.value)
+			var reg_layers := 1
 			for mounted_ele in trait_stack.traits:
 				if mounted_ele.data != null and mounted_ele.data.id == p_trait.id:
 					reg_value = float(mounted_ele.data.value)
+					reg_layers = mounted_ele.layers
 					break
+			reg_value *= 1.0 + 0.5 * log(1.0 + 0.15 * float(reg_layers - 1))
 			elemental.register_reaction_mult(uid,
 				maxf(reg_value, float(p_trait.params.get("reaction_mult", 1.8))))
-		if p_trait.id == &"MEC_SHIELD" and player != null:
-			# MEC_SHIELD 消费点接线（A3 §4.4 格挡力场：每 interval_s 护盾挡 1 次接触伤害）。
+		if p_trait.id in [&"MEC_SHIELD", &"MEC_TWIN_SHIELD"] and player != null:
+			# MEC_SHIELD/MEC_TWIN_SHIELD 消费点接线（A3 §4.4 格挡力场：每 interval_s 护盾
+			# 挡 1 次接触伤害；R297 双生力场同构慢频变体入列——params 键同构
+			# interval_s/interval_lv2，player.apply_shield_trait 同钳 0.5s 下限）。
 			# 层数取挂载后的 TraitBase（p_trait 是 TraitData 定义，无 layers 运行时字段——
 			# 2026-08-31 P0 修复：直读 p_trait.layers 运行时崩溃致护盾条不显示）。
 			# R69：充能倍率取同 ID 挂载最优 value（白 8s/蓝 5.7s/紫 4.2s/金 3.1s）。

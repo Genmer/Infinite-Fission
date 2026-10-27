@@ -75,7 +75,7 @@ const CATEGORY_WEIGHTS := {
 const EARLY_WEAPON_UNTIL_WAVE := 5
 const EARLY_WEAPON_UNTIL_LEVEL := 3
 const CANDIDATE_COUNT := 3                    # 三选一
-const MAX_WEAPON_TRAITS := 12                 # 单武器词条上限（WeaponBase.attach_trait 拒绝线）
+const MAX_WEAPON_TRAITS := 16                 # 单武器词条上限（R297 12→16，与 TraitStack.MAX_TRAITS 同步）
 # R80 玩家侧池真源上移 GameConst.PLAYER_SIDE_POOLS（卡面前缀 / 黑市过滤 / 详情归段共用）
 const FALLBACK_ATK_PCT := 0.05                # fallback 属性卡：攻击 +5%（AC-16.4 原文）
 # 稀有度数值倍率（用户反馈 2026-08-29「不同等级数值差距大点，不然没有刷金卡的爽感」：
@@ -351,6 +351,12 @@ func _rarity_desc_mech(p_data: TraitData, p_scale: float, p_rarity: int) -> Stri
 		var s2 := float(p_data.params.get("interval_lv2", 5.5)) / p_scale
 		var out_s := _replace_first(desc, "8s", "%.1fs" % s1)
 		return _replace_first(out_s, "5.5s", "%.1fs" % s2)
+	if p_data.id == &"MEC_TWIN_SHIELD":
+		# R297 双生力场：同 MEC_SHIELD 充能倍率口径（value×品质 → 秒数=基准/倍率）
+		var t1 := float(p_data.params.get("interval_s", 13.0)) / p_scale
+		var t2 := float(p_data.params.get("interval_lv2", 10.0)) / p_scale
+		var out_t := _replace_first(desc, "13s", "%.1fs" % t1)
+		return _replace_first(out_t, "10s", "%.1fs" % t2)
 	if p_data.id == &"MEC_KILL_BLAST":
 		var pct := int(round(p_data.value * p_scale * 100.0))
 		var pct2 := int(round(float(p_data.params.get("atk_ratio_lv2", 0.45)) * p_scale * 100.0))
@@ -942,7 +948,10 @@ func _make_trait_card(p_tid: StringName, p_wave: int, p_target: WeaponBase = nul
 		# 已质变态（cur≥stack_max）后续卡不再重复承诺 ×1.6
 		if MechanicGate.milestone_unlocked() and t.stack_max >= 2:
 			milestone = cur + 1 == t.stack_max
-	var maxed := t != null and int(t.stack_max) >= 2 and cur >= int(t.stack_max)
+	var maxed := t != null and t.pool == GameConst.PoolClass.ADD \
+		and int(t.stack_max) >= 2 and cur >= int(t.stack_max)
+	# R297 徽标口径收紧：仅 ADD 池质变语义（×1.6 里程碑）显示「已质变」——MECH 池
+	# 满层无质变（叠层增益另有曲线），不再挂此徽标
 	# 前缀体系（R10 整理）：玩家侧池（生命/经验/磁吸/技能急速）=【通用】——效果全局生效，
 	# 不再误导性地挂武器名；武器侧词条 =【武器名】（绑定目标武器）
 	var prefix := "【通用】" if t != null and (t.pool_id in GameConst.PLAYER_SIDE_POOLS) 		else (("【%s】" % _weapon_short_name(p_target)) if p_target != null else "")

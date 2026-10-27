@@ -92,8 +92,8 @@ func run(p_tree: SceneTree) -> void:
 			1: n_r1 += 1
 			2: n_r2 += 1
 			3: n_r3 += 1
-	_check("T1 池扩：全池==62 且四档各至少 1（静态 {6,24,26,6} 实跑校准）",
-		pool_all.size() == 62 and n_r0 >= 1 and n_r1 >= 1 and n_r2 >= 1 and n_r3 >= 1,
+	_check("T1 池扩：全池==68 且四档各至少 1（静态 {6,27,29,6} 实跑校准·R297 迁移：62+6 新词条）",
+		pool_all.size() == 68 and n_r0 >= 1 and n_r1 >= 1 and n_r2 >= 1 and n_r3 >= 1,
 		"size=%d %d/%d/%d/%d" % [pool_all.size(), n_r0, n_r1, n_r2, n_r3])
 	var no_bad := true
 	for tid_v2: Variant in gl.registry.traits.keys():
@@ -219,7 +219,7 @@ func run(p_tree: SceneTree) -> void:
 		rows_white_ok and ui._page == 0 and ui._list_box.get_child(0) == white_row0,
 		"all_white=%s page=%d same=%s" % [str(rows_white_ok), ui._page,
 			str(ui._list_box.get_child(0) == white_row0)])
-	ui._on_filter_pick(2)                          # 紫签（26 项 4 页）
+	ui._on_filter_pick(2)                          # 紫签（29 项 5 页·R297 迁移）
 	await p_tree.process_frame
 	var rows_purple_ok := true
 	for cp in ui._list_box.get_children():

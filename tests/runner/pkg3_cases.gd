@@ -413,15 +413,15 @@ func _test_trait_stack_core() -> void:
 			and s1.attach(d1)
 			and s1.traits[0].layers == 10
 			and DebugStats.get_counter(&"trait_attach_rejected_stack") == rej_stack)
-	# 单栈上限 12
+	# 单栈上限（R297 迁移：12→16）
 	var s2 := TraitStack.new()
 	var all_ok := true
-	for i in range(12):
+	for i in range(16):
 		all_ok = (all_ok and s2.attach(_make_trait_data("TRAIT_MAX_%d" % i,
 			GameConst.PoolClass.ADD, &"add_atk", &"EF_STAT", 0.01, [])))
 	var rej_max: int = DebugStats.get_counter(&"trait_attach_rejected_max")
-	_check("挂载：12 词条可挂满，第 13 条拒绝（MAX_TRAITS）",
-		all_ok and (s2.size() == 12
+	_check("挂载：16 词条可挂满，第 17 条拒绝（MAX_TRAITS·R297 12→16）",
+		all_ok and (s2.size() == 16
 			and (not s2.attach(_make_trait_data("TRAIT_OVER", GameConst.PoolClass.ADD,
 				&"add_atk", &"EF_STAT", 0.01, [])))
 			and DebugStats.get_counter(&"trait_attach_rejected_max") == rej_max + 1))
@@ -972,15 +972,15 @@ func _test_size_nova_engine() -> void:
 	var size_data := _make_trait_data("TRAIT_SIZE_ENG", GameConst.PoolClass.MECH, &"",
 		&"EF_SIZE", 0.18, [GameConst.TraitEvent.ON_SPAWN, GameConst.TraitEvent.ON_HIT])
 	size_data.stack_max = 8
-	for i in range(7):
-		w1.attach_trait(size_data)                 # 7 层 ×1.18 = 3.186 ≥ 3.0
+	for i in range(12):
+		w1.attach_trait(size_data)                 # R297 线性曲线：12 层 1+0.18×12 = 3.16 ≥ 3.0
 	var primary := _spawn_enemy(_make_enemy_data("E_NOVA_MAIN"), Vector2(365, 640))
 	var secondary := _spawn_enemy(_make_enemy_data("E_NOVA_SEC", 1000.0, 2.0),
 		Vector2(365, 658))                          # 爆点 26.9px 内 / 不在弹道上 / 距武器更远
 	w1.try_fire()
 	var proj := _live_proj_pool_nodes()[0] as ProjectileBase
-	_check("体积累计（引擎）：MEC_SIZE_STACK 7 层 → 1.18^7 ≈ 3.186",
-		_approx(proj.size_mult, pow(1.18, 7.0), 0.001), "mult=%s" % str(proj.size_mult))
+	_check("体积累计（引擎）：MEC_SIZE_STACK 12 层 → 1+0.18×12 = 3.16（R297 线性迁移）",
+		_approx(proj.size_mult, 1.0 + 0.18 * 12.0, 0.001), "mult=%s" % str(proj.size_mult))
 	_bump_frame()
 	for i in range(12):
 		if not proj.visible:

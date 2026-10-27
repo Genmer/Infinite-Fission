@@ -1362,12 +1362,13 @@ func _refresh_build() -> void:
 			# 宽 24→28；R208 面板收窄 140→118——x 96→92→88（右沿 88+28=116 ≤ 118，
 			# 右对齐收敛保持）。
 			# R226 有意契约变更：叠层帽拆除后两位数 ×N 局内可达（原 R196 帽全池最高 ×9）
-			# ——承载宽 28→36、x 88→80（右沿 80+36=116 ≤ 118 右对齐收敛保持，
-			# ×2..×99 @16pt 字符串度量 ≤36px 承载；三位数按引擎 Label min-width 再议）
+			# ——承载宽 28→36、x 88→80（右沿 80+36=116 ≤ 118 右对齐收敛保持）。
+			# R297：12→16 槽+6 新词条后 ×100+ 构筑可达（用户真机元素裂变×18 佐证）
+			# ——承载宽 36→46、x 80→70（右沿 70+46=116 ≤ 118 收敛保持）
 			var cnt := StickerTheme.label_sticker(Label.new(), 16, StickerTheme.label_color(StickerTheme.LabelRole.INK), 0, Color.WHITE, true)
 			cnt.text = "×%d" % int(gems[gi]["layers"])
-			cnt.size = Vector2(36.0, 18.0)
-			cnt.position = Vector2(80.0, gy + (gem_step - 18.0) * 0.5)
+			cnt.size = Vector2(46.0, 18.0)
+			cnt.position = Vector2(70.0, gy + (gem_step - 18.0) * 0.5)
 			cnt.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 			content.add_child(cnt)
 	# R198（r197-1）：第 gem_show+1 枚起静默截断 → 补「+N」溢出提示（R284：位置从
@@ -1823,7 +1824,7 @@ func _build_ui() -> void:
 	# 未持有 MEC_SHIELD 词条时橙盾独立存在）
 	_temp_panel = _sticker_panel(root, Vector2(306.0, 132.0), Vector2(148.0, 36.0), 18.0)
 	_add_hover(_temp_panel, "闪避护盾
-躲过敌方爆炸（地雷/自爆虫/闪现爆/法术圈）获得，存在 10 秒，可叠加至 5 层
+躲过敌方爆炸（地雷/自爆虫/闪现爆/法术圈）获得，存在 10 秒，可叠加至 3 层
 每层挡下一次接触伤害（敌弹同效）；再次躲过刷新时长")
 	_temp_panel.name = "OrangeShieldBar"
 	_temp_panel.modulate.a = 0.94

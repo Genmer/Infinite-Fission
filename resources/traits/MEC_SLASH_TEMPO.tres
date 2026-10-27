@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"MEC_SLASH_TEMPO"
 display_name = "刀势如风"
-description = "挥砍系武器出手间隔 -15%，可叠 2 层"
+description = "挥砍系武器出手间隔 -15%，可叠 2 层；叠满 2 层全部 ×1.6 质变，此后每层仍递增"
 pool = 0
 pool_id = &"add_cdr"
 effect_id = &"EF_STAT"

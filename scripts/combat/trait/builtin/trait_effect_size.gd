@@ -1,6 +1,6 @@
 # scripts/combat/trait/builtin/trait_effect_size.gd
 # 体积极限家族（EF_SIZE）：size_mult 累计 + ≥3.0× 触发 TH_SIZE_NOVA 冲击波质变（A3 §4.4/§3.11）。
-# · MEC_SIZE_STACK（MECH 池）：每层 ×(1+value) 连乘（A3 §7.4 构筑 D 口径：1.18^layers）。
+# · MEC_SIZE_STACK（MECH 池）：线性 ×(1 + value×layers)（R297 由连乘改线性）。
 # · AFF_AREA（ADD/add_size 池）：线性加算 ×(1 + value×layers)（§7.4：AFF_AREA ×2 → ×1.30）。
 # · 碰撞盒/精灵等比（ProjectileBase.effective_radius，AC-08.1 判定/视觉比值恒定）。
 extends TraitEffect
@@ -21,8 +21,9 @@ func _apply_size_mult(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 	if p_ctx.projectile == null:
 		return
 	if p_trait.data.pool == GameConst.PoolClass.MECH:
-		# MEC_SIZE_STACK：每层连乘（1.18^n）
-		p_ctx.projectile.size_mult *= pow(1.0 + p_trait.data.value, float(p_trait.layers))
+		# MEC_SIZE_STACK：R297 指数改线性（1+0.18×L：10 层 2.8 vs 原 1.18^10≈5.24）
+		# ——体积连乘对冲「没叠多少就满屏幕」，TH_SIZE_NOVA ≥3.0 阈值仍可达
+		p_ctx.projectile.size_mult *= 1.0 + p_trait.data.value * float(p_trait.layers)
 	else:
 		# AFF_AREA（add_size）：线性加算（1 + Σ层值）
 		p_ctx.projectile.size_mult *= 1.0 + p_trait.data.value * float(p_trait.layers)

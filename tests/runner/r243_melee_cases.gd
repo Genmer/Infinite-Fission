@@ -332,11 +332,13 @@ func _group_b_cleave() -> void:
 	_check("B5 巨刃乘区 130×1.2=156（MEC_GIANT_BLADE 1 层，基类 helper 版）",
 		ok_giant and absf(w13g.effective_slash_radius() - 156.0) < 0.01,
 		"ok=%s r=%s" % [str(ok_giant), str(w13g.effective_slash_radius())])
-	# 广域乘区（AFF_RANGE add_range 池：R = 130×1.18）
+	# 广域乘区（AFF_RANGE add_range 池：R = 130×softmult(0.18)）
+	# R297 迁移：OrbitWeapon 族改走 _melee_range_softmult（1+x/(1+0.8x) 渐近 ×2.25）——
+	# x=0.18 → ×1.15734 → 150.45（改前线性 ×1.18=153.4）
 	var w13r := _fresh_w13()
 	var ok_range := _attach_by_id(w13r, &"AFF_RANGE")
-	_check("B6 范围乘区 130×1.18=153.4（AFF_RANGE add_range 池）",
-		ok_range and absf(w13r.effective_slash_radius() - 153.4) < 0.05,
+	_check("B6 范围乘区 130×softmult(0.18)=150.45（AFF_RANGE add_range 池，R297 软乘区）",
+		ok_range and absf(w13r.effective_slash_radius() - 150.45) < 0.05,
 		"ok=%s r=%s" % [str(ok_range), str(w13r.effective_slash_radius())])
 	# W9 口径零位移：saber / -1 哨兵（旧口径 nullify→1.0）/ 击退基值 0
 	var w9 := _fresh_w9()
@@ -815,5 +817,5 @@ func _group_h_helper_lift() -> void:
 	_attach_local_trait(w8, &"MEC_ORBIT_LINK", 1.45)
 	_attach_local_trait(w8, &"MEC_ORBIT_LINK", 1.45)
 	var after: int = w8.orbit_field.orbs
-	_check("H2 W8 orbs 消费基类 _orbit_link_count（L1 基 2 + 2 层 ×1 = 4）",
+	_check("H2 W8 orbs 消费折算表（R297 本地 _orbit_link_capped：L1 基 2 + 1×min(2,2)=2 → 4）",
 		before == 2 and after == 4, "before=%d after=%d" % [before, after])

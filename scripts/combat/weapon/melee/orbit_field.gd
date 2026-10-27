@@ -78,6 +78,18 @@ const TRAIL_WIDTH_N := 2.2                    # V1-B：拖尾宽 orb_r×1.5→×
 const GHOST_LAG_DEG := 12.0                   # V1-C：残影公转切向滞后角（处方带 10-14° 中值）
 const GHOST_BODY_ALPHA := 0.22                # V1-C：残影 body 多边形 α（处方 ≈0.22）
 
+# ── R297 视觉帽与子集化（刀体绘制子集化+视觉帽；挡弹查询半径随视觉帽同钳——刀画
+# 多大挡多大；判定/蓄能/引爆轴零动，R268 刀长地板先例）──
+const VISUAL_KNIFE_CAP := 2.4                 # 刀体视觉 scale 帽（刀长帽 ≈144px；数值轴
+                                              # knife_scale 渐近无硬帽，只在此消费侧钳）
+const VISUAL_ENTITY_KNIVES := 10              # 实体刀绘制数帽（orbs>10 时超额刀只画辉光点，
+                                              # 模拟/判定仍按 orbs 满额）
+
+
+static func visual_knife_draw_count(p_orbs: int) -> int:
+	# R297 实体刀绘制数读回口（qa 断言面）：minf(orbs, 10)——超额刀走辉光点
+	return mini(p_orbs, VISUAL_ENTITY_KNIVES)
+
 # ── 蓄能引爆（W8 核心改版数据键，真源 resources/weapons/W8_orbit_field.tres melee 段）──
 const CHARGE_KEY := &"charge_stacks"          # 敌侧通用标记通道键（共享组 enemy.gd 契约）
 const DETONATE_TARGET_ICD := 0.25             # 闸②：单目标引爆 ICD s
@@ -356,8 +368,10 @@ func _block_bullets_near(p_orb_pos: Vector2) -> void:
 		chance = 1.0 - (1.0 - chance) * (1.0 - chance)
 	if chance <= 0.0:
 		return
+	# R297：查询半径消费钳后视觉 scale（挡弹域随视觉收敛——刀画多大就挡多大；
+	# 数值轴 knife_scale 本体不钳，判定/蓄能/引爆零动）
 	var bullets := enemy_bullet_grid.query_circle(p_orb_pos,
-		orb_radius * knife_scale + BULLET_BLOCK_MARGIN)
+		orb_radius * minf(knife_scale, VISUAL_KNIFE_CAP) + BULLET_BLOCK_MARGIN)
 	for bullet in bullets:
 		if _block_left <= 0:
 			break
@@ -839,7 +853,9 @@ func _update_orb_sprites(p_game_delta: float) -> void:
 		_orb_cores[i].position = pos
 		_orb_cores[i].rotation = angle * 3.0
 		_orb_cores[i].scale = Vector2.ONE * (orb_radius / 32.0) * (1.0 + 0.38 * punch)
-		_orb_glows[i].scale = Vector2.ONE * (orb_radius * 1.9 / 32.0) * (1.0 + 0.5 * punch) * knife_scale
+		# R297：辉光 scale 消费钳 VISUAL_KNIFE_CAP（与刀体视觉帽同源——数值轴不钳）
+		_orb_glows[i].scale = Vector2.ONE * (orb_radius * 1.9 / 32.0) * (1.0 + 0.5 * punch) \
+			* minf(knife_scale, VISUAL_KNIFE_CAP)
 		# R32：辉光按元素染色（_orb_tint）——附魔刀的底光跟随元素色
 		# R262b M6：α 四分档量化（共享 soft_dot 键同档合批——R216 定律收口）
 		var tint := _orb_tint(i)
@@ -881,7 +897,11 @@ func _draw_styled_orbs() -> void:
 	# sword 裂空剑 = 径向外指的渐尖刃（蓝白）/ axe 裂空斧 = 双手战斧（R34 重做：
 	# 长柄+双层宽刃+配重锤头，金橙）/ bolt 雷霆 = 纯电弧（R34 重做：折线主干+
 	# 分叉副枝+端点火花星，废除紫球圆点标记）。朝向/相位随公转角推进。
+	# R297 子集化：orbs>VISUAL_ENTITY_KNIVES 时只画前 10 把实体刀，超额刀辉光点
+	# 承担（_orb_glows 全量常亮——模拟/判定仍按 orbs 满额，「满屏刀」视觉收敛）。
 	for i in range(orbs):
+		if orbs > VISUAL_ENTITY_KNIVES and i >= VISUAL_ENTITY_KNIVES:
+			continue
 		var pos := _orb_position(i, Vector2.ZERO)
 		var phase := angle + TAU * float(i) / float(orbs)
 		var dir := Vector2.from_angle(phase)              # 径向外指
@@ -994,12 +1014,15 @@ static func wolf_blade_base(p_orb_radius: float) -> float:
 static func wolf_blade_len(p_orb_radius: float, p_punch: float, p_knife_scale: float) -> float:
 	# V1-A1 全参数：基础长 × (1.05+0.22·punch) × scale——punch/knife_scale 巨刃乘链
 	# 原样保持（MEC_GIANT_BLADE 通道零动；punch=0 基线 ×1.05 与旧式同基）。
-	return wolf_blade_base(p_orb_radius) * (1.05 + 0.22 * p_punch) * p_knife_scale
+	# R297：视觉乘链消费侧钳 VISUAL_KNIFE_CAP=2.4（数值 knife_scale 渐近无帽、只在此钳）。
+	return wolf_blade_base(p_orb_radius) * (1.05 + 0.22 * p_punch) \
+		* minf(p_knife_scale, VISUAL_KNIFE_CAP)
 
 
 static func wolf_blade_w(p_orb_radius: float, p_knife_scale: float) -> float:
 	# V1-A2：宽地板 3.4→5.2（刀宽 9.8→15px 级、长宽比 ≈2.8:1，处方 ≤3.4:1）。
-	return maxf(p_orb_radius * 0.17, BLADE_W_FLOOR) * p_knife_scale
+	# R297：同 len 消费侧钳 VISUAL_KNIFE_CAP。
+	return maxf(p_orb_radius * 0.17, BLADE_W_FLOOR) * minf(p_knife_scale, VISUAL_KNIFE_CAP)
 
 
 static func wolf_blade_poly(p_pos: Vector2, p_motion: Vector2, p_blade: float,
@@ -1116,9 +1139,9 @@ func _draw_wolf_knife(p_index: int, p_pos: Vector2, p_motion: Vector2) -> void:
 		var fang_hind := fang_base - motion * blade * 0.035
 		draw_colored_polygon(PackedVector2Array([fang_base, fang_tip, fang_hind]),
 			Color(1.0, 1.0, 1.0, 0.95))
-	# 刀柄（狼首后方短柄 + 缠头）
+	# 刀柄（狼首后方短柄 + 缠头；R297 线宽消费钳与刀长帽同源）
 	draw_line(head, p_pos - motion * blade * 0.66, PopPalette.OUTLINE,
-		3.4 * knife_scale, true)
+		3.4 * minf(knife_scale, VISUAL_KNIFE_CAP), true)
 	# 命中白闪（双刃边线，脉冲驱动——R32 反馈通道保持）
 	if punch > 0.01:
 		var flash := Color(1.0, 1.0, 1.0, punch)

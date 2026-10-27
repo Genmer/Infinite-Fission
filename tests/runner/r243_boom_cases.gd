@@ -389,9 +389,9 @@ func _case6_card_spec() -> void:
 		and is_equal_approx(td.value, 0.18) and int(td.stack_max) == 3
 		and int(td.rarity) == 1 and is_equal_approx(td.decay_delta, 0.85),
 		"td=%s" % str(td))
-	_check("⑥b params.required_weapon=&\"W10_boomerang\" + 描述「回旋刃甩程 +18%，可叠 3 层」",
+	_check("⑥b（R297 迁移：C4 池口径文案后缀）params.required_weapon=&\"W10_boomerang\" + 描述「回旋刃甩程 +18%，可叠 3 层」",
 		td != null and StringName(str(td.params.get("required_weapon", ""))) == &"W10_boomerang"
-		and td.description == "回旋刃甩程 +18%，可叠 3 层",
+		and td.description == "回旋刃甩程 +18%，可叠 3 层；叠满 3 层全部 ×1.6 质变，此后每层仍递增",
 		"req=%s desc=%s" % [str(td.params.get("required_weapon", "")), td.description])
 	_check("⑥c add_boom_range ∈ ADD_POOL_IDS 第 18 员（追加不重排）",
 		DataValidator.ADD_POOL_IDS.size() == 18

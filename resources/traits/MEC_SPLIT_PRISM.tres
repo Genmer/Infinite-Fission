@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"MEC_SPLIT_PRISM"
 display_name = "裂片棱镜"
-description = "副激光 +1（250px 内独立索敌，兄弟互斥；可叠 3 层）"
+description = "副激光 +1（250px 内独立索敌，兄弟互斥），无层数上限"
 pool = 3
 pool_id = &""
 effect_id = &"EF_MECH"

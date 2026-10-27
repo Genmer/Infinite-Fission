@@ -3726,9 +3726,10 @@ func _test_r72_content() -> void:
 	_release_r72_enemy(thorn_e)
 	# ⑧ 新词条条件乘区：处决线 / 壁垒线 / 感电特攻
 	var fw3: WeaponBase = _gl.player.weapon_slots[0]
-	# R189 栈位保障：R71 枯竭复现把共享 slots[0] 词条栈叠满 12 帽且不清理（其后
-	# 无 start_run 复位），⑧ 的三连 attach 会在第 12 帽后静默被拒（MAX_TRAITS）
-	# ——快照既有词条后清栈再挂，断言后还原（与 R71 前状态一致，后续用例零感知）。
+	# R189 栈位保障：R71 枯竭复现把共享 slots[0] 词条栈叠满旧 12 帽且不清理（其后
+	# 无 start_run 复位），⑧ 的多连 attach 会在种类帽满后静默被拒（MAX_TRAITS，
+	# R297 起 16）——快照既有词条后清栈再挂，断言后还原（与 R71 前状态一致，
+	# 后续用例零感知）。
 	var fw3_saved: Array[TraitBase] = fw3.trait_stack.traits.duplicate()
 	fw3.trait_stack.traits.clear()
 	var saved_hp2: float = _gl.player.get("hp")

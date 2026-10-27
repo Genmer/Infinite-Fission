@@ -1,6 +1,6 @@
 extends RefCounted
 # R263 祝福送武器批 cases（配套口 qa_r263_gift.gd；设计 §6 G1-G12）。
-# G1 池构成 62={6,24,26,6}  G2 映射规则 24 行（解析器单源零改动）
+# G1 池构成 68={6,27,29,6}（R297 迁移）  G2 映射规则 24 行（解析器单源零改动）
 # G3 装备链（slot1 送武+横幅）  G4 首发恰=绑定武器（不送只挂照扣）
 # G5 fits 优先  G6 重开重送不重复扣费  G7 每日四场景零送零挂零扣
 # G8 图鉴首送入册+幂等+不增抽卡计数  G9 serialize→continue 恢复无二次扣
@@ -98,7 +98,8 @@ func run(p_tree: SceneTree) -> void:
 	_snap()
 	_unlock_all_traits(gl)
 
-	# ══ G1 池构成：62={白6,蓝24,紫26,金6} ══
+	# ══ G1 池构成：68={白6,蓝27,紫29,金6}（R297 迁移：62={6,24,26,6} +
+	# 蓝 3=MEC_TWIN_SHIELD/AFF_SWIFT_STRIKES/AFF_PRECISION_CORE + 紫 3=SYN_GLASS_CANNON/SYN_EXECUTIONER/SYN_ARC_RESONATE）══
 	Meta.character_id = &"sentinel"
 	Meta.custom_weapon_id = ""
 	gl._difficulty = 0
@@ -108,8 +109,8 @@ func run(p_tree: SceneTree) -> void:
 		var td: TraitData = gl.registry.get_trait(tid)
 		if td != null:
 			tiers[int(td.rarity)] += 1
-	_check("G1 池构成：全池==62 且分档 {6,24,26,6}",
-		pool_all.size() == 62 and tiers[0] == 6 and tiers[1] == 24 and tiers[2] == 26 and tiers[3] == 6,
+	_check("G1 池构成：全池==68 且分档 {6,27,29,6}（R297 迁移：+6 新词条）",
+		pool_all.size() == 68 and tiers[0] == 6 and tiers[1] == 27 and tiers[2] == 29 and tiers[3] == 6,
 		"size=%d %d/%d/%d/%d" % [pool_all.size(), tiers[0], tiers[1], tiers[2], tiers[3]])
 	# 24 条武器绑定词条（required_weapon/required_class）全部经附赠通道上池
 	#（含近战队 9 条——难度门/大关门对送通道开例）；收集仍数据驱动零硬编码。

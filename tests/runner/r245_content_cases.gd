@@ -407,13 +407,13 @@ func _test_d_relic_codex() -> void:
 	var n_weapons: int = menu.registry.weapons.size()
 	var n_traits: int = menu.registry.traits.size()
 	var n_relics: int = menu.registry.relics.size()
-	_check("D0 registry 四域规模（怪 29 / 武 13 / 词条 73 / 遗物 40 → 分母 155）",
-		n_enemies == 29 and n_weapons == 13 and n_traits == 73 and n_relics == 40,
+	_check("D0 registry 四域规模（怪 29 / 武 13 / 词条 79 / 遗物 40——R297 C1 双口径：D0=registry 原值，79=73+R297 新增 6）",
+		n_enemies == 29 and n_weapons == 13 and n_traits == 79 and n_relics == 40,
 		"e=%d w=%d t=%d r=%d" % [n_enemies, n_weapons, n_traits, n_relics])
 	_zero_baseline()
 	menu._refresh_lobby_counts()
-	_check("D1 角标分母 155：零基线文案「图鉴 0/155」（29+13+73+40·R253+6 遗物）",
-		(menu._lobby_btns["codex"] as Button).text == "图鉴 0/155",
+	_check("D1 角标分母 154：零基线文案「图鉴 0/154」（R297 迁移：分母=四域 registry.size() 之和−threshold_only 词条数，29+13+(79−7)+40=154；原断言 155 vs 实际 148 为历史红，本步转绿）",
+		(menu._lobby_btns["codex"] as Button).text == "图鉴 0/154",
 		"txt=%s" % (menu._lobby_btns["codex"] as Button).text)
 	# D2 RELIC 卡应用（card_chosen kind=2，EventBus 全链——card_generator 侧零改动契约）
 	var relic_ids: Array = menu.registry.relics.keys()
@@ -427,8 +427,8 @@ func _test_d_relic_codex() -> void:
 		Meta.is_relic_unlocked(first_relic) and Meta.codex_relics.size() == 1
 			and int(codex_fired["n"]) == 1)
 	menu._refresh_lobby_counts()
-	_check("D3 收录后角标「图鉴 1/155」（获得口径与其余三页一致·R253 后分母）",
-		(menu._lobby_btns["codex"] as Button).text == "图鉴 1/155",
+	_check("D3 收录后角标「图鉴 1/154」（获得口径与其余三页一致·R297 迁移分母）",
+		(menu._lobby_btns["codex"] as Button).text == "图鉴 1/154",
 		"txt=%s" % (menu._lobby_btns["codex"] as Button).text)
 	# D4 收录 6 件 → codex_relics_6 解锁（收集族链通）+ 幂等重发不涨（R252C 首档 5→6）
 	for i in range(5):

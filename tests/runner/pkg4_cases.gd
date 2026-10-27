@@ -271,7 +271,10 @@ func _test_hud_binding() -> void:
 	var hud := _gl.hud
 	var player := _gl.player
 	hud.refresh_stats()
-	_check("HUD HP 绑定", hud.displayed_hp_text() == "HP %d/%d" % [int(player.hp), int(player.max_hp)])
+	# R297 迁移：层折算后 max_hp 可为小数（如 107.5），HUD 口径=int(round())（hud.gd
+	# displayed 段同式）——期望侧同取整，消除半值血上限下 107/108 分裂
+	_check("HUD HP 绑定", hud.displayed_hp_text() == "HP %d/%d"
+		% [int(round(player.hp)), int(round(player.max_hp))])
 	player.hp = 55.0
 	hud.refresh_stats()
 	# 断言字面量 55/60（用户实测反馈 2026-08-29：初始 HP 100→60，现 cfg player_base_hp=60
@@ -280,7 +283,7 @@ func _test_hud_binding() -> void:
 	# R183 加固：断言自洽口径「显示 = 当前实值」——前序 UI choose(0) 用例偶发选中金品质
 	# AFF_HP_UP（25×2.6=+65 → max 125）击穿字面量 55/60；字面 60 只在零养成+零挂卡成立
 	_check("HUD HP 刷新（显示随实值）",
-		hud.displayed_hp_text() == "HP 55/%d" % int(player.max_hp),
+		hud.displayed_hp_text() == "HP 55/%d" % int(round(player.max_hp)),
 		"text=%s max=%s lv=%s" % [hud.displayed_hp_text(), str(player.max_hp), str(player.level)])
 	EventBus.emit_wave_started(7)
 	_check("HUD 波次绑定（wave_started）", hud.displayed_wave() == 7)

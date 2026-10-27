@@ -638,8 +638,8 @@ func _test_r14_field_medic() -> void:
 	_check("R14 激活", h.activate(&"REL_FIELD_MEDIC"))
 	_gl.player.hp = 10.0
 	h._on_wave_cleared(2)
-	_check("R14 生效：波末回 8%% max_hp（10 → 10+0.08×%.0f）" % max_hp,
-		is_equal_approx(_gl.player.hp, 10.0 + max_hp * 0.08),
+	_check("R14 生效：波末回 5%% max_hp（R297 迁移 8%%→5%%；10 → 10+0.05×%.0f）" % max_hp,
+		is_equal_approx(_gl.player.hp, 10.0 + max_hp * 0.05),
 		str(_gl.player.hp))
 	_gl.player.hp = max_hp
 	h._on_wave_cleared(3)

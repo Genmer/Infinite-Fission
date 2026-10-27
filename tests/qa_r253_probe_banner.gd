@@ -38,7 +38,7 @@ func _run() -> void:
 	var spy := func(t: String) -> void:
 		_banners.append(t)
 	bus.connect(&"mechanics_intro", spy)
-	# 前置：W1 装备 + 栈填 12 种类 ADD 词条（帽满）——仿 r238 ④ 组夹具
+	# 前置：W1 装备 + 栈填满 ADD 词条（R297 起帽 16）——仿 r238 ④ 组夹具
 	var p := gl.player
 	var w1: WeaponBase = p.weapon_slots[0]
 	var filled := 0
@@ -49,9 +49,9 @@ func _run() -> void:
 			continue
 		if w1.attach_trait(td.duplicate() as TraitData):
 			filled += 1
-		if filled >= 12:
+		if filled >= TraitStack.MAX_TRAITS:
 			break
-	print("prefill kinds=%d (need 12)" % filled)
+	print("prefill kinds=%d (need %d)" % [filled, TraitStack.MAX_TRAITS])
 	_banners.clear()
 	var card: Dictionary = gl.card_generator._make_trait_card(&"MEC_SHIELD", 1, w1)
 	gl.card_generator.apply_choice(card, p)

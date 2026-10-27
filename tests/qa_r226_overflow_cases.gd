@@ -83,9 +83,11 @@ func _test_a1_decay_pool_full_amount() -> void:
 	var ms := Time.get_ticks_msec() - t0
 	var agg := s.aggregate_panel()
 	var got: float = float(agg.get(&"add_atk", -1.0))
-	var want: float = 0.12 * float(BIG_N)
+	# R297 迁移：超 stack_max 层 layer_weight 软折算（w=1/(1+0.35×(i−sm))，qa_r297_trait_depth
+	# T1-A 同锚）——10 万层全额（R226 契约）退役，期望=0.12×weight_sum(3,N)
+	var want: float = 0.12 * TraitStack.weight_sum(3, BIG_N)
 	_check(_finite(got) and absf(got - want) < 0.000001,
-		"A1 衰减池 %d 层全额（×0.7 退役）" % BIG_N,
+		"A1 衰减池 %d 层软折算（R297 迁移：layer_weight，全额退役）" % BIG_N,
 		"got=%.6f want=%.6f" % [got, want])
 	print("     （attach %d 层耗时 %dms——增长轴参考）" % [BIG_N, ms])
 
@@ -96,8 +98,8 @@ func _test_a2_linear_pool_full_amount() -> void:
 	var t := _mk_add_trait(&"add_pierce", 1.0, 0.0)
 	_attach_n(s, t, BIG_N)
 	var got: float = float(s.aggregate_panel().get(&"add_pierce", -1.0))
-	_check(_finite(got) and absf(got - float(BIG_N)) < 0.000001,
-		"A2 整数池 %d 层线性全额" % BIG_N, "got=%.3f" % got)
+	_check(_finite(got) and absf(got - TraitStack.weight_sum(3, BIG_N)) < 0.000001,
+		"A2 整数池 %d 层同折算（R297 迁移：weight_sum 同式，线性全额退役）" % BIG_N, "got=%.3f" % got)
 
 
 # ── A3：decay_sum 静态极端层数（管线同式） ──
@@ -128,8 +130,8 @@ func _test_a4_entries_path_finite() -> void:
 			break
 		total += c
 	_check(all_finite and entries.size() == BIG_N
-		and absf(total - 0.12 * float(BIG_N)) < 0.001,
-		"A4 add_entries %d 条全有限且全额" % BIG_N,
+		and absf(total - 0.12 * TraitStack.weight_sum(3, BIG_N)) < 0.001,
+		"A4 add_entries %d 条全有限且按折算总额（R297 迁移：超段层递减）" % BIG_N,
 		"n=%d total=%.4f" % [entries.size(), total])
 	print("     （aggregate_add_entries %d 条耗时 %dms/次——每次 attach 后面板重建付一次）"
 		% [BIG_N, ms])
@@ -212,9 +214,10 @@ func _test_e1_milestone_mult_all_layers() -> void:
 	m.value_mult = 1.6
 	_attach_n(s, t, 7)                      # 里程碑后再叠 7 层（R226 爽叠轴）
 	var got: float = float(s.aggregate_panel().get(&"add_atk", -1.0))
-	var want: float = 0.10 * 1.6 * 10.0
+	# R297 迁移：10 层=weight_sum(3,10)≈6.2095 软折算（原 10.0 全额退役）；质变 ×1.6 仍全层共享
+	var want: float = 0.10 * 1.6 * TraitStack.weight_sum(3, 10)
 	_check(absf(got - want) < 1e-9 and is_equal_approx(m.value_mult, 1.6),
-		"E1 质变 ×1.6 全层共享（里程碑后 7 层同乘）",
+		"E1 质变 ×1.6 全层共享（里程碑后 7 层同乘·R297 软折算迁移）",
 		"got=%.5f want=%.5f mult=%.2f" % [got, want, m.value_mult])
 
 

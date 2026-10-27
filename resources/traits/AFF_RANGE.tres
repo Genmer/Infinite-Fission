@@ -6,7 +6,7 @@
 script = ExtResource("1_td")
 id = &"AFF_RANGE"
 display_name = "广域印刻"
-description = "环绕轨道半径与挥砍范围 +18%（近战武器场域铺得更开），可叠 3 层"
+description = "环绕轨道半径与挥砍范围 +18%（近战武器场域铺得更开），可叠 3 层；叠满 3 层全部 ×1.6 质变，此后每层仍递增"
 pool = 0
 pool_id = &"add_range"
 effect_id = &"EF_STAT"

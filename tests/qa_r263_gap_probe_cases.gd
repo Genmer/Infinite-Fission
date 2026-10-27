@@ -238,13 +238,13 @@ func run(p_tree: SceneTree) -> void:
 		"[%s] sd=%d→%d" % [gl.game_over_screen.stardust_text(), c2_sd, Meta.stardust])
 	gl.game_over_screen.hide_screen()
 
-	# ══ D 面板价签列几何（(488,22) 新布局·「全部」签 62 行全扫） ══
+	# ══ D 面板价签列几何（(488,22) 新布局·「全部」签 68 行全扫——R297 迁移：62+6 新词条） ══
 	Meta.stardust = 77
 	var ui = gl.blessing_pick_ui
 	var pool_all: Array[StringName] = gl._blessing_pool()
 	ui.close()
 	ui.open(pool_all, "", 0, &"W1_pistol")
-	ui._filter_rarity = -1                                  # 「全部」签（默认签=难度档蓝 24 项）
+	ui._filter_rarity = -1                                  # 「全部」签（默认签=难度档蓝 27 项·R297 迁移）
 	ui._apply_filter()
 	ui._rebuild_rows()
 	await p_tree.process_frame
@@ -314,8 +314,8 @@ func run(p_tree: SceneTree) -> void:
 		if ui._page_next_btn == null or not ui._page_next_btn.visible or ui._page_next_btn.disabled:
 			break
 		ui._on_page_next()
-	_check("D1 价签几何：62 行（全部签）全有价签@x488 宽80·右缘 568≤572·desc 与价签文字零重叠",
-		geom_bad.is_empty() and seen.size() == 62,
+	_check("D1 价签几何：68 行（全部签·R297 迁移）全有价签@x488 宽80·右缘 568≤572·desc 与价签文字零重叠",
+		geom_bad.is_empty() and seen.size() == 68,
 		"rows=%d affected=%d bad=%s" % [seen.size(), geom_bad.size(), str(geom_bad.slice(0, 8))])
 	print("  .. | D1 名字实测最大宽 %.0fpx（%s）；desc 框最大右缘 %.0fpx（%s，价签文字左缘≈537）"
 		% [name_max_w, name_max_id, desc_max_right, desc_max_id])
@@ -355,8 +355,8 @@ func run(p_tree: SceneTree) -> void:
 				gl.registry.get_trait(&"MEC_GIANT_BLADE"), {}) == StringName(""))
 	var tier_sizes := [gl._blessing_pool(0).size(), gl._blessing_pool(1).size(),
 		gl._blessing_pool(2).size(), gl._blessing_pool(3).size()]
-	_check("E5 分档子池：{白6,蓝24,紫26,金6} 逐档探针口",
-		tier_sizes == [6, 24, 26, 6], str(tier_sizes))
+	_check("E5 分档子池：{白6,蓝27,紫29,金6} 逐档探针口（R297 迁移：+蓝3+紫3 新词条）",
+		tier_sizes == [6, 27, 29, 6], str(tier_sizes))
 
 	# ══ F 已购位与槽上武器持久（quit→continue / 回菜单再出发） ══
 	Meta.stardust = 200
