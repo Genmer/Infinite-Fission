@@ -9,3 +9,6 @@ screens/
 docs/qa/probe_r224_deepload_baseline_prev*.json
 # R225 分离测量基线滚动档（仅正典 baseline.json 入库）
 docs/qa/probe_r225_separation_baseline_prev*.json
+
+# Python 字节码缓存（电池工具运行副产物，不入库）
+__pycache__/

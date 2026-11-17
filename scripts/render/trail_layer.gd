@@ -9,10 +9,10 @@
 # 折线钉世界位到下一门拍更新——mobile 半频/深载 1/15s 档内拖尾不跟体平移=已知
 # 披露（观感=尾迹锚地，方向正确）。叠序沿用 R293『拖尾在体上』披露口径（层挂
 # 战斗根末位，恒压全部弹本体 MM 与敌桶）。
-# 回收零改：不挂 _recycle——层 _process 清表兜底（弹亡/归池 _live=false 或释亡
-# 即剔，最迟一帧残尾）。boost 关侧承重墙：层恒 null、弹 _draw 原基元路径逐位
-# 不变（让位早退首行判 boost——关态纯读门）。单点 static 回退 TRAIL_LAYER 先例
-# 同 DeathFxLayer.DEATH_FX_LAYER。不声明 class_name（同款路径直引纪律）。
+# 回收除名：_recycle 挂 forget（同帧 LIFO 复用窗口 _process 观察不到 _live=false——
+# 残项会无界滞留）；层 _process 清表兜底其余路径。boost 关侧承重墙：层恒 null、弹
+# _draw 原基元路径逐位不变（让位早退首行判 boost——关态纯读门）。单点 static 回退
+# TRAIL_LAYER 先例同 DeathFxLayer.DEATH_FX_LAYER。不声明 class_name（同款路径直引纪律）。
 extends Node2D
 
 static var TRAIL_LAYER: bool = true               # 单点回退（false=整刀失效）
@@ -34,6 +34,13 @@ static func report(p_proj, p_pts: PackedVector2Array, p_cols: PackedColorArray,
 		return
 	_verts[p_proj] = {"pts": p_pts, "cols": p_cols, "widths": p_widths}
 	_ensure_layer(p_proj)
+
+
+static func forget(p_proj) -> void:
+	# 回收即除名（boost 关侧首行早退零行为面）
+	if not boost_on():
+		return
+	_verts.erase(p_proj)
 
 
 static func layer_node() -> Node2D:

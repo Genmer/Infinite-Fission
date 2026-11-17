@@ -1616,6 +1616,7 @@ func _recycle(p_reason: int, p_released_by_pool: bool = false) -> void:
 		return
 	_in_recycle = true
 	_live = false
+	_TrailLayer.forget(self)                      # 回收即除名（同帧 LIFO 复用窗口残尾治）
 	var timed := GameLoop.prof_buckets_frame
 	if timed:
 		DebugStats.bucket_begin(&"recycle")       # R285 P0：回µs（_recycle→release 链

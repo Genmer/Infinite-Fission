@@ -654,6 +654,21 @@ func consume_boost_intro() -> String:
 	return "已开启保帧模式：优先帧率，画面略糊、部分特效隐藏，可在设置中关闭"
 
 
+var _fps_cap_applied: bool = false
+var _fps_cap_last: int = -1
+
+
+static func _fps_cap_tier(p_cap: int) -> int:
+	# 档位序（升向判定用）：60 < 90 < 120 < 0（不限为顶档）
+	if p_cap == 0:
+		return 3
+	if p_cap >= 120:
+		return 2
+	if p_cap >= 90:
+		return 1
+	return 0
+
+
 func _apply_fps_cap() -> void:
 	# 仅 OS.has_feature("mobile") 门内应用到 Engine.max_fps——桌面/headless 保持 0
 	# 不被改（护桌面 120Hz 高刷基准；headless 探针口径：本门 false 时零写点）。
@@ -667,7 +682,14 @@ func _apply_fps_cap() -> void:
 	# 速率/冷却/窗口均秒基——速度语义不变）。DebugStats 帧缓冲 7200 容量只多不少用。
 	if not OS.has_feature("mobile"):
 		return
-	Engine.max_fps = int(settings("fps_cap"))    # clampi(0,144)：0=不限（复位帽）
+	var cap := int(settings("fps_cap"))    # clampi(0,144)：0=不限（复位帽）
+	# R298 收尾守卫：热升档不热切——升向把 sim 档/插值层冻结在当前档（中局翻插值会把
+	# 冻结的 _ip_curr 写回全场=实体拉回出生位），重启后 boot 全量应用；降向即时热切不变
+	if _fps_cap_applied and _fps_cap_tier(cap) > _fps_cap_tier(_fps_cap_last):
+		return
+	_fps_cap_applied = true
+	_fps_cap_last = cap
+	Engine.max_fps = cap
 	# R299 降向热切收口：切档即失效档位缓存（fps_cap 跨界→守卫翻转重算——升向不热切
 	# 需重启升 90 档，降向即时降 60 档+插值门关），再按单源选表重应用物理频率；禁直写
 	# Engine 绕过档位缓存（alpha 分母/帽表/吸收帽五联动同源消费 sim_hz_target）。

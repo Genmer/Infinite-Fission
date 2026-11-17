@@ -212,8 +212,8 @@ void FissionSimCore::_wb_clear() {
 // 当前活跃组位（writeback 脏位协议，与门面 consume 位序冻结一致）：
 //   bit0 pos 恒发 / bit1 knock_vel / bit2 ext_slow / bit3 fuse_mark / bit4 marks 三计时
 //   / bit5 reflect_cd / bit6 自爆引导组 / bit7 dart 组 / bit8 vel_est+last_pos（值比较）
-uint8_t FissionSimCore::_wb_active(int32_t s) const {
-	uint8_t cur = 1;
+int32_t FissionSimCore::_wb_active(int32_t s) const {
+	int32_t cur = 1;
 	if (knock_x[s] != 0.0f || knock_y[s] != 0.0f) {
 		cur |= 2;
 	}
@@ -266,8 +266,8 @@ Dictionary FissionSimCore::step(int64_t p_frame_stamp, double p_delta,
 		if (!full_native[s] || !wb_mark[s]) {        // wb_mark=本 step 实际步进（步内死亡含）
 			continue;
 		}
-		const uint8_t cur_active = _wb_active(s);
-		const uint8_t dirty = cur_active | wb_was[s];
+		const int32_t cur_active = _wb_active(s);   // int32 承载 bit8（uint8 会截断成死位）
+		const int32_t dirty = cur_active | wb_was[s];
 		wb_was[s] = cur_active;                      // 归零帧末次发送后停发（was 拍清）
 		if (cur_active & 256) {                      // vel_est/last 已发送镜像随发随更
 			s_vest_x[s] = vest_x[s];

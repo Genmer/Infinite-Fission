@@ -289,10 +289,10 @@ func _test_w_whitebox() -> void:
 		guard_ok, guard_detail)
 	# ⑥ 降向热切源锁：settings_changed→_apply_fps_cap 调 sim_refresh_profile 后重应用
 	#    Engine 键——禁直写 Engine 绕过档位缓存
-	var i_maxfps := meta_src.find("Engine.max_fps = int(settings(\"fps_cap\"))")
+	var i_maxfps := meta_src.find("Engine.max_fps = cap")
 	var i_refresh := meta_src.find("GameLoop.sim_refresh_profile()")
 	var i_hz := meta_src.find("Engine.physics_ticks_per_second = GameLoop.sim_hz_target()")
-	_check("W4 ⑥降向热切源锁：_apply_fps_cap 内 失效档位缓存→重应用物理频率 序列在场（mobile 门→max_fps→sim_refresh_profile→sim_hz_target 单点）",
+	_check("W4 ⑥降向热切源锁：_apply_fps_cap 内 升向守卫→max_fps→失效档位缓存→重应用物理频率 序列在场（mobile 门→守卫→max_fps→sim_refresh_profile→sim_hz_target 单点）",
 		i_maxfps >= 0 and i_refresh > i_maxfps and i_hz > i_refresh
 			and meta_src.count("Engine.physics_ticks_per_second = GameLoop.sim_hz_target()") == 1,
 		"maxfps@%d refresh@%d hz@%d" % [i_maxfps, i_refresh, i_hz])

@@ -243,7 +243,7 @@ func _cache_step_output(p_out: Dictionary) -> void:
 
 
 func _sync_hybrid() -> void:
-	# 混合槽步后同步（位/血镜像；闪现帧不重复推位——teleport 口已按快照节奏落 prev/curr）
+	# 混合槽步后同步（位/血镜像；teleport 只写 rcurr——混合槽渲染插值走成员簿记，不读核锚）
 	if _hybrid_n <= 0:
 		return
 	for e in _order:
@@ -427,13 +427,15 @@ static func ip_render_write_enemies(p_spawner: Node, p_alpha: float) -> void:
 		var n := mini(f._order.size(), poss.size())
 		for j in range(n):
 			var en := f._order[j]
-			if is_instance_valid(en) and en.is_inside_tree():
+			if is_instance_valid(en) and en.is_inside_tree() and en.sim_full:
 				en.global_position = poss[j]
-		# 未登记敌（核容量顶兜底臂）沿成员插值——覆盖面不漏
+		# 未登记与混合槽敌沿成员插值——混合槽核 rprev 不随 teleport 前进（锚会冻结
+		# 在出生位），成员 _ip_prev/_ip_curr 两臂同跑才是正确渲染源
 		if p_spawner != null:
 			for e in p_spawner.active:
 				var en := e as Enemy
-				if en != null and is_instance_valid(en) and en.is_inside_tree() and en.sim_slot < 0:
+				if en != null and is_instance_valid(en) and en.is_inside_tree() \
+						and (en.sim_slot < 0 or not en.sim_full):
 					en.global_position = en._ip_prev.lerp(en._ip_curr, p_alpha)
 		return
 	if p_spawner == null:

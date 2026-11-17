@@ -275,11 +275,12 @@ func _drive_arm(p_native: bool, p_seed: int) -> Array:
 # ── ① T1 门矩阵 ───────────────────────────────────────────────────────────────
 
 func _test_1_gate_matrix() -> void:
-	print("── ① 门矩阵（NATIVE_SIM 默认关/ClassDB/门面双臂） ──")
-	_check("T1.1 NATIVE_SIM 默认 false（关侧零扰动基态）", FissionSim.NATIVE_SIM == false,
+	print("── ① 门矩阵（NATIVE_SIM 默认开/ClassDB/门面双臂） ──")
+	_check("T1.1 NATIVE_SIM 默认 true（R298 交付默认开——单点翻回 false 即回退）", FissionSim.NATIVE_SIM == true,
 		"默认值=%s" % str(FissionSim.NATIVE_SIM))
 	_check("T1.2 扩展已注册（ClassDB FissionSimCore）", FissionSim.native_available(),
 		".gdextension 未加载——extension_list.cfg 坑？")
+	FissionSim.NATIVE_SIM = false
 	var f_off := EnemySimFacade.new()
 	_check("T1.3 门关门面 native_on=false 且零核对象", not f_off.native_on() and f_off._core == null, "")
 	FissionSim.NATIVE_SIM = true

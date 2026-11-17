@@ -7,7 +7,7 @@
 class_name FissionSim
 extends RefCounted
 
-static var NATIVE_SIM: bool = false            # 模拟核总门（主控验收后翻开；单点翻回 false 即回退）
+static var NATIVE_SIM: bool = true             # 模拟核总门（R298 交付默认开——对拍双臂等价全绿；单点翻回 false 即回退）
 static var _native_state: int = -1             # -1 未判定 / 0 扩展不可用 / 1 可用
 
 

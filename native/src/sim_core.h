@@ -116,7 +116,7 @@ private:
 	void _step_full_slots(double p_delta, const Vector2 &p_player_pos, double p_player_r);   // sim_enemy.cpp（行为分型步进）
 	void _render_advance(int32_t p_slot, const Vector2 &p_pos);                              // 帧末快照节奏（prev=curr;curr=pos）
 	void _wb_clear();                                                                         // 本 step 步进标记清零（step 头调用）
-	uint8_t _wb_active(int32_t p_slot) const;                                                 // 当前活跃组位（writeback 脏位=活跃∨曾活跃）
+	int32_t _wb_active(int32_t p_slot) const;                                                 // 当前活跃组位（writeback 脏位=活跃∨曾活跃；int32 承载 bit8）
 
 protected:
 	static void _bind_methods();

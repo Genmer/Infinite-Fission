@@ -230,8 +230,8 @@ func _read_save_bytes() -> PackedByteArray:
 
 func _test_1_gate_matrix() -> void:
 	print("── T1 门矩阵（r239 方法论：默认关态零扰动 + 批口注册判定） ──")
-	_check("T1a NATIVE_SIM 默认 false（关侧逐位承重墙基态）",
-		FissionSim.NATIVE_SIM == false, str(FissionSim.NATIVE_SIM))
+	_check("T1a NATIVE_SIM 默认 true（R298 交付默认开——单点翻回 false 即回退）",
+		FissionSim.NATIVE_SIM == true, str(FissionSim.NATIVE_SIM))
 	_check("T1b 扩展在场：FissionSimCore 可实例化", FissionSim.native_available())
 	var core: RefCounted = ClassDB.instantiate("FissionSimCore")
 	_check("T1c 批口已注册：resolve_damage_batch 方法可达",
@@ -242,6 +242,7 @@ func _test_1_gate_matrix() -> void:
 	_check("T1e 关态门面零实例（bridge 直通——未建 facade）",
 		DamageSimFacade.instance == null, str(DamageSimFacade.instance))
 	_field_reset()
+	FissionSim.NATIVE_SIM = false                # R298 起默认开——关臂检查显式置 false
 	_set_gates(1, 1, 1)
 	_drive(1)                                   # 关态驱动一帧：bridge 直通仍零实例
 	_check("T1f 关态驱动后门面仍零实例（NATIVE_SIM=false 全路径零原生调用）",
