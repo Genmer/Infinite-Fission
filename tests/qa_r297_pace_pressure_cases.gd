@@ -260,25 +260,29 @@ func _test_f_aff_area_single_source(p_gl) -> void:
 	print("── F AFF_AREA 单源（effective_radius=hitbox_r×武器侧折算单乘） ──")
 	var w0: WeaponBase = p_gl.player.weapon_slots[0]
 	var hitbox0: float = float(w0.data.hitbox_r)
+	# 隔离载体：B 组真链抽卡会给 w0 预挂随机品级 AFF_AREA（层值/层位随盘档漂移），
+	# 「3 层满层」逐位断言在干净栈上做（w0 只读 hitbox 常数）
+	var w: WeaponBase = WeaponBase.new()
+	w.trait_stack = TraitStack.new()
 	var td: TraitData = p_gl.registry.get_trait(&"AFF_AREA")
 	for i in range(3):
-		w0.attach_trait(td)
+		w.attach_trait(td)
 	var mounted: TraitBase = null
-	for m in w0.trait_stack.traits:
+	for m in w.trait_stack.traits:
 		if m.data != null and m.data.id == td.id:
 			mounted = m
 			break
 	# 满层 ×1.6 质变乘区直置（MechanicGate 门态随盘档漂移——口径断言对乘区本身，
 	# 与真实 attach 达层触发路径等价：value_mult=1.6 + 世代失效）
 	mounted.value_mult = 1.6
-	w0.trait_stack.bump_runtime_generation()
-	var fold3: float = float(w0.call(&"_proj_size_mult"))
+	w.trait_stack.bump_runtime_generation()
+	var fold3: float = float(w.call(&"_proj_size_mult"))
 	_check("f1 武器侧折算：3 层满层 add_size=0.15×3×1.6 → ×1.72（±1e-6）",
 		absf(fold3 - 1.72) <= 1e-6, "fold=%.6f" % fold3)
 	# 超 stack_max 层 layer_weight w=1/(1+0.35×(i−3))：第 4/5 层 1/1.35 / 1/1.7
-	w0.attach_trait(td)
-	w0.attach_trait(td)
-	var fold5: float = float(w0.call(&"_proj_size_mult"))
+	w.attach_trait(td)
+	w.attach_trait(td)
+	var fold5: float = float(w.call(&"_proj_size_mult"))
 	var expect5 := 1.0 + 0.15 * 1.6 * (3.0 + 1.0 / 1.35 + 1.0 / 1.7)
 	_check("f2 layer_weight 折算：5 层（3 全额+2 递减）×%.6f（±1e-4）" % expect5,
 		absf(fold5 - expect5) <= 1e-4, "fold=%.6f" % fold5)
@@ -296,6 +300,7 @@ func _test_f_aff_area_single_source(p_gl) -> void:
 		absf(proj.effective_radius() - hitbox0 * 1.72) <= 1e-6,
 		"er=%.6f" % proj.effective_radius())
 	proj.free()
+	w.free()
 
 
 # 盘档卫生（qa_r263_gift 同款档字节面）：headless 共享 meta_save_test.cfg，

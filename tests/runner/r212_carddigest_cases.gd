@@ -342,7 +342,9 @@ func _test_6_overflow_budget_frame() -> void:
 		"budget=%f" % _gl._merged_overflow_budget_ms())
 	_gl.stage_probe_enabled = true
 	var lv0: int = _gl.player.level
-	_gl.player.gain_xp(1.0e6)                       # ~百余级连升 → 排队 3 + 溢出批
+	# R297 3:1 收敛后批卡产=级数/3，1e6 注入批卡量太小（快机 4 帧收口）——放大到 1e7
+	# 保「≥5 帧分帧」在 3:1 口径下可稳定观测（断言阈值不随契约回退）
+	_gl.player.gain_xp(1.0e7)                       # 千级连升 → 排队 3 + 溢出批
 	_gl.call(&"_consume_deferred_level_open")       # R215 刀A：开窗延迟帧尾（驱动等价一帧）
 	var burst: int = _gl.player.level_burst_last
 	_close_card_flow()                              # 真实弹窗批逐张收口 → 溢出批挂起
