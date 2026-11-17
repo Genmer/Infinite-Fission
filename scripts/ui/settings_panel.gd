@@ -589,10 +589,10 @@ func _refresh_toggles() -> void:
 	_fx_btn.text = fx_texts[q]
 	_fx_btn.add_theme_color_override("font_color", fx_colors[q])
 	# R194 帧率上限循环文案（60/90/120/不限；0=不限——仅移动端应用，桌面基准不变）
-	# R293 修轮 1 体验披露：切档仅解锁 Engine.max_fps 帽——物理模拟恒 60Hz、插值层门
-	# =sim30_effective() 且 SIM_30HZ_ENABLED=false → 90/120 档=60Hz 模拟交替重复帧非
-	# 顺滑、60Hz 屏+vsync 下 fps 读数不变（零反馈=已知口径非失效，全文见诊断导出
-	# 口径头 R293 段；插值门与 30Hz 解耦/物理提频 90Hz=第二批必做决策，本刀不实施）
+	# R299 90Hz 档披露：opt-in——仅 mobile ∧ 屏刷新≥90 ∧ fps_cap∈{不限(0), 90..144}
+	# 生效（默认装机 fps_cap=60 → 60 档=开箱现状逐位全等）；升向不热切（调高 fps_cap
+	# 需重启升 90 档）、降向即时（settings_changed→sim_refresh_profile 失效档位缓存
+	# →降 60 档+插值门关，五联动同源跟随）；全文见诊断导出口径头 R293/R299 段
 	var cap := clampi(int(Meta.settings("fps_cap")), 0, 144)
 	_fps_btn.text = "✓ 不限" if cap == 0 else "✓ %d" % cap
 	_fps_btn.add_theme_color_override("font_color", PopPalette.SUCCESS)

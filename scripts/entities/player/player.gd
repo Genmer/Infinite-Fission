@@ -1989,6 +1989,7 @@ func _apply_resonance(p_prev_layers: int) -> void:
 		if w.extern_buffs != want_buffs:
 			w.extern_buffs = want_buffs        # 质量/攻速注入口（weapon_base 4 读点消费）
 			w.call(&"refresh_fire_interval")   # R29：Ω-超频 rof 档跨即刻拍刷新（变长不回罚）
+			w.call(&"_invalidate_panel")       # R298 勘察4：extern crit 换血后面板缓存陈旧
 	# 档位跨越横幅（装载瞬间一次性；p_prev_layers=-1 静默口——enable_sublime 回填/换装重注入）
 	if p_prev_layers >= 0:
 		for part in SUBLIME_MODPARTS:

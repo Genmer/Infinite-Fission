@@ -448,10 +448,12 @@ func tick(p_game_delta: float) -> void:
 	if _boomerang and _sprite != null:
 		_sprite.rotation += p_game_delta * 16.0   # G4 旋刃高速自旋
 		if _trail_redraw_due(p_game_delta):       # R268 性能刀 P3①：mobile 半频门（桌面恒真零变化）
-			queue_redraw()                        # G6 拖尾弧重绘
+			queue_redraw()                        # G6 拖尾弧重绘（R299 刀2 boost 开侧=空清让位）
+			_trail_layer_report()                 # R299 刀2：折线顶点上报层绘（关侧首行早退）
 	elif _flight_sword:
 		if _trail_redraw_due(p_game_delta):       # R268 性能刀 P3①：同门（灵剑逐帧尾迹半频）
-			queue_redraw()                        # R243 刺击残影重绘（拖刺击读感）
+			queue_redraw()                        # R243 刺击残影重绘（拖刺击读感；刀2 让位同上）
+			_trail_layer_report()
 	# R225（弹tick侧刀）：ON_TICK 派发闸改 armed 快照 + 直挂通道 live 兜底——原
 	# `if _has_any_trait()` 闸放行后，调用点 payload 字典 `{"game_delta": ...}` 每弹
 	# 每帧无条件分配，而 _dispatch_event 内 R210 has_event_hook 闸（数据侧 ON_TICK
@@ -1426,6 +1428,7 @@ func _check_edge_bounce() -> void:
 
 
 # ── R268 性能刀 P3：拖尾重绘半频门 + 刺击拖尾长度档位 ────────────────
+const _TrailLayer := preload("res://scripts/render/trail_layer.gd")   # R299 刀2：拖尾合批层（路径直引）
 var _trail_redraw_acc: float = 0.0             # R268 P3①：半频门 dt 累计（秒；归还被清零防池复用串值）
 
 
@@ -1487,20 +1490,77 @@ func _draw_r271() -> void:
 		_draw_sword_stab_trail()
 
 
+func _trail_layer_report() -> void:
+	# R299 刀2 拖尾让位上报：boost 开侧把折线顶点〔世界坐标〕+逐段色宽交 TrailLayer
+	# 单 canvas item 逐段绘；关侧首行早退（纯读门零行为面）。挂点=tick 尾（快照段后
+	# 渲染写段前——同帧层绘）；半频/深载门语义由 _trail_redraw_due 原样承载（本函数
+	# 只在门内可达）。
+	if not _TrailLayer.boost_on():
+		return
+	if _boomerang:
+		_report_trail_segments(_boom_trail_pts(), PopPalette.GOLD, 0.45, 4.0, 0.6)
+	elif _flight_sword:
+		if velocity.length_squared() <= 1.0:
+			return
+		var col := PopPalette.GOLD if _host_transcended() else _plain_fill()
+		_report_trail_segments(_sword_trail_pts(), col, 0.5, 3.2, 0.5)
+
+
+func _report_trail_segments(p_pts: PackedVector2Array, p_col: Color,
+		p_alpha: float, p_w: float, p_wk: float) -> void:
+	# 折线上报体（两族共用）：世界坐标=global_transform×局部顶点（与本体局部自绘
+	# 同一复合）；段色宽沿原自绘 k 序推导
+	var n := p_pts.size()
+	var world := PackedVector2Array()
+	var cols := PackedColorArray()
+	var widths := PackedFloat32Array()
+	var xf := global_transform
+	world.append(xf * Vector2.ZERO)
+	for j in range(n):
+		var k := float(j + 1) / float(n)
+		world.append(xf * p_pts[j])
+		cols.append(Color(p_col.r, p_col.g, p_col.b, (1.0 - k) * p_alpha))
+		widths.append(p_w * (1.0 - k * p_wk))
+	_TrailLayer.report(self, world, cols, widths)
+
+
+func _boom_trail_pts() -> PackedVector2Array:
+	# G6 回旋刃拖弧顶点（自绘/上报单源）
+	var back := -velocity.normalized()
+	var side := back.orthogonal() * 0.35
+	var pts := PackedVector2Array()
+	for i in range(1, 6):
+		var k := float(i) / 5.0
+		pts.append(back * (28.0 * k) + side * (14.0 * k * k))   # 微弯外扫（R191 随 ×5.0 刃体等比放宽）
+	return pts
+
+
+func _sword_trail_pts() -> PackedVector2Array:
+	# R243 刺痕折线顶点（自绘/上报单源）
+	var trail_len := _sword_trail_len()           # R268 性能刀 P3②：档位表单源（0 档半额）
+	var back := -velocity.normalized()
+	var pts := PackedVector2Array()
+	for i in range(1, 5):
+		pts.append(back * (trail_len * float(i) / 4.0))
+	return pts
+
+
 func _draw_boom_trail() -> void:
 	# G6 回旋刃拖尾：速度反方向渐隐金弧
 	# R293 刀A 叠序披露：boost 开侧本弧从「体下」翻为「体上」（原 _sprite 子件位=父 _draw
 	# 恒在体下；现 BodyMM 桶首位最低层、弹根恒在其上），且同桶全部拖尾恒压全部弹本体
 	# ——观感差已知披露项非缺陷（projectile_body_mm.gd 头注 + qa_r293 点4 4e 断言在册）。
-	var back := -velocity.normalized()
-	var side := back.orthogonal() * 0.35
+	# R299 刀2：boost 开侧基元让位 TrailLayer 层绘（本 canvas item 仅保留空清重绘——
+	# 防 boost 翻转期旧折线命令随节点平移残影）。
+	if _TrailLayer.boost_on():
+		return
 	var prev := Vector2.ZERO
-	for i in range(1, 6):
-		var k := float(i) / 5.0
-		var pt := back * (28.0 * k) + side * (14.0 * k * k)   # 微弯外扫（R191 随 ×5.0 刃体等比放宽）
-		draw_line(prev, pt, Color(PopPalette.GOLD.r, PopPalette.GOLD.g, PopPalette.GOLD.b,
+	var pts := _boom_trail_pts()
+	for j in range(pts.size()):
+		var k := float(j + 1) / 5.0
+		draw_line(prev, pts[j], Color(PopPalette.GOLD.r, PopPalette.GOLD.g, PopPalette.GOLD.b,
 			(1.0 - k) * 0.45), 4.0 * (1.0 - k * 0.6))
-		prev = pt
+		prev = pts[j]
 
 
 func _draw_sword_stab_trail() -> void:
@@ -1509,18 +1569,19 @@ func _draw_sword_stab_trail() -> void:
 	# 万剑诀质变 = 金色（G6 拖尾同款 4 段渐隐折线，零新粒子系统）。
 	# R293 刀A 叠序披露：同 _draw_boom_trail——boost 开侧刺痕从「体下」翻为「体上」，
 	# 同桶全部拖尾恒压全部弹本体（projectile_body_mm.gd 头注 + qa_r293 点4 4e 在册）。
+	# R299 刀2：让位同 _draw_boom_trail。
+	if _TrailLayer.boost_on():
+		return
 	if velocity.length_squared() <= 1.0:
 		return
 	var col := PopPalette.GOLD if _host_transcended() else _plain_fill()
-	var trail_len := _sword_trail_len()           # R268 性能刀 P3②：档位表单源（0 档半额）
-	var back := -velocity.normalized()
 	var prev := Vector2.ZERO
-	for i in range(1, 5):
-		var k := float(i) / 4.0
-		var pt := back * (trail_len * k)
-		draw_line(prev, pt, Color(col.r, col.g, col.b, (1.0 - k) * 0.5),
+	var pts := _sword_trail_pts()
+	for j in range(pts.size()):
+		var k := float(j + 1) / 4.0
+		draw_line(prev, pts[j], Color(col.r, col.g, col.b, (1.0 - k) * 0.5),
 			3.2 * (1.0 - k * 0.5))
-		prev = pt
+		prev = pts[j]
 
 
 func _check_offscreen() -> void:

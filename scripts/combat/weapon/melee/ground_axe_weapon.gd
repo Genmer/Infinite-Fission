@@ -583,6 +583,7 @@ class GroundShockFx:
 	const CRACK_HIGHLIGHT := Color(0.94, 0.78, 0.42)
 
 	const POOL_MAX := 6                          # R253 池上限（裂地并发峰值余量）
+	const _FxLayer := preload("res://scripts/render/death_fx_layer.gd")   # R299 刀1 绘制让位层
 
 	static var _free: Array = []                 # R253 空闲件栈（LIFO）
 	static var _pool_news: int = 0
@@ -610,9 +611,12 @@ class GroundShockFx:
 		item.ring_radius = p_ring_radius
 		item._age = 0.0
 		item.setup_fx()
-		item.visible = true
+		if _FxLayer.boost_on():
+			_FxLayer.register(item)           # R299 刀1 让位：隐藏+活件表登记（层单 _draw 遍历绘）
+		else:
+			item.visible = true
 		item.set_process(true)
-		item.queue_redraw()
+		item.queue_redraw()                   # boost 开侧隐藏件空转（不进绘列）
 		return item
 
 	static func _acquire(p_layer: Node) -> Object:
@@ -632,6 +636,7 @@ class GroundShockFx:
 	static func _release(p_item) -> void:
 		if p_item == null or not is_instance_valid(p_item):
 			return
+		_FxLayer.unregister(p_item)           # R299 刀1：活件表销册（关侧早退零行为面）
 		p_item.visible = false
 		p_item.set_process(false)
 		if _free.size() < POOL_MAX:
@@ -672,15 +677,19 @@ class GroundShockFx:
 
 
 	func _draw_r271() -> void:
+		fx_render(self, Transform2D())
+
+
+	func fx_render(p_ci: CanvasItem, _p_base: Transform2D) -> void:
 		var t := clampf(_age / FX_LIFE, 0.0, 1.0)
 		var alpha := 1.0 - t
 		# 扩张冲击环：0→R、线宽 5→2、α 1→0
 		var ring_r := shock_radius * t
 		var ring_w := lerpf(RING_WIDTH_FROM, RING_WIDTH_TO, t)
 		if ring_r > 1.0:
-			draw_arc(Vector2.ZERO, ring_r, 0.0, TAU, 48,
+			p_ci.draw_arc(Vector2.ZERO, ring_r, 0.0, TAU, 48,
 				Color(CRACK_BROWN.r, CRACK_BROWN.g, CRACK_BROWN.b, alpha), ring_w, true)
-			draw_arc(Vector2.ZERO, maxf(ring_r - ring_w, 1.0), 0.0, TAU, 48,
+			p_ci.draw_arc(Vector2.ZERO, maxf(ring_r - ring_w, 1.0), 0.0, TAU, 48,
 				Color(CRACK_HIGHLIGHT.r, CRACK_HIGHLIGHT.g, CRACK_HIGHLIGHT.b, alpha * 0.45),
 				maxf(ring_w - 1.0, 1.0), true)
 		# R243 §7.2 崩山击双环外环臂：外环（ring_radius>0）滞后扩张（进度相位偏移 0.35
@@ -690,9 +699,9 @@ class GroundShockFx:
 			var outer_r := ring_radius * ring_t
 			if outer_r > 1.0:
 				var outer_a := alpha * (0.8 + 0.2 * ring_t)
-				draw_arc(Vector2.ZERO, outer_r, 0.0, TAU, 48,
+				p_ci.draw_arc(Vector2.ZERO, outer_r, 0.0, TAU, 48,
 					Color(CRACK_BROWN.r, CRACK_BROWN.g, CRACK_BROWN.b, outer_a), ring_w, true)
-				draw_arc(Vector2.ZERO, maxf(outer_r - ring_w, 1.0), 0.0, TAU, 48,
+				p_ci.draw_arc(Vector2.ZERO, maxf(outer_r - ring_w, 1.0), 0.0, TAU, 48,
 					Color(CRACK_HIGHLIGHT.r, CRACK_HIGHLIGHT.g, CRACK_HIGHLIGHT.b,
 						outer_a * 0.4), maxf(ring_w - 1.0, 1.0), true)
 		# 放射裂纹 polyline（长 0.55×R）+ 内侧亮土黄高光
@@ -705,18 +714,18 @@ class GroundShockFx:
 				dir * (crack_len * 0.45) + kink * (crack_len * 0.08),
 				dir * crack_len,
 			])
-			draw_polyline(pts, Color(CRACK_BROWN.r, CRACK_BROWN.g, CRACK_BROWN.b, alpha), 2.4, true)
+			p_ci.draw_polyline(pts, Color(CRACK_BROWN.r, CRACK_BROWN.g, CRACK_BROWN.b, alpha), 2.4, true)
 			var hi := PackedVector2Array([
 				dir * 5.0,
 				dir * (crack_len * 0.4) + kink * (crack_len * 0.05),
 				dir * (crack_len * 0.86),
 			])
-			draw_polyline(hi, Color(CRACK_HIGHLIGHT.r, CRACK_HIGHLIGHT.g, CRACK_HIGHLIGHT.b,
+			p_ci.draw_polyline(hi, Color(CRACK_HIGHLIGHT.r, CRACK_HIGHLIGHT.g, CRACK_HIGHLIGHT.b,
 				alpha * 0.6), 1.0, true)
 		# 飞溅碎屑：抛物线外抛（外抛 40~70px，竖向 -Y 拱弧读「抛起再落」）
 		var fly := minf(t * 1.6, 1.0)          # 前段快速外抛
 		var arc := sin(minf(t * 1.25, 1.0) * PI)
 		for i in range(_debris_dirs.size()):
 			var pos := _debris_dirs[i] * (_debris_dist[i] * fly) + Vector2(0.0, -10.0 * arc)
-			draw_circle(pos, _debris_r[i], Color(CRACK_BROWN.r, CRACK_BROWN.g,
+			p_ci.draw_circle(pos, _debris_r[i], Color(CRACK_BROWN.r, CRACK_BROWN.g,
 				CRACK_BROWN.b, alpha * 0.85))

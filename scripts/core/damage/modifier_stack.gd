@@ -75,6 +75,12 @@ func aggregate_add(entries: Array[Dictionary], pool_caps: Dictionary) -> void:
 # F3：T(n) = c × (1−δ^n)/(1−δ)；首层全额；δ≥1 退化为线性（校验层已拦 δ>0.92）；
 # 负贡献/诅咒线性全额不衰减（A2 §1.3 裁定 #10：惩罚语义必须全额）。
 func _effective_add(e: Dictionary) -> float:
+	return effective_add_of(e)
+
+
+# R299 T3 ③物化：static 版 _effective_add（fold 同源单点——批臂/物化口与逐命中路径
+# 共用同一份 F3 式，禁两处分写防漂移）
+static func effective_add_of(e: Dictionary) -> float:
 	var contrib := float(e.get("contrib", 0.0))
 	var layer := int(e.get("layer", 1))
 	var delta := float(e.get("decay_delta", 0.0))
@@ -86,6 +92,35 @@ func _effective_add(e: Dictionary) -> float:
 	if delta >= 1.0:
 		return contrib * float(layer)
 	return contrib * (1.0 - pow(delta, float(layer))) / (1.0 - delta)
+
+
+# ── R299 T3 ③物化：Add 池预聚合折算（aggregate_add 的 SoA 物化口） ─────
+# 结算批核不吃逐层字典——池首现序逐池求和（与 aggregate_add 同分组同求和序、
+# _populate_result 跨池累加同序），产物一次性入武器面板快照随弹冻结携带。
+static func fold_add_pool_sums(p_entries: Array) -> PackedFloat64Array:
+	var ids: Array[StringName] = []
+	var sums: Array[float] = []
+	for e: Dictionary in p_entries:
+		var pid: StringName = e.get("pool_id", &"")
+		var idx := ids.find(pid)
+		var eff := effective_add_of(e)
+		if idx < 0:
+			ids.append(pid)
+			sums.append(eff)
+		else:
+			sums[idx] = sums[idx] + eff
+	var out := PackedFloat64Array()
+	for s in sums:
+		out.append(s)
+	return out
+
+
+static func fold_add_total(p_pool_sums: PackedFloat64Array) -> float:
+	# 跨池和（池序=首现序——与 _populate_result 的 add_sum 累加序逐位一致）
+	var total := 0.0
+	for s in p_pool_sums:
+		total += s
+	return total
 
 
 # ── 步骤 4：Flat 比例钳制 ──────────────────────────────────────────

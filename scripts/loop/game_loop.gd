@@ -46,8 +46,15 @@ const STRETCH_ASPECT_RATIO_MAX := 2.34        # R195 适配底座：窗口高宽
 # 禁止任何一参与开关脱钩（决策6）。
 const SIM_HZ_60 := 60                         # 60Hz 档原值（meta_manager R204 现口径——回退档逐位全等）
 const SIM_HZ_30HZ := 30                       # 30Hz 档（决策6 *_30HZ 后缀常量方案；T3 帽值选表同款铺路）
+const SIM_HZ_90 := 90                         # R299 90Hz 阶梯第三档（阶梯第二、三档一步到位；帽表/窗口
+                                              # 两族守恒口径见 damage_pipeline 90 档行与 qa_r299_fixed_step）
 static var SIM_30HZ_ENABLED: bool = false     # 二ch 回退：② 深载净负（fps 7-14）被用户否决，vc39 起默认 60Hz；资产保留，-3/-2 哨兵与 true 注入仍可测
-static var sim30_override: int = -1           # 测试注入口（-1 真值 / -2 强制关 / -3 模拟 mobile）
+static var sim30_override: int = -1           # 测试注入口（-1 真值 / -2 强制关 / -3 模拟 mobile /
+                                              # -4 完整 90 档形态哨兵——R299：hz=90∧插值 ON∧吸收帽/
+                                              # 帽表 90 档全联动，headless 可测）
+static var _sim90_cache: int = -1             # R299 90 档守卫缓存（-1 未判定 / 0 不生效 / 1 生效；
+                                              # sim_refresh_profile 失效口重读——DisplayServer/Meta 查
+                                              # 不进每帧热路径）
 
 
 static func sim30_effective() -> bool:
@@ -60,10 +67,66 @@ static func sim30_effective() -> bool:
 	return SIM_30HZ_ENABLED
 
 
+static func _sim90_guard() -> bool:
+	# R299 90 档真值守卫：mobile ∧ 屏刷新 ≥90 ∧ fps_cap∈{0}∪[90,144] ∧ 非 headless。
+	# fps_cap=60（默认装机）守卫假 → 开箱现状逐位全等（90 档 opt-in 经 fps_cap 解锁）；
+	# 刷新率未知（-1）按不达标处理。
+	if not OS.has_feature("mobile"):
+		return false
+	if DisplayServer.get_name() == "headless":
+		return false
+	# DisplayServer 非 GDScript 全局单例名（get_name 为 static 绑定、刷新率不是）——
+	# 经 Engine.get_singleton 动态取；headless 态本行不可达（上闸先返）
+	var ds: Object = Engine.get_singleton("DisplayServer")
+	if ds == null:
+		return false
+	if float(ds.call("get_screen_refresh_rate")) < 90.0:
+		return false
+	var cap := int(Meta.settings("fps_cap"))
+	return cap == 0 or (cap >= 90 and cap <= 144)
+
+
+static func sim90_effective() -> bool:
+	# R299 90 档生效谓词（三档扩档：30 档沿现状优先，90 档不与之叠加；-4 哨兵=完整
+	# 90 档形态供 headless 双臂对拍）。档位缓存惰性重算（sim_refresh_profile 失效）。
+	if sim30_override == -4:
+		return true
+	if sim30_override == -2 or sim30_override == -3:
+		return false
+	if sim30_effective():
+		return false
+	if _sim90_cache == -1:
+		_sim90_cache = 1 if _sim90_guard() else 0
+	return _sim90_cache == 1
+
+
+static func sim_interp_effective() -> bool:
+	# R299 插值门单源谓词（:647/:803/:899 三消费点）：= sim30_effective() or 90 档生效
+	# ——30 档沿现状开=同构替换行为零变化；90 档开=固定步长插值层三口六点生效。
+	return sim30_effective() or sim90_effective()
+
+
+static func sim_subtick_half_rate() -> bool:
+	# R299 半频门抽谓词（:1089/:1155/:4530 三消费点一处定义）：= mobile ∧ not
+	# sim30_effective()——表达式同构原三处内联，行为零变化（90 档不参与半频门）。
+	return OS.has_feature("mobile") and not sim30_effective()
+
+
+static func sim_refresh_profile() -> void:
+	# R299 档位缓存失效口（降向热切收口：settings_changed→_apply_fps_cap 侧先调本口再
+	# 重应用 Engine 键——禁直写绕过档位缓存）。五联动（alpha 分母/帽表选档/吸收帽/
+	# 插值门/半频谓词）经既有谓词消费点同源跟随——本口只失效缓存，重算惰性发生。
+	_sim90_cache = -1
+
+
 static func sim_hz_target() -> int:
 	# 物理频率选表（meta_manager mobile 门内唯一消费点；60Hz 档返回原值=回退档全等，
-	# 30Hz 档=决策1 方案A Engine.physics_ticks_per_second=30）。
-	return SIM_HZ_30HZ if sim30_effective() else SIM_HZ_60
+	# 30Hz 档=决策1 方案A Engine.physics_ticks_per_second=30，90 档=R299 阶梯第三档）。
+	if sim30_effective():
+		return SIM_HZ_30HZ
+	if sim90_effective():
+		return SIM_HZ_90
+	return SIM_HZ_60
 
 
 # ── R285：弹侧 boost 网格命中/死亡冲刷双门（设计 §3.0；R223 pool_valve_override /
@@ -321,6 +384,10 @@ func _ready() -> void:
 		return                                   # R194 空表闸：_boot_load_data 内置位 + 已建 boot_error 屏
 		                                         # ——中止后续 boot 段，状态停留 BOOT（唯一合法迁移 BOOT→MENU
 		                                         # 永不可达）= 拒绝入局
+	# R299 敌模拟核门面登记（NATIVE_SIM 关/扩展缺失时 native_on=false——⑤ 敌桥/插值敌段/
+	# 反向写口全部零原生调用，关侧逐位不变；测试可整实例替换重登记）
+	if EnemySimFacade.instance == null:
+		EnemySimFacade.instance = EnemySimFacade.new()
 	_boot_build_pools()
 	_boot_prewarm_textures()                  # R215 刀C：贴图全变体预热（池就绪后、任何 spawn 前）
 	_boot_build_grids()
@@ -604,24 +671,13 @@ func _ip_restore_pass() -> void:
 	var us_r := Time.get_ticks_usec()
 	if player != null and is_instance_valid(player) and player.is_inside_tree():
 		player.global_position = player._ip_curr
-	if spawner != null:
-		for e in spawner.active:
-			if is_instance_valid(e):
-				var en := e as Enemy
-				if en != null and en.is_inside_tree():
-					en.global_position = en._ip_curr
+	# R299 插值三口六点：敌段=EnemySimFacade 实装、弹段（弹池+homing）=ProjSimFacade
+	# 直通桩（现状逐字——wave2 T2 弹核化填充）
+	EnemySimFacade.ip_restore_enemies(spawner)
 	if _projectile_pool != null:
-		for proj in _projectile_pool.active_projectiles():
-			if is_instance_valid(proj):
-				var pb := proj as ProjectileBase
-				if pb != null and pb.is_inside_tree():
-					pb.global_position = pb._ip_curr
+		ProjSimFacade.ip_restore_pool(_projectile_pool)
 	if _homing_pool != null:
-		for proj in _homing_pool.active_projectiles():
-			if is_instance_valid(proj):
-				var hb := proj as ProjectileBase
-				if hb != null and hb.is_inside_tree():
-					hb.global_position = hb._ip_curr
+		ProjSimFacade.ip_restore_pool(_homing_pool)
 	for shard in active_shards:
 		if is_instance_valid(shard) and shard.is_inside_tree():
 			shard.global_position = shard._ip_curr
@@ -644,8 +700,8 @@ func _ip_snapshot_pass() -> void:
 	# -3/-2+true 翻开谓词，翻开首帧 _ip_restore_pass 会把全场写回冻结位（旧无条件快照
 	# 无此过渡态）。生产不可达（SIM_30HZ_ENABLED/sim30_override 全仓写点仅声明默认+
 	# tests/*，无运行期生产写者——grep 证实）；现网测试均「先注入后驱动」不触发。
-	if not sim30_effective() and sim30_override == -1:
-		return
+	if not sim_interp_effective() and sim30_override == -1:   # R299 门改线：sim30→sim_interp（90 档
+		return                                                 # 同开插值；override==-1 豁免子句原样保留）
 	if shortcircuit_ip_pass:                # R285 S8：ip 短路臂（快照遍历同款早退）
 		return
 	DebugStats.bucket_begin(&"ip_pass")     # R285 P0：ipµs 桶（恢复+快照双遍历合计）
@@ -653,27 +709,12 @@ func _ip_snapshot_pass() -> void:
 	if player != null and is_instance_valid(player) and player.is_inside_tree():
 		player._ip_prev = player._ip_curr
 		player._ip_curr = player.global_position
-	if spawner != null:
-		for e in spawner.active:
-			if is_instance_valid(e):
-				var en := e as Enemy
-				if en != null and en.is_inside_tree():
-					en._ip_prev = en._ip_curr
-					en._ip_curr = en.global_position
+	# R299 插值三口六点：敌段=EnemySimFacade 实装、弹段=ProjSimFacade 直通桩
+	EnemySimFacade.ip_snapshot_enemies(spawner)
 	if _projectile_pool != null:
-		for proj in _projectile_pool.active_projectiles():
-			if is_instance_valid(proj):
-				var pb := proj as ProjectileBase
-				if pb != null and pb.is_inside_tree():
-					pb._ip_prev = pb._ip_curr
-					pb._ip_curr = pb.global_position
+		ProjSimFacade.ip_snapshot_pool(_projectile_pool)
 	if _homing_pool != null:
-		for proj in _homing_pool.active_projectiles():
-			if is_instance_valid(proj):
-				var hb := proj as ProjectileBase
-				if hb != null and hb.is_inside_tree():
-					hb._ip_prev = hb._ip_curr
-					hb._ip_curr = hb.global_position
+		ProjSimFacade.ip_snapshot_pool(_homing_pool)
 	for shard in active_shards:
 		if is_instance_valid(shard) and shard.is_inside_tree():
 			shard._ip_prev = shard._ip_curr
@@ -690,24 +731,12 @@ func _ip_render_write(p_alpha: float) -> void:
 	var us0 := Time.get_ticks_usec()
 	if player != null and is_instance_valid(player) and player.is_inside_tree():
 		player.global_position = player._ip_prev.lerp(player._ip_curr, p_alpha)
-	if spawner != null:
-		for e in spawner.active:
-			if is_instance_valid(e):
-				var en := e as Enemy
-				if en != null and en.is_inside_tree():
-					en.global_position = en._ip_prev.lerp(en._ip_curr, p_alpha)
+	# R299 插值三口六点：敌段=EnemySimFacade 实装（开态走核 render 缓冲）、弹段=直通桩
+	EnemySimFacade.ip_render_write_enemies(spawner, p_alpha)
 	if _projectile_pool != null:
-		for proj in _projectile_pool.active_projectiles():
-			if is_instance_valid(proj):
-				var pb := proj as ProjectileBase
-				if pb != null and pb.is_inside_tree():
-					pb.global_position = pb._ip_prev.lerp(pb._ip_curr, p_alpha)
+		ProjSimFacade.ip_render_write_pool(_projectile_pool, p_alpha)
 	if _homing_pool != null:
-		for proj in _homing_pool.active_projectiles():
-			if is_instance_valid(proj):
-				var hb := proj as ProjectileBase
-				if hb != null and hb.is_inside_tree():
-					hb.global_position = hb._ip_prev.lerp(hb._ip_curr, p_alpha)
+		ProjSimFacade.ip_render_write_pool(_homing_pool, p_alpha)
 	for shard in active_shards:
 		if is_instance_valid(shard) and shard.is_inside_tree():
 			shard.global_position = shard._ip_prev.lerp(shard._ip_curr, p_alpha)
@@ -800,7 +829,7 @@ func _process(p_delta: float) -> void:
 	# 遍历且回池/树外边角暴露面；headless 无渲染同直返，直驱口径模拟位=显示位）。
 	# R271 P2：两早退谓词合并等价改写（行为逐位不变）——延渲哨兵挂真函数尾
 	#（idle 相冲刷窗键源）。
-	if sim30_effective() and DisplayServer.get_name() != "headless":
+	if sim_interp_effective() and DisplayServer.get_name() != "headless":   # R299 门改线：sim30→sim_interp
 		_ip_render_write(_ip_alpha_advance(p_delta))
 	DebugStats.call_deferred(&"diag_flush_sentinel_render", Time.get_ticks_usec())
 
@@ -896,7 +925,8 @@ func _physics_process(p_raw_delta: float) -> void:
 	GameConfig.advance_frame()
 	frame_stamp = GameConfig.frame_stamp
 	_maybe_trim_pools()                     # R229：帧入口三重门谓词（未触发期一次闩读近零成本）
-	if sim30_effective():
+	# R299 门改线：sim30→sim_interp（30 档沿现状开——同构替换）
+	if sim_interp_effective():
 		_ip_restore_pass()                  # R233 T6：帧入口恢复真位（抵消上渲染帧插值覆写
 		                                    # ——防污染 ②④⑤ 段读位；谓词关=零遍历零写）
 	if pipeline != null:
@@ -1007,11 +1037,11 @@ func _physics_process(p_raw_delta: float) -> void:
 				stage_probe_us_peak[&"grid_rebuild"] = maxi(int(stage_probe_us_peak.get(&"grid_rebuild", 0)), int(stage_probe_us[&"grid_rebuild"]))
 				_probe_t0 = Time.get_ticks_usec()
 			if not shortcircuit_proj_stage:      # R286 S9：④弹段整段短路（台架臂——弹仍活仍可见，
-				_tick_projectiles(gd)            # 分区循环/调用全跳；两冲刷点保留=无收集自然空转）
+				ProjSimFacade.tick_bridge(self, gd)   # R299 ④弹桥预埋（直通现状——wave2 T2 弹核化填充）
 			if grid_hit_frame:
-				_flush_hit_pairs()           # R285 T1 冲刷点：④ 尾统一提交（收集制命中）
+				DamageSimFacade.flush_hit_pairs_bridge()   # R299 结算桥预埋（直通现状）；R285 T1 冲刷点：④ 尾统一提交
 			if death_flush_frame:
-				_flush_deaths()              # R285 T3 冲刷点①：命中杀 fan-out 统一执行
+				DamageSimFacade.flush_deaths_bridge()      # R285 T3 冲刷点①：命中杀 fan-out 统一执行
 			if stage_probe_enabled:
 				stage_probe_us[&"grid_projectile"] = Time.get_ticks_usec() - _probe_t0
 				stage_probe_us_peak[&"grid_projectile"] = maxi(int(stage_probe_us_peak.get(&"grid_projectile", 0)), int(stage_probe_us[&"grid_projectile"]))
@@ -1023,12 +1053,18 @@ func _physics_process(p_raw_delta: float) -> void:
 			# 8.94 FAIL/超阈帧 5.7%）。全帧率对照：avg 2.112 / P95 4.421 PASS / 超阈帧
 			# 0.4%，优于 R187 历史基线（avg 3.114 / P95 5.887）。数据存 tracker 二ay。
 			frame_order.append(&"enemy")
-			var eidx := spawner.active.size() - 1
-			while eidx >= 0:
-				var enemy := spawner.active[eidx] as Enemy
-				if is_instance_valid(enemy):
-					enemy.tick(gd)
-				eidx -= 1
+			# R299 ⑤敌桥双臂：核开态走 EnemySimFacade（active 表 diff 登记→帧前喂入→核
+			# step→⑤ 反向循环（全量槽 tick 双臂消费核出批/混合槽原 tick）→混合槽同步）；
+			# 关态（NATIVE_SIM 关/扩展缺失）沿原 GDScript 反向循环逐位不变——facade 不介入。
+			if EnemySimFacade.has_facade():
+				EnemySimFacade.instance.tick_playing(self, gd)
+			else:
+				var eidx := spawner.active.size() - 1
+				while eidx >= 0:
+					var enemy := spawner.active[eidx] as Enemy
+					if is_instance_valid(enemy):
+						enemy.tick(gd)
+					eidx -= 1
 			elemental.tick(gd)
 			elemental.detect_reactions()
 			# E-10 敌间软分离（R256 序2：10Hz 全量单帧尖峰→分片轮转；网格为 ④ 阶段
@@ -1086,7 +1122,7 @@ func _physics_process(p_raw_delta: float) -> void:
 			# R233 T4 决策2：模拟本身降到 30Hz 后隔帧相位会把本面打到 15Hz——谓词成立时
 			# 短路直驱（每步 1/30 delta；回退 60Hz 档半频相位原样恢复）
 			if elemental_fx != null:
-				if OS.has_feature("mobile") and not sim30_effective():
+				if sim_subtick_half_rate():   # R299 半频门抽谓词（表达式同构原内联）
 					_fx_subtick_left -= 1
 					if _fx_subtick_left <= 0:
 						_fx_subtick_left = 2
@@ -1151,7 +1187,7 @@ func _physics_process(p_raw_delta: float) -> void:
 			# R233 T4 决策2：模拟 30Hz 下隔帧相位=15Hz——谓词成立时短路直驱
 			# （每步 1/30 delta；回退 60Hz 档半频相位原样恢复）
 			_fullload_absorb_frame_open()     # R225 刀a：② 未运行的帧序（选卡/暂停）在此开帽
-			if OS.has_feature("mobile") and not sim30_effective():
+			if sim_subtick_half_rate():       # R299 半频门抽谓词（表达式同构原内联）
 				_shard_subtick_left -= 1
 				if _shard_subtick_left <= 0:
 					_shard_subtick_left = 2
@@ -2619,12 +2655,19 @@ const MAGNET_ABSORB_PER_FRAME_30HZ := 48      # R233 T3 决策6-R2：30Hz 档（
                                               # 字面量 24 断言同款保护）；消费点全部走
                                               # magnet_absorb_cap_now() 单源选择器（与帽表/
                                               # 派发同谓词联动，禁脱钩——决策6 防半回退态）。
+const MAGNET_ABSORB_PER_FRAME_90HZ := 16      # R299 90 档（每帧帽族 ÷1.5 每秒总量守恒：
+                                              # 16×90==24×60==1440/s——从 60 档基准独立推导，
+                                              # 非复述实现值；选表仍走 magnet_absorb_cap_now 单源）
 
 
 static func magnet_absorb_cap_now() -> int:
 	# R233 T3：吸收帽选表（② _tick_xp_shards / ⑦ _tick_magnetized_shards / 满载开帽
-	# _fullload_absorb_frame_open 三处同源）——sim30_effective 单源谓词选档。
-	return MAGNET_ABSORB_PER_FRAME_30HZ if sim30_effective() else MAGNET_ABSORB_PER_FRAME
+	# _fullload_absorb_frame_open 三处同源）——单源谓词选档（R299 扩三档：30/90/60）。
+	if sim30_effective():
+		return MAGNET_ABSORB_PER_FRAME_30HZ
+	if sim90_effective():
+		return MAGNET_ABSORB_PER_FRAME_90HZ
+	return MAGNET_ABSORB_PER_FRAME
 
 const BOSS_PREWARM_IDLE_S := 3.0              # R215 修：boss 双面预热挂机门（MENU 停留秒阈值）
 const DescPrewarm := preload("res://scripts/cards/card_desc_prewarm.gd")   # R222 Fix P：折臂纯函数复用
@@ -4526,7 +4569,7 @@ func _tick_ui(p_raw_delta: float) -> void:
 	# R233 T4 决策2：模拟 30Hz 下隔帧相位=15Hz——谓词成立时短路直驱（每步 1/30 delta；
 	# 回退 60Hz 档半频相位原样恢复；桌面/headless 本就走每帧直驱分支）
 	var _pop_t0 := Time.get_ticks_usec()
-	if OS.has_feature("mobile") and not sim30_effective():
+	if sim_subtick_half_rate():               # R299 半频门抽谓词（表达式同构原内联）
 		_ui_subtick_left -= 1
 		if _ui_subtick_left > 0:
 			pass                                # 空转帧整段跳过（dt 量下帧 2δ 补齐——语义恒等）
@@ -4955,6 +4998,7 @@ func _apply_enemy_separation() -> void:
 		if enemy == null or enemy.dead:
 			continue
 		_separate_one(enemy)
+	EnemySimFacade.flush_displacement()        # R299：分离力位移批回写核（核开态才生效）
 
 
 func _apply_enemy_separation_shard(p_shard: int) -> void:
@@ -4968,6 +5012,7 @@ func _apply_enemy_separation_shard(p_shard: int) -> void:
 		if enemy.uid % SEPARATION_SHARDS != p_shard:
 			continue
 		_separate_one(enemy)
+	EnemySimFacade.flush_displacement()        # R299：分离力位移批回写核（片尾冲刷）
 
 
 func _separate_one(p_enemy: Enemy) -> void:
@@ -4986,7 +5031,11 @@ func _separate_one(p_enemy: Enemy) -> void:
 		var dir := delta / d if d >= 0.01 \
 			else Vector2.RIGHT.rotated(float(p_enemy.uid % 16) * TAU / 16.0)
 		var push := dir * ((min_d - d) * 0.5)          # 各让一半重叠量
-		p_enemy.global_position += push.limit_length(SEPARATION_MAX_STEP)
+		var step := push.limit_length(SEPARATION_MAX_STEP)
+		p_enemy.global_position += step
+		# R299：分离力不收编（本函数整段留 GDScript 原位原路径）——唯一改动=写位点追加
+		# 位移镜像批收集（EnemySimFacade 核开态转发 apply_displacement；关态零原生调用）
+		EnemySimFacade.note_displacement(p_enemy, step)
 
 
 # ── 致命配置错误清单屏（§六.2 boot_error 占位；程序化美术） ───────

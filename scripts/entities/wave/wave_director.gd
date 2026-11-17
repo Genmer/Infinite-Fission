@@ -175,7 +175,10 @@ func tick(p_game_delta: float) -> void:
 				if _trickle_left <= 0.0 and spawner.active_count() < _escort_cap:
 					var companion := _next_companion()
 					if companion != null:
-						spawner.enqueue({"data_id": companion.id, "wave": current_wave, "tags": 0})
+						# R298 债①：伴随流水注无尽压力键（此前无键——Boss 波伴随怪压力裸奔）
+						var companion_entry := {"data_id": companion.id, "wave": current_wave, "tags": 0}
+						_apply_endless_pressure_entry(companion_entry, current_wave)
+						spawner.enqueue(companion_entry)
 					_trickle_left = _escort_interval
 			# 硬上限：到时未清完强制叠波（压力叠加，不清场直接开下一波）
 			if _hard_cap_left <= 0.0:
@@ -339,13 +342,21 @@ func _endless_pressure_for(p_wave: int) -> float:
 func _apply_endless_pressure(p_out: Array[Dictionary], p_wave: int) -> void:
 	# R297：w>40 构波出口全体 entry 注入无尽压力（与 R188 count 钳乘区同 "pressure" 键
 	# ——取 max 不覆盖既有更强压力；消费侧 enemy_spawner 出生管线既有 HP×p/攻×√p）
+	if _endless_pressure_for(p_wave) <= 1.0:
+		return
+	for entry in p_out:
+		_apply_endless_pressure_entry(entry, p_wave)
+
+
+func _apply_endless_pressure_entry(p_entry: Dictionary, p_wave: int) -> void:
+	# R298 债①单点注入：Boss 本体（_spawn_boss）与伴随流水（tick）两口共用——此前两口
+	# 均不注键，旗舰关反而最松；w≤40 恒 1.0 不注键（c7 语义保持），max 融合同上
 	var pr := _endless_pressure_for(p_wave)
 	if pr <= 1.0:
 		return
-	for entry in p_out:
-		var existing: Variant = entry.get("pressure", null)
-		var cur := 1.0 if existing == null else float(existing)
-		entry["pressure"] = maxf(cur, pr)
+	var existing: Variant = p_entry.get("pressure", null)
+	var cur := 1.0 if existing == null else float(existing)
+	p_entry["pressure"] = maxf(cur, pr)
 
 
 func _clamp_wave_count(p_out: Array[Dictionary], p_wave: int) -> void:
@@ -594,12 +605,15 @@ func _spawn_boss(p_wave: int) -> void:
 	# R289 修轮 2（评审 P2-4）：优先入队——深载 40 帽下 Boss 不被整波小怪排后。
 	# R289 修轮 4（评审 P1-2）：优先仅深载生效——boost 关/桌面/headless 仍追加队尾，
 	# 「boost 关侧逐位不变」承重墙不被全局行为变更击穿。
-	spawner.enqueue({
+	# R298 债①：Boss 本体注无尽压力键（此前 _spawn_boss 入队无键——w50/w60 旗舰关压力裸奔）
+	var boss_entry := {
 		"data_id": boss.id,
 		"wave": p_wave,
 		"tags": boss_tags,
 		"pos": Vector2(size.x * 0.5, size.y * 0.12),
-	}, PerfGovernor.deep_load())
+	}
+	_apply_endless_pressure_entry(boss_entry, p_wave)
+	spawner.enqueue(boss_entry, PerfGovernor.deep_load())
 
 
 func _find_boss_data(p_wave: int) -> EnemyData:

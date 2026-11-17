@@ -242,6 +242,7 @@ func _test_1_eligible_matrix() -> void:
 			"trait_stack": null},
 		"trait_stack=null（无栈——僚机直发通道判慢）": {"trait_stack": null},
 		"EF_SIZE 栈（AFF_AREA——半径快照陈旧洞）": {"trait_stack": _mk_stack([&"AFF_AREA"])},
+		"EF_SIZE 栈（MEC_SIZE_STACK——R298②迁移后唯一派发期写者）": {"trait_stack": _mk_stack([&"MEC_SIZE_STACK"])},
 	}
 	# （R235 4a 政策迁移：「直接 bounces=2 键」「MEC_BOUNCE 栈」两项判慢断言移除——跳弹弹
 	# 入快路径（贴边带预检回落 _check_edge_bounce 保语义），迁移断言见本函数尾 4a 段。）
@@ -249,10 +250,20 @@ func _test_1_eligible_matrix() -> void:
 		var proj := _spawn_bullet(Vector2(360.0, 900.0), cases[case_name])
 		_check("判 slow：%s" % case_name, not proj._pfast, str(proj._pfast))
 		if case_name.begins_with("EF_SIZE"):
-			_check("EF_SIZE 派发期 size_mult 已写且 _fast_radius=终值",
-				proj.size_mult > 1.0
-				and absf(proj._fast_radius - proj.effective_radius()) < 0.001,
-				"mult=%f r=%f" % [proj.size_mult, proj._fast_radius])
+			if "AFF_AREA" in case_name:
+				# R298 债②：ADD 池弹侧零写（武器侧 _proj_size_mult 折算单源）——
+				# 半径唯一来自 spawn 参数 hitbox_radius，快照终值仍须成立
+				_check("EF_SIZE 栈（ADD 池）弹侧 size_mult 恒 1.0 且 _fast_radius=终值",
+					is_equal_approx(proj.size_mult, 1.0)
+					and absf(proj._fast_radius - proj.effective_radius()) < 0.001,
+					"mult=%f r=%f" % [proj.size_mult, proj._fast_radius])
+			else:
+				# MEC 分支仍写（R298② 后唯一 ON_SPAWN 写者）——派发期写+快照终值
+				# 防陈旧洞守卫原样承接
+				_check("EF_SIZE 派发期 size_mult 已写且 _fast_radius=终值",
+					proj.size_mult > 1.0
+					and absf(proj._fast_radius - proj.effective_radius()) < 0.001,
+					"mult=%f r=%f" % [proj.size_mult, proj._fast_radius])
 		(proj.pool as ProjectilePool).release(proj)
 	# ON_TICK 挂钩栈（全仓 .tres 无含 1 者——测试自造定义 duplicate 改 hooks）
 	var hook_td: TraitData = _gl.registry.get_trait(&"AFF_PIERCE").duplicate()

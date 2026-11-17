@@ -130,14 +130,21 @@ def main():
 
     (LOG_DIR / "_results.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
+    # R299 MISSING 对账（防静默缩表）：仅全量跑（无 --only）对基线差集——--only 增量跑
+    # 天然缺席基线套件，不对账；纯增量补丁，不触 regressions/new_reds 既有逻辑。
+    missing = []
+    if not args.only and baseline:
+        missing = [n for n in baseline if n not in suites]
     print(
         f"BATTERY_SUMMARY total={len(suites)} green={greens} "
-        f"regressions={len(regressions)} new_red={len(new_reds)}"
+        f"regressions={len(regressions)} new_red={len(new_reds)} missing={len(missing)}"
     )
     if regressions:
         print("REGRESSION_SUITES " + ",".join(regressions))
     if new_reds:
         print("NEW_RED_SUITES " + ",".join(new_reds))
+    if missing:
+        print("MISSING_SUITES " + ",".join(missing))
 
     if args.write_baseline or not baseline:
         (REPO / "tools" / "battery_baseline.txt").write_text(
@@ -145,7 +152,7 @@ def main():
         )
         print(f"[battery] 基线已写入 {BASELINE}")
 
-    return 1 if (regressions or new_reds) else 0
+    return 1 if (regressions or new_reds or missing) else 0
 
 
 if __name__ == "__main__":

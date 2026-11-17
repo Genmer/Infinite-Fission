@@ -4,6 +4,7 @@
 #      C 无尽压力基线（floor 档公式锚 + 无表构波端到端 entry.pressure + w≤40 无注入）
 #      D 构筑强度感知 HP 乘区（set_player 注入/无注入回归/g 锚点/单调/端到端 tick）
 #      E 装配链（game_loop 装配点 set_player 到位 + 读口与真 player 同式）
+#      F AFF_AREA 单源（R298 债②：武器侧 add_size 折算唯一口，弹侧 ON_SPAWN 零写）
 # 真链段 Meta 盘档值全程动态比对（R270 盘档毒先例——不硬编码绝对值）。
 extends RefCounted
 
@@ -156,6 +157,32 @@ func _test_c_endless_pressure(p_gl, p_tree) -> void:
 				any_pressure = true
 		_check("c4 w=%d 构波 entry 零 pressure 键（w≤40 无注入）" % w,
 			sp.queue_count() > 0 and not any_pressure, "queued=%d" % sp.queue_count())
+	# c8-c10（R298 债①）：Boss 本体/伴随流水两口压力键——无表回退路构波早退空表 →
+	# start_wave 后队列仅 Boss 一只；tick 推 2.6s（伴随间隔 2.5s）补伴随一只。
+	# sp 无 pool → spawner.tick 出队口早退队列保形；registry 注入防 Boss entry 被悬空丢弃。
+	sp.registry = p_gl.registry
+	var boss_wave_expect := {50: 1.9838, 60: 2.6235}   # 1.5×1.15^2 / 1.5×1.15^4
+	for w: int in boss_wave_expect:
+		sp.spawn_queue.clear()
+		director.start_wave(w)
+		var boss_ok := sp.queue_count() == 1 \
+			and absf(float(sp.spawn_queue[0].get("pressure", 0.0)) - float(boss_wave_expect[w])) <= 0.01
+		_check("c8 w=%d Boss 本体入队且 pressure=%.4f（_spawn_boss 口）" % [w, float(boss_wave_expect[w])],
+			boss_ok, "queued=%d pressure=%s" % [sp.queue_count(),
+				str(sp.spawn_queue[0].get("pressure", null)) if sp.queue_count() > 0 else "-"])
+		director.tick(2.6)
+		var comp_ok := sp.queue_count() == 2 \
+			and absf(float(sp.spawn_queue[1].get("pressure", 0.0)) - float(boss_wave_expect[w])) <= 0.01
+		_check("c9 w=%d 伴随流水入队且 pressure=%.4f（tick 口）" % [w, float(boss_wave_expect[w])],
+			comp_ok, "queued=%d pressure=%s" % [sp.queue_count(),
+				str(sp.spawn_queue[1].get("pressure", null)) if sp.queue_count() > 1 else "-"])
+	sp.spawn_queue.clear()
+	director.start_wave(10)
+	var boss10_keyless := sp.queue_count() == 1 and not sp.spawn_queue[0].has("pressure")
+	director.tick(2.6)
+	var comp10_keyless := sp.queue_count() == 2 and not sp.spawn_queue[1].has("pressure")
+	_check("c10 w10 Boss+伴随零 pressure 键（w≤40 恒 1.0 不注键，c7 语义两口保持）",
+		boss10_keyless and comp10_keyless, "queued=%d" % sp.queue_count())
 	sp.free()
 	director.free()
 
@@ -228,6 +255,49 @@ func _test_e_wiring(p_gl) -> void:
 		"got=%.4f expect=%.4f" % [float(p_gl.spawner.call(&"_sense_hp_mult")), expect])
 
 
+# ══ F 组：AFF_AREA 单源（R298 债②） ═══════════════════════════════
+func _test_f_aff_area_single_source(p_gl) -> void:
+	print("── F AFF_AREA 单源（effective_radius=hitbox_r×武器侧折算单乘） ──")
+	var w0: WeaponBase = p_gl.player.weapon_slots[0]
+	var hitbox0: float = float(w0.data.hitbox_r)
+	var td: TraitData = p_gl.registry.get_trait(&"AFF_AREA")
+	for i in range(3):
+		w0.attach_trait(td)
+	var mounted: TraitBase = null
+	for m in w0.trait_stack.traits:
+		if m.data != null and m.data.id == td.id:
+			mounted = m
+			break
+	# 满层 ×1.6 质变乘区直置（MechanicGate 门态随盘档漂移——口径断言对乘区本身，
+	# 与真实 attach 达层触发路径等价：value_mult=1.6 + 世代失效）
+	mounted.value_mult = 1.6
+	w0.trait_stack.bump_runtime_generation()
+	var fold3: float = float(w0.call(&"_proj_size_mult"))
+	_check("f1 武器侧折算：3 层满层 add_size=0.15×3×1.6 → ×1.72（±1e-6）",
+		absf(fold3 - 1.72) <= 1e-6, "fold=%.6f" % fold3)
+	# 超 stack_max 层 layer_weight w=1/(1+0.35×(i−3))：第 4/5 层 1/1.35 / 1/1.7
+	w0.attach_trait(td)
+	w0.attach_trait(td)
+	var fold5: float = float(w0.call(&"_proj_size_mult"))
+	var expect5 := 1.0 + 0.15 * 1.6 * (3.0 + 1.0 / 1.35 + 1.0 / 1.7)
+	_check("f2 layer_weight 折算：5 层（3 全额+2 递减）×%.6f（±1e-4）" % expect5,
+		absf(fold5 - expect5) <= 1e-4, "fold=%.6f" % fold5)
+	# 弹侧 ON_SPAWN：ADD 池不再写 size_mult（旧双消费路径已删，R298 债②）
+	var proj := ProjectileBase.new()
+	proj.hitbox_radius = hitbox0 * fold3
+	var tctx := TraitContext.new()
+	tctx.event = GameConst.TraitEvent.ON_SPAWN
+	tctx.projectile = proj
+	TraitEffect.resolve(&"EF_SIZE").handle(mounted, tctx)
+	_check("f3 弹侧 ON_SPAWN 零写：size_mult==1.0（ADD 池弹侧通道退役）",
+		is_equal_approx(proj.size_mult, 1.0), "size_mult=%.6f" % proj.size_mult)
+	_check("f4 单乘口径：effective_radius=hitbox_r×1.72=%.4f（±1e-6，旧双乘口径 %.4f 不复现）"
+		% [hitbox0 * 1.72, hitbox0 * fold3 * 1.45],
+		absf(proj.effective_radius() - hitbox0 * 1.72) <= 1e-6,
+		"er=%.6f" % proj.effective_radius())
+	proj.free()
+
+
 # 盘档卫生（qa_r263_gift 同款档字节面）：headless 共享 meta_save_test.cfg，
 # 真链跑局的自动落盘（图鉴/成就/纪录）不外溢给后续套件——首尾档字节还原。
 var _had_save := false
@@ -274,5 +344,6 @@ func run(p_tree) -> void:
 		_test_c_endless_pressure(gl, p_tree)
 		_test_d_sense_mult(gl, p_tree)
 		_test_e_wiring(gl)
+		_test_f_aff_area_single_source(gl)
 	print("验收汇总：%d/%d 通过" % [_pass, _pass + _fail])
 	_restore_save()

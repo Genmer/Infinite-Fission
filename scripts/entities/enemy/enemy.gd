@@ -25,8 +25,23 @@ var resist: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # KIN..DEN 
 var immune_mask: int = 0
 var elem_immune: int = 0                      # 元素伤害免疫位（R22 P1：bit = 1 << Element）
 var elemental: ElementalState = null          # 状态容器（M-11 注入；包 3 收紧：register_host 挂 ElementalState）
-var ext_slow_mult: float = 1.0                # 外部减速乘区（P2 毒云等直结算通道；与元素冰缓正交）
-var ext_slow_left: float = 0.0                # 外部减速剩余 s（到期自动还原 1.0——免逐敌摘除）
+# R299 原生模拟核槽位（EnemySimFacade 桥内 active 表 diff 登记；-1/false=未登记走原路径）。
+# sim_full=全量原生步进槽（CHASE 族）；混合槽（RANGED/BLINK/Boss/词缀）本侧 tick 原样主驱。
+var sim_slot: int = -1
+var sim_full: bool = false
+var sim_row: int = -1                         # 当帧 writeback 行号（facade step 出批缓存；-1 无行）
+var sim_seen: int = 0                         # 桥 active 扫描戳（facade 单调计数——离场判定零字典）
+var _sim_wb_guard: bool = false               # writeback 回写期护栏（ext_slow setter 不回声转发）
+# 外部减速乘区（P2 毒云等直结算通道；与元素冰缓正交）——R299 property setter 收口：
+# player.gd 毒云 e.set() 写点经 setter 镜像核侧（writeback 回写期护栏跳过防回声）
+var ext_slow_mult: float = 1.0:
+	set(p_v):
+		ext_slow_mult = p_v
+		EnemySimFacade.report_ext_slow(self)
+var ext_slow_left: float = 0.0:               # 外部减速剩余 s（到期自动还原 1.0——免逐敌摘除）
+	set(p_v):
+		ext_slow_left = p_v
+		EnemySimFacade.report_ext_slow(self)
 
 # ── R187 敌侧通用标记通道（共享组；W6/W7 引信 + W8 蓄能——「标记在敌人身上」） ──
 # 命名避让说明：本类既有爆虫自爆访问器 fuse_left()（pkg4:524 契约冻结不可改名），
@@ -861,7 +876,21 @@ func ip_birth_snap() -> void:
 
 func tick(p_game_delta: float) -> void:
 	# 行为机（追击/远程）+ 状态效果速度因子 + 接触伤害 + Boss 阶段检查
+	# R299 敌 tick 双臂：全量原生槽（sim_full ∧ facade 核开）走核消费支——表现段（visual/
+	# 闪白/渐显）本侧先跑（读步前值，与关臂同拍），位/计时器全组/接触批由 facade 写回与
+	# 结算；关臂/混合槽沿下方原路径逐位不变。
 	if dead:
+		return
+	if sim_full and EnemySimFacade.has_facade():
+		_tick_visual(p_game_delta)
+		if _fade_left > 0.0:
+			_fade_left -= p_game_delta
+			var fa := clampf(1.0 - _fade_left / FADE_IN_TIME, 0.0, 1.0)
+			modulate.a = roundf(fa * 3.0) / 3.0
+		if _flash_left > 0.0:
+			_flash_left -= p_game_delta
+			_apply_flash(clampf(_flash_left / FLASH_TIME, 0.0, 1.0))
+		EnemySimFacade.instance.consume_step_output(self, _player())
 		return
 	_reset_frame_geom()
 	_tick_visual(p_game_delta)
@@ -1030,8 +1059,11 @@ func take_result(p_result: DamageResult) -> void:
 
 func apply_damage(p_value: float) -> bool:
 	# 管线写血唯一入口；返回 killed（死亡只执行一次，E-06）
+	# R299：登记槽位血量镜像转发核（核 FIFO 记死亡序；GDScript 死亡链原样主驱——R285
+	# 四冲刷点时序跨语言保持）
 	if dead:
 		return false
+	EnemySimFacade.report_damage(self, p_value)
 	hp -= maxf(p_value, 0.0)
 	if hp <= 0.0:
 		hp = 0.0
@@ -1064,6 +1096,9 @@ func knockback(p_force: Vector2) -> void:
 	#（阻尼 9/s ⇒ 约 0.33s 内滑完 95%，滑行观感而非闪退）
 	var scaled := p_force * (0.35 if (tags & GameConst.TAG_ELITE) != 0 else 1.0)
 	knock_vel += scaled * 9.0
+	# R299：冲量速度增量镜像核（projectile_base _on_settled 调入收口本 setter；
+	# 全量槽核侧积分、混合槽本侧积分——两臂同值）
+	EnemySimFacade.report_knockback(self, scaled * 9.0)
 	if _fuse_armed:
 		_cancel_fuse()
 	if _blink_state == 2:
@@ -1183,6 +1218,7 @@ func _cancel_fuse() -> void:
 	_fuse_armed = false
 	_fuse_left = 0.0
 	_fuse_ring.visible = false
+	EnemySimFacade.report_cancel_fuse(self)     # R299：核侧引导态同步清（击退/模态冻结双路共用）
 
 
 func fuse_armed() -> bool:
@@ -1222,6 +1258,7 @@ func apply_fuse_mark(p_duration: float, p_amp: float = 1.0) -> void:
 	# 增伤倍率，层数增伤随标记落敌身）；A3 §2.3「4s 幂等刷新」口径 + §2.3.5 目标侧 amp
 	fuse_mark_left = maxf(fuse_mark_left, maxf(p_duration, 0.0))
 	fuse_coat_amp = maxf(fuse_coat_amp, maxf(p_amp, 1.0))
+	EnemySimFacade.report_fuse_mark(self, p_duration, p_amp)   # R299：标记镜像核（幂等取 max 同口径）
 
 
 func has_fuse_mark() -> bool:
@@ -1567,6 +1604,9 @@ func _blink_teleport() -> void:
 		size = Vector2(GameConfig.balance.res_logic)
 	global_position = (_blink_target + off).clamp(
 		Vector2.ONE * hitbox_r, size - Vector2.ONE * hitbox_r)
+	# R299：闪现落点镜像核（teleport 口——混合槽位/血由 _sync_hybrid 常规同步，本口只
+	# 处理步中瞬移的 render prev/curr 节奏）
+	EnemySimFacade.report_teleport(self)
 	_blink_state = 2
 	_blink_left = _blink_fuse
 	_blink_threat = true                        # R251 需求①：落地引信期威胁成立（读条已锁定玩家位）
@@ -2243,6 +2283,15 @@ func _reset_cast_state() -> void:
 func _reset_state() -> void:
 	# R72 新形态机制复位（池化归还清零——E-04）
 	_reset_frame_geom()
+	# R299 模拟核槽注销（池归还即清——不等下一帧 active diff：死亡→归还→池内复用窗口期
+	# 陈旧槽位会错绑新生命周期的核状态；facade 侧保序摘除，未登记时零成本直过）
+	if sim_slot >= 0:
+		EnemySimFacade.release_slot(self)
+	sim_slot = -1
+	sim_full = false
+	sim_row = -1
+	sim_seen = 0
+	_sim_wb_guard = false
 	_mm_on = false                            # R240：镜像在册标志清零（unplace 已注销，
 	                                          # 防池内 _apply_flash(0.0) 误判贴图路径）
 	_frontal_shield = 0.0
@@ -3492,6 +3541,7 @@ class PoisonSplash:
 
 	const LIFE := 0.38
 	const POOL_MAX := 8                            # 池上限（E12 并发毒爆余量）
+	const _FxLayer := preload("res://scripts/render/death_fx_layer.gd")   # R299 刀1 绘制让位层
 
 	static var _free: Array = []                   # 空闲件栈（LIFO）
 	static var _active: int = 0                   # 在外活跃数（acquire/release 双向记账）
@@ -3517,9 +3567,12 @@ class PoisonSplash:
 		item.position = p_pos
 		item.radius = p_radius
 		item._life = LIFE
-		item.visible = true
+		if _FxLayer.boost_on():
+			_FxLayer.register(item)           # R299 刀1 让位：隐藏+活件表登记（层单 _draw 遍历绘）
+		else:
+			item.visible = true
 		item.set_process(true)
-		item.queue_redraw()
+		item.queue_redraw()                   # boost 开侧隐藏件空转（不进绘列）
 		if not p_is_boss:
 			Enemy._death_fx_track(item)       # R230 K2c：非 Boss 件入册受帽（Boss 全保留）
 		DebugStats.bucket_end(&"deathfx")
@@ -3542,6 +3595,7 @@ class PoisonSplash:
 		if p_item == null or not is_instance_valid(p_item):
 			DebugStats.bucket_end(&"deathfx")
 			return
+		_FxLayer.unregister(p_item)           # R299 刀1：活件表销册（关侧早退零行为面）
 		_active -= 1
 		Enemy._death_fx_untrack(p_item)       # R230 K2c：销册（幂等——Boss 件不在册）
 		if _free.size() < POOL_MAX and not _free.has(p_item):
@@ -3573,10 +3627,14 @@ class PoisonSplash:
 
 
 	func _draw_r271() -> void:
+		fx_render(self, Transform2D())
+
+
+	func fx_render(p_ci: CanvasItem, _p_base: Transform2D) -> void:
 		var t := clampf(_life / 0.38, 0.0, 1.0)
 		var poison := PopPalette.SUCCESS.lerp(PopPalette.XP, 0.35)
-		draw_circle(Vector2.ZERO, radius * (1.15 - 0.15 * t), Color(poison.r, poison.g, poison.b, 0.16 * t))
-		draw_arc(Vector2.ZERO, radius * (1.15 - 0.15 * t), 0.0, TAU, 40,
+		p_ci.draw_circle(Vector2.ZERO, radius * (1.15 - 0.15 * t), Color(poison.r, poison.g, poison.b, 0.16 * t))
+		p_ci.draw_arc(Vector2.ZERO, radius * (1.15 - 0.15 * t), 0.0, TAU, 40,
 			Color(poison.r, poison.g, poison.b, 0.7 * t), 4.0, true)
 
 
@@ -3918,6 +3976,7 @@ class DeathPop:
 
 	const LIFE := 0.2
 	const POOL_MAX := 96                           # 池上限（风暴档实测并发 ~80；超池直接弃用不缓存）
+	const _FxLayer := preload("res://scripts/render/death_fx_layer.gd")   # R299 刀1 绘制让位层
 
 	static var _free: Array = []                   # 空闲件栈（LIFO）
 	static var _active: int = 0                    # 在外活跃数（acquire/release 双向记账）
@@ -3944,9 +4003,12 @@ class DeathPop:
 		item.tint = p_tint
 		item.position = p_pos
 		item._t = LIFE
-		item.visible = true
+		if _FxLayer.boost_on():
+			_FxLayer.register(item)           # R299 刀1 让位：隐藏+活件表登记（层单 _draw 遍历绘）
+		else:
+			item.visible = true
 		item.set_process(true)
-		item.queue_redraw()
+		item.queue_redraw()                   # boost 开侧隐藏件空转（不进绘列）
 		if not p_is_boss:
 			Enemy._death_fx_track(item)       # R230 K2c：非 Boss 件入册受帽（Boss 全保留）
 		DebugStats.bucket_end(&"deathfx")
@@ -3970,6 +4032,7 @@ class DeathPop:
 		if p_item == null or not is_instance_valid(p_item):
 			DebugStats.bucket_end(&"deathfx")
 			return
+		_FxLayer.unregister(p_item)           # R299 刀1：活件表销册（关侧早退零行为面）
 		_active -= 1
 		Enemy._death_fx_untrack(p_item)       # R230 K2c：销册（幂等——Boss 件不在册）
 		if _free.size() < POOL_MAX and not _free.has(p_item):
@@ -4001,12 +4064,16 @@ class DeathPop:
 
 
 	func _draw_r271() -> void:
+		fx_render(self, Transform2D())
+
+
+	func fx_render(p_ci: CanvasItem, _p_base: Transform2D) -> void:
 		var t := 1.0 - clampf(_t / LIFE, 0.0, 1.0)
 		var col := Color(tint.r, tint.g, tint.b, (1.0 - t) * 0.9)
-		draw_arc(Vector2.ZERO, 8.0 + 22.0 * t, 0.0, TAU, 20, col, 3.0, true)
-		draw_circle(Vector2.ZERO, 7.0 * (1.0 - t),
+		p_ci.draw_arc(Vector2.ZERO, 8.0 + 22.0 * t, 0.0, TAU, 20, col, 3.0, true)
+		p_ci.draw_circle(Vector2.ZERO, 7.0 * (1.0 - t),
 			Color(tint.r, tint.g, tint.b, (1.0 - t) * 0.5))
 		for i in range(4):
 			var a := TAU * float(i) / 4.0 + t * 1.2
 			var d := 10.0 + 16.0 * t
-			draw_circle(Vector2(cos(a), sin(a)) * d, 2.6 * (1.0 - t), col)
+			p_ci.draw_circle(Vector2(cos(a), sin(a)) * d, 2.6 * (1.0 - t), col)

@@ -17,7 +17,10 @@ class TelegraphCircle:
 	# BlinkRing/BossMine 三链原每发 new+queue_free=真 churn；入池后 LIFO 复用，跨场景
 	# 悬挂引用由 is_instance_valid 剔除。池件随持久父存活（创建父=施法世界层——BossMine
 	# 圈挂雷本体父层〔雷静态，全局位渲染等价〕，防雷亡被连带 free）。
+	# R299 刀3 绘制让位（TelegraphLayer 合批）：boost 开侧 _draw_r271 早退不落基元
+	#（宿主 queue_redraw 照旧=空清零成本，零宿主改动）；visible 通道保留宿主语义。
 	const POOL_MAX := 48                        # 并发帽（三链峰值远低；超池弃用不缓存）
+	const _FxLayer := preload("res://scripts/render/telegraph_layer.gd")
 	static var _free: Array = []                # 空闲件栈（LIFO）
 	static var _pool_news: int = 0              # 遥测：新建累计
 	static var _pool_hits: int = 0              # 遥测：复用累计
@@ -54,6 +57,8 @@ class TelegraphCircle:
 		item.color = Color(1.0, 0.36, 0.36)
 		item.progress = 0.0
 		item.visible = true
+		if _FxLayer.boost_on():
+			_FxLayer.register_self(item)     # R299 刀3 让位登记（层绘；visible 通道保留宿主语义）
 		DebugStats.bucket_end(&"telegraph")
 		return item
 
@@ -65,6 +70,7 @@ class TelegraphCircle:
 		p_item.holder = null
 		p_item.progress = 0.0
 		p_item.visible = false
+		_FxLayer.unregister(p_item)              # R299 刀3：层登记销册（关侧早退零行为面）
 		if _free.size() < POOL_MAX and not _free.has(p_item):
 			_free.append(p_item)
 		else:
@@ -81,18 +87,27 @@ class TelegraphCircle:
 
 
 	func _draw_r271() -> void:
+		# R299 刀3 让位拦截：boost 开侧不落基元（层绘让位）+登记幂等兜底（覆盖 .new()
+		# 直建 FuseRing 与 boost 翻转遗珠）；关侧原基元路径逐位不变
+		if _FxLayer.boost_on():
+			_FxLayer.register_self(self)
+			return
+		fx_render(self, Transform2D())
+
+
+	func fx_render(p_ci: CanvasItem, _p_base: Transform2D) -> void:
 		# 虚线警戒圈（亮底风格：虚线圆 + 淡填充 + 进度弧，爆虫 FuseRing 同款程序化绘制）
 		var fill := Color(color.r, color.g, color.b, 0.05 + 0.13 * progress)
-		draw_circle(Vector2.ZERO, radius, fill)
+		p_ci.draw_circle(Vector2.ZERO, radius, fill)
 		var segs := 28
 		var seg_arc := TAU / float(segs * 2)
 		var edge := Color(color.r, color.g, color.b, 0.4 + 0.5 * progress)
 		for i in range(segs):
 			var a0 := float(i) * seg_arc * 2.0
-			draw_arc(Vector2.ZERO, radius, a0, a0 + seg_arc, 8, edge, 3.5, true)
+			p_ci.draw_arc(Vector2.ZERO, radius, a0, a0 + seg_arc, 8, edge, 3.5, true)
 		# 进度弧（柠檬金，贴近倒计时紧迫感）
 		if progress > 0.01:
-			draw_arc(Vector2.ZERO, radius * 0.86, -PI * 0.5,
+			p_ci.draw_arc(Vector2.ZERO, radius * 0.86, -PI * 0.5,
 				-PI * 0.5 + TAU * progress, 48, PopPalette.XP, 5.0, true)
 
 

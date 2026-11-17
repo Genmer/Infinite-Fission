@@ -17,6 +17,8 @@
 #   修轮 1 补披露（缺陷 3）：90/120 档=仅解锁 Engine.max_fps 帽——物理恒 60Hz、插值
 #     门=sim30_effective() 且 SIM_30HZ_ENABLED=false → 高刷上交替重复帧非顺滑；口径
 #     头 R293 段新增「90/120 档体验披露」句（d7 锁锚）+ settings_panel 文案区注释。
+#     R299 第二批落地后该披露同步改写：90Hz 档 opt-in 生效条件+升向重启+降向即时+
+#     插值门三态（d7 锁锚随迁——settings_panel 文案区注释同批改写）。
 # 夹具：SettingsPanel 真实例化（add_child 触发 _ready 全 UI 构建）+ DiagStub 诊断行
 # 最小桩（qa_r269_bucketprobe DiagStub 同款）。收尾 R270 盘档毒配方：Meta 快照整字典
 # 还原 + 显式 erase("perf_boost")/erase("boost_res") 再 _save；diag 导出产物用完即删。
@@ -235,11 +237,12 @@ func _d_export_header() -> void:
 			and text.contains("桌面/headless 恒 0 不被改"),
 		"默认@%d headless@%d 零写@%d" % [text.find("默认 60 不变"),
 			text.find("headless 无渲染恒 0 无意义"), text.find("桌面/headless 恒 0 不被改")])
-	_check("d7 R293 修轮 1 体验披露：90/120 档=仅解锁 max_fps 帽（物理恒 60Hz/插值门关→交替重复帧）+ 第二批必做决策在场",
-		text.contains("90/120 档体验披露") and text.contains("交替重复帧")
-			and text.contains("第二批必做决策"),
-		"披露@%d 重复帧@%d 决策@%d" % [text.find("90/120 档体验披露"),
-			text.find("交替重复帧"), text.find("第二批必做决策")])
+	_check("d7 R299 90Hz 档披露：opt-in 生效条件（mobile∧屏刷新≥90∧fps_cap 不限或 90-144；默认 60=开箱现状逐位全等）+ 升向重启生效 + 降向热切即时（sim_refresh_profile 失效档位缓存）+ 插值门三态",
+		text.contains("90Hz 固定步长档 opt-in") and text.contains("升向不热切")
+			and text.contains("降向热切即时") and text.contains("sim_interp_effective")
+			and text.contains("开箱现状逐位全等"),
+		"opt-in@%d 升@%d 降@%d 插值门@%d" % [text.find("90Hz 固定步长档 opt-in"),
+			text.find("升向不热切"), text.find("降向热切即时"), text.find("sim_interp_effective")])
 	_check("d5 百分号纪律回归面：R269 促N 句单百分号渲染在场（源码双百分号转义链路活——R287 整头崩教训）",
 		text.contains("0 关/1 开85%/2 开75%"), "促N 句缺失")
 	_check("d6 产物在盘（user:// 文件——收尾统一删除）",

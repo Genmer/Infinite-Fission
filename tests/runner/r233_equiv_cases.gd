@@ -8,7 +8,8 @@
 #    A10 击杀 / A12-A14 孪生确定性面=逐帧位置+命中序+swept_prev+RNG 消费序）+ R224 带
 #    统计（事件计数/值桶/活弹/回收原因五路/结算轴四计数 ≤max(2,5%)——整局跨 boot 墙钟
 #    熵面，r231 QA1-001/r232 已收录口径）；整局 RNG 探针随事件计数带漂移降观察项（A11）。
-# B 组 关态零执行抽查：源级（插值 _process 首行谓词直返、swept 膨胀/线段窄相零分派）
+# B 组 关态零执行抽查：源级（插值 _process 写遍历在合并谓词门内〔R271 P2 两早退并一
+#    单门后形态〕、swept 膨胀/线段窄相全点谓词门内零分派〔R285 收集段第三点入册〕）
 #    + 运行时（档位选择器全原值、结算帽回退、_process 直调零写哨兵差分）。
 # C 组 30Hz 注入态整机冒烟（-3）：真链 dt=1/30 全链跑通（结算/回收/池化健康）+ 档位取
 #    30Hz 值 + 半频相位每 tick 直驱（三 subtick 相位计数恒 1）+ swept 真链弦中点命中 +
@@ -37,8 +38,8 @@ const SMOKE_STEPS := 90                  # C 组 30Hz 冒烟步数（=3 模拟�
 const VPROJ := 720.0                     # D/E 脚本弹速（24px/步@30Hz——撕裂判据步长基准）
 const STEP_D := VPROJ * DT30             # 24.0px/步
 const TEAR_EPS := 25.0                   # D 组位置连续判据（步长+1px 余量；回拽撕裂量级远超）
-const EXPECTED_TOTAL := 43               # 套件总项数断言（收尾总项数检查之前的用例数——
-                                         # r233_sim30 同口径；R231 假绿教训）
+const EXPECTED_TOTAL := 45               # 套件总项数断言（收尾总项数检查之前的用例数——
+                                         # r233_sim30 同口径；R231 假绿教训。R299 扩 B4b/C2b）
 
 var tree: SceneTree
 var _pass: int = 0
@@ -90,6 +91,14 @@ func _check(p_name: String, p_cond: bool, p_detail: String = "") -> void:
 		_fail += 1
 		_failures.append("%s（%s）" % [p_name, p_detail])
 		print("  FAIL | %s（%s）" % [p_name, p_detail])
+
+
+func _prev_code_line(p_lines: PackedStringArray, p_idx: int) -> String:
+	# B2/B3 行扫描臂手：给定行下标，向上找最近非空行 strip 后返回（越界返回 ""）。
+	var j := p_idx - 1
+	while j >= 0 and p_lines[j].strip_edges().is_empty():
+		j -= 1
+	return p_lines[j].strip_edges() if j >= 0 else ""
 
 
 # ── 夹具（r231_pfast 同构） ────────────────────────────────────────
@@ -494,27 +503,47 @@ func _test_b_off_zero_exec() -> void:
 	var p1 := gl_src.find("\nfunc ", p0 + 10)
 	var proc_body := gl_src.substr(p0, (p1 if p1 >= 0 else gl_src.length()) - p0)
 	var ipw := proc_body.find("_ip_render_write(")
-	var pred := proc_body.find("if not sim30_effective():")
-	var hl := proc_body.find("DisplayServer.get_name() == \"headless\"")
-	_check("B1 源级：_process 首行业务=谓词直返（谓词分支在写遍历之前 ∧ headless 直返分支居中——关态零写+headless 零写双分支在位）",
-		p0 >= 0 and pred >= 0 and ipw >= 0 and pred < ipw and hl > pred and hl < ipw,
-		"pred=%d hl=%d ipw=%d" % [pred, hl, ipw])
+	# R271 P2 合并改写后形态：两早退谓词并一单门（sim30/sim_interp 谓词 ∧ 非 headless）
+	# 先于写遍历——关态零写+headless 零写由同门承载（T1 改线 sim_interp_effective 后
+	# 锁文本双拼写兼容，不变量同门先于写）。
+	var pred := proc_body.find("if sim30_effective() and DisplayServer.get_name() != \"headless\":")
+	var pred2 := proc_body.find("if sim_interp_effective() and DisplayServer.get_name() != \"headless\":")
+	var guard_pos: int = maxi(pred, pred2)
+	_check("B1 源级：_process 写遍历在谓词门内（合并单门=谓词 ∧ 非headless 先于 _ip_render_write——关态零写+headless 零写同门承载，R271 P2 合并后形态）",
+		p0 >= 0 and guard_pos >= 0 and ipw > guard_pos,
+		"guard=%d ipw=%d" % [guard_pos, ipw])
 	var pb_src := ""
 	var fb := FileAccess.open(PB_SOURCE, FileAccess.READ)
 	if fb != null:
 		pb_src = fb.get_as_text().replace("\r\n", "\n")   # CRLF 归一（同上）
 		fb.close()
+	# R285 T1 后形态：_collect_hit_pairs 第二声明+第三膨胀/窄相点入册——锁迁为「全点谓词
+	# 门内」不变量（行扫描：膨胀/窄相行的最近前非空行必为 if swept: 或直呼同源谓词），
+	# 不再数缩进深度拼写。
+	var pb_lines: PackedStringArray = pb_src.split("\n")
 	var swept_decl := pb_src.count("var swept := GameLoop.sim30_effective()")
-	var infl_all := pb_src.count("query_r += (global_position - _swept_prev).length() * 0.5")
-	var infl_gated := pb_src.count("if swept:\n\t\t\tquery_r += (global_position - _swept_prev).length() * 0.5") \
-			+ pb_src.count("if GameLoop.sim30_effective():\n\t\t\tquery_r += (global_position - _swept_prev).length() * 0.5")
-	_check("B2 源级：swept 膨胀零执行口径（谓词单点声明 ×1 ∧ 膨胀行恰 2 且全部在谓词门内——本体 if swept: ∧ R235 4b 预检直呼同源谓词，关态查询半径零膨胀）",
-		swept_decl == 1 and infl_all == 2 and infl_gated == 2,
-		"decl=%d all=%d gated=%d" % [swept_decl, infl_all, infl_gated])
-	var narrow := pb_src.count("if swept:\n\t\t\tif _in_reach_swept(target, reach):")
-	var n_call := pb_src.count("_in_reach_swept(")
-	_check("B3 源级：线段窄相零分派口径（_in_reach_swept 定义+调用恰 2 处 ∧ 调用点唯一且在 if swept: 门内——关态零线段分派）",
-		narrow == 1 and n_call == 2, "narrow=%d n=%d" % [narrow, n_call])
+	var infl_all := 0
+	var infl_ungated := 0
+	var narrow_calls := 0
+	var narrow_ungated := 0
+	for i in pb_lines.size():
+		var ln := pb_lines[i].strip_edges()
+		if ln == "query_r += (global_position - _swept_prev).length() * 0.5":
+			infl_all += 1
+			if _prev_code_line(pb_lines, i) != "if swept:" \
+					and _prev_code_line(pb_lines, i) != "if GameLoop.sim30_effective():":
+				infl_ungated += 1
+		elif ln.begins_with("if _in_reach_swept(target, reach):"):
+			narrow_calls += 1
+			if _prev_code_line(pb_lines, i) != "if swept:":
+				narrow_ungated += 1
+	_check("B2 源级：swept 膨胀零执行口径（谓词声明 ×2 本体+R285 收集段 ∧ 膨胀行恰 3（R235 4b 预检直呼+本体+收集段）且全部在谓词门内——关态查询半径零膨胀）",
+		swept_decl == 2 and infl_all == 3 and infl_ungated == 0,
+		"decl=%d all=%d ungated=%d" % [swept_decl, infl_all, infl_ungated])
+	_check("B3 源级：线段窄相零分派口径（_in_reach_swept 调用恰 2（本体+收集段）∧ 全部在 if swept: 门内——关态零线段分派）",
+		narrow_calls == 2 and narrow_ungated == 0
+		and pb_src.count("_in_reach_swept(") == narrow_calls + 1,
+		"calls=%d ungated=%d" % [narrow_calls, narrow_ungated])
 	_check("B4 运行时关态档位全原值（hz60/STALE12/DISPATCH48/WINDOW30/MAGNET24）",
 		GameLoop.sim_hz_target() == 60
 		and DamagePipeline.settle_stale_frame_now() == 12
@@ -526,6 +555,21 @@ func _test_b_off_zero_exec() -> void:
 			DamagePipeline.dispatch_frame_cap_now(),
 			DamagePipeline.stale_frame_window_now(),
 			GameLoop.magnet_absorb_cap_now()])
+	# R299 B4b：90 档新值按秒值/每秒总量守恒口径（60 档基准独立推导——非复述实现值）
+	GameLoop.sim30_override = -4
+	var b4_stale90 := DamagePipeline.settle_stale_frame_now()
+	var b4_disp90 := DamagePipeline.dispatch_frame_cap_now()
+	var b4_win90 := DamagePipeline.stale_frame_window_now()
+	var b4_mag90 := GameLoop.magnet_absorb_cap_now()
+	var b4_hz90 := GameLoop.sim_hz_target()
+	GameLoop.sim30_override = -2
+	_check("B4b 90 档新值两族守恒（时间窗族秒值：STALE/90==12/60∧WINDOW/90==30/60；每帧帽族每秒总量：DISPATCH×90==48×60∧MAGNET×90==24×60——容差 0）",
+		float(b4_stale90) / b4_hz90 == 12.0 / 60.0
+			and float(b4_win90) / b4_hz90 == 30.0 / 60.0
+			and b4_disp90 * b4_hz90 == 48 * 60
+			and b4_mag90 * b4_hz90 == 24 * 60
+			and b4_hz90 == 90,
+		"hz=%d %d/%d/%d/%d" % [b4_hz90, b4_stale90, b4_disp90, b4_win90, b4_mag90])
 	DamagePipeline.settle_budget_override = -3
 	PerfGovernor.mode_override = 0
 	PerfGovernor.tier_override = 2
@@ -557,6 +601,21 @@ func _test_c_smoke_30hz() -> void:
 		and DamagePipeline.dispatch_frame_cap_now() == 96
 		and DamagePipeline.stale_frame_window_now() == 15
 		and GameLoop.magnet_absorb_cap_now() == 48, "")
+	# R299 C2b：90 档（-4 哨兵）五参数秒值/每秒总量守恒（60/30 档原值锁不动——B4/C2 原断言零位移）
+	GameLoop.sim30_override = -4
+	var c2_hz90 := GameLoop.sim_hz_target()
+	var c2_stale90 := DamagePipeline.settle_stale_frame_now()
+	var c2_disp90 := DamagePipeline.dispatch_frame_cap_now()
+	var c2_win90 := DamagePipeline.stale_frame_window_now()
+	var c2_mag90 := GameLoop.magnet_absorb_cap_now()
+	GameLoop.sim30_override = -3
+	_check("C2b 90 档五参数守恒（hz90 ∧ STALE/90==6/30∧WINDOW/90==15/30∧DISPATCH×90==96×30∧MAGNET×90==48×30——秒值口径跨档恒等，容差 0）",
+		c2_hz90 == 90
+			and float(c2_stale90) / c2_hz90 == 6.0 / 30.0
+			and float(c2_win90) / c2_hz90 == 15.0 / 30.0
+			and c2_disp90 * c2_hz90 == 96 * 30
+			and c2_mag90 * c2_hz90 == 48 * 30,
+		"hz=%d %d/%d/%d/%d" % [c2_hz90, c2_stale90, c2_disp90, c2_win90, c2_mag90])
 	DamagePipeline.settle_budget_override = -3
 	PerfGovernor.mode_override = 0
 	PerfGovernor.tier_override = 2

@@ -504,6 +504,11 @@ func build_panel_snapshot() -> Dictionary:
 		"flat_bonus": 0.0,
 		"add_entries": trait_stack.aggregate_add_entries() if trait_stack != null else [],
 	}
+	# R299 T3 ③物化口：add_entries 折算产物随快照携带（池首现序 SoA+跨池和）——spawn 冻结
+	# 随弹引用，结算批门面直读免逐命中字典聚合；失效面沿 _panel_cache 原链（快照重建即重算）。
+	var add_soa := ModifierStack.fold_add_pool_sums(snapshot["add_entries"])
+	snapshot["add_pool_sums"] = add_soa
+	snapshot["add_total"] = ModifierStack.fold_add_total(add_soa)
 	_panel_cache = snapshot
 	return snapshot
 

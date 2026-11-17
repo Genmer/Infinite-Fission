@@ -165,6 +165,59 @@ func _resolve_body(p_ctx: DamageContext) -> DamageResult:
 	return _resolve_core(p_ctx, key)
 
 
+# ── R299 T3：结算批入口（DamageSimFacade 分块两相驱动消费；关臂零调用=逐位现状）──
+# 批臂把整批命中的 ③-⑨ 一次原生调用完成（resolve_damage_batch），本三口是批臂在
+# 管线侧的簿记挂点：admit=预算闸/顺延（顺延不掷骰）；apply=⑨b 写血+广播+缓存
+# （与 _resolve_core 尾段同序）；roll=预掷取流（掷骰留 GDScript——核零 RNG 承重）。
+func admit_for_batch(p_ctx: DamageContext) -> DamageResult:
+	# 返回 null=入批真结算；占位=顺延/-4 全弃（调用方立即回放 _on_settled）。
+	# ①幂等/②存活由批臂守卫链保证不可达（生命周期去重/死亡短路先行）——
+	# OVERKILL_AGGREGATE 开态批臂整体不启用（facade 前置闸）。
+	if settle_budget_override == -4:
+		var ph_drop := _synthetic_deferred(p_ctx)
+		_idempotent_cache[_idem_key(p_ctx)] = ph_drop
+		_stats["separate_drop"] += 1
+		return ph_drop
+	var cap := _settle_cap_now()
+	if cap > 0:
+		if _settle_left <= 0:
+			var ph := _synthetic_deferred(p_ctx)
+			_defer_settle(p_ctx, ph)
+			return ph
+		_settle_left -= 1
+	return null
+
+
+func apply_batch_settled(p_target: Variant, p_result: DamageResult, p_key: int) -> void:
+	# 批臂相位②：⑨b 写血（take_result 真链——盾几何/韧性/闪白原语义）→ 9c 广播 →
+	# 9d 幂等缓存 → 计数（killed 以 take_result 实测回写——与核预测逐位一致）。
+	# 入参目标节点非 ctx（弹侧 scratch 跨对复用——批臂折算记录存纯值）。
+	p_result.killed = _apply_to_target_node(p_target, p_result)
+	_broadcast(p_result)
+	_cache_key(p_key, p_result)
+	_stats["settles"] += 1
+
+
+func balance_now() -> BalanceTables:
+	# 批臂帧级护栏读数（与逐命中臂 _balance 同源同回退——位级一致）
+	return _balance()
+
+
+func count_stat(p_key: String, p_n: int = 1) -> void:
+	# 批臂计数口（R299 T3——与逐命中臂同 _stats 键）
+	_stats[p_key] = int(_stats.get(p_key, 0)) + p_n
+
+
+func roll_crit_rand(p_stream_id: int) -> float:
+	# 批臂预掷取流（与 _roll_crit 同流同法——掷点位置=批构造期，消费序与逐命中臂同构）
+	return _get_rng(p_stream_id).randf()
+
+
+func add_settle_us(p_us: int) -> void:
+	# 批臂结算轴计时入账（R232 T1b 口径——对拍 DebugStats 结µs 读数）
+	_settle_us_total += p_us
+
+
 func _resolve_core(p_ctx: DamageContext, p_key: int = -1) -> DamageResult:
 	# ③~⑨ 九步主体（resolve 前置闸通过后的真结算；R223 刀R 冲刷路径共用）。
 	# R220 刀8③：ModifierStack 复用（借出即全字段重置——重置清单见 _acquire_stack）；
@@ -359,6 +412,12 @@ const STALE_FRAME_WINDOW := 30               # R221 修轮 D1：顺延项过期�
 const DISPATCH_FRAME_CAP_30HZ := 96          # 每步派发帽 30Hz 档（192 条/步=vc38 条件触发，
                                              # 与帽 240 同族——AC-V② 体感不足+stale_drop 超口径时触发）
 const STALE_FRAME_WINDOW_30HZ := 15          # 派发顺延过期窗 30Hz 档
+# R299 90 档两族（承重终审）：每帧帽族 ÷1.5 取整——DISPATCH 48→32（32×90==48×60
+# =2880/s 每秒总量守恒）；时间窗族 ×1.5——WINDOW 30→45（45/90==30/60==0.5s 秒值
+# 守恒，沿 :433/:435 30Hz 先例时间语义方向；禁照抄单一 ÷1.5 到窗口族=顺延强冲窗
+# 错紧 2.25×）。60/30 档原值不动；秒值/每秒总量恒等断言=qa_r299_fixed_step C 组。
+const DISPATCH_FRAME_CAP_90HZ := 32          # 每步派发帽 90Hz 档（每秒总量守恒族）
+const STALE_FRAME_WINDOW_90HZ := 45          # 派发顺延过期窗 90Hz 档（时间窗族 ×1.5）
 var _resolved_queue: Array[DamageResult] = []  # 帧内结算结果保序队列（⑧段前统一派发）
 var _cur_frame_stamp: int = -1               # begin_frame 注入的当前游戏帧号（-1=未知 → 过期
                                               # 守卫关闭，兼容无参调用/测试直构管线）
@@ -437,6 +496,12 @@ const SETTLE_BUDGET_T1_30HZ := 96              # tier1 30Hz 档（vc38 真机标
 const SETTLE_BUDGET_T2_30HZ := 192             # tier2 30Hz 档——已定案 192（R4 T8 桌面步耗 FAIL
                                                # 记档、主控拍板进 T3，vc38 真机终审）
 const SETTLE_STALE_FRAME_30HZ := 6             # 顺延过期窗 30Hz 档（≈0.2s 时间语义守恒）
+# R299 90 档两族（承重终审）：每帧帽族 ÷1.5——BUDGET 48/96→32/64（32×90==48×60
+# =2880/s 每秒总量守恒）；时间窗族 ×1.5——STALE 12→18（18/90==12/60==0.2s 秒值守恒，
+# 沿上方 30Hz 先例时间语义守恒方向）。60/30 档原值不动（r223/r221/r225 直断言）。
+const SETTLE_BUDGET_T1_90HZ := 32              # tier1 90Hz 档（每秒总量守恒族）
+const SETTLE_BUDGET_T2_90HZ := 64              # tier2 90Hz 档（64×90==96×60=5760/s）
+const SETTLE_STALE_FRAME_90HZ := 18            # 顺延过期窗 90Hz 档（时间窗族 ×1.5=0.2s 守恒）
 static var settle_budget_override: int = -1    # -1=真机自动门 / -2=强制关 / -3=自动门
                                               # （模拟 mobile——tier 映射分支无头可测）/
                                               # ≥0=强制帽（测试）/ -4=全弃档（R225 分离
@@ -482,30 +547,50 @@ static func _settle_cap_now() -> int:
 		return 0
 	var t := PerfGovernor.effective_tier()
 	if t <= 1:
-		return SETTLE_BUDGET_T1_30HZ if GameLoop.sim30_effective() else SETTLE_BUDGET_T1
+		if GameLoop.sim30_effective():
+			return SETTLE_BUDGET_T1_30HZ
+		if GameLoop.sim90_effective():
+			return SETTLE_BUDGET_T1_90HZ
+		return SETTLE_BUDGET_T1
 	# 二cv#8 帧率：tier3 并入 tier2 同帽——深载恰是削峰器最需要在场时（vc48 全程调3
 	# 期间深载单帧 200-400 结算突发完全无帽）。帽表本身不动（const 断言锁 48/96 与
 	# 30Hz 档 96/192），仅 tier3 不再落到恒 0 尾档；预算=DPS 守恒 FIFO 顺延（同对合并
 	# 顺延），数值面零变化只挪时序，跳字/击杀时序后移 ≤0.2s 有 SETTLE_STALE 兜底。
-	return SETTLE_BUDGET_T2_30HZ if GameLoop.sim30_effective() else SETTLE_BUDGET_T2
+	if GameLoop.sim30_effective():
+		return SETTLE_BUDGET_T2_30HZ
+	if GameLoop.sim90_effective():
+		return SETTLE_BUDGET_T2_90HZ
+	return SETTLE_BUDGET_T2
 
 
 static func settle_stale_frame_now() -> int:
-	# R233 T3 决策6：顺延过期强冲边界选表（settle_stale_flush 扫描消费）——
-	# 谓词联动与帽表同源（sim30_effective 单源，禁脱钩防半回退态）。
-	return SETTLE_STALE_FRAME_30HZ if GameLoop.sim30_effective() else SETTLE_STALE_FRAME
+	# R233 T3 决策6 / R299 三档：顺延过期强冲边界选表（settle_stale_flush 扫描消费）——
+	# 谓词联动与帽表同源（sim30/sim90 单源，禁脱钩防半回退态）。
+	if GameLoop.sim30_effective():
+		return SETTLE_STALE_FRAME_30HZ
+	if GameLoop.sim90_effective():
+		return SETTLE_STALE_FRAME_90HZ
+	return SETTLE_STALE_FRAME
 
 
 static func dispatch_frame_cap_now() -> int:
-	# R233 T3 决策6-R2：每步派发帽选表（dispatch_resolved_frame 消费）——
-	# 30Hz 档 96/步=比例平价；与结算帽同谓词（脱钩则反馈饿死，决策6 禁令）。
-	return DISPATCH_FRAME_CAP_30HZ if GameLoop.sim30_effective() else DISPATCH_FRAME_CAP
+	# R233 T3 决策6-R2 / R299 三档：每步派发帽选表（dispatch_resolved_frame 消费）——
+	# 与结算帽同谓词（脱钩则反馈饿死，决策6 禁令）。
+	if GameLoop.sim30_effective():
+		return DISPATCH_FRAME_CAP_30HZ
+	if GameLoop.sim90_effective():
+		return DISPATCH_FRAME_CAP_90HZ
+	return DISPATCH_FRAME_CAP
 
 
 static func stale_frame_window_now() -> int:
-	# R233 T3 决策6-R2：派发顺延过期窗选表（dispatch_resolved_frame 前缀丢弃消费）——
-	# 30Hz 档 15 帧=0.5s 时间语义守恒（亏空有界卸载兜底）。
-	return STALE_FRAME_WINDOW_30HZ if GameLoop.sim30_effective() else STALE_FRAME_WINDOW
+	# R233 T3 决策6-R2 / R299 三档：派发顺延过期窗选表（dispatch_resolved_frame 前缀
+	# 丢弃消费）——两族秒值守恒口径（90 档 45 帧=0.5s）。
+	if GameLoop.sim30_effective():
+		return STALE_FRAME_WINDOW_30HZ
+	if GameLoop.sim90_effective():
+		return STALE_FRAME_WINDOW_90HZ
+	return STALE_FRAME_WINDOW
 
 
 static func _pair_key(p_ctx: DamageContext) -> int:
@@ -1025,7 +1110,12 @@ func _broadcast(p_result: DamageResult) -> void:
 func _cache_result(p_ctx: DamageContext, p_result: DamageResult, p_key: int = -1) -> void:
 	# 9d. 幂等缓存写入（§4.1 位拼接键；begin_frame 每帧清空）
 	# R232 刀1d-①：p_key 可选注入（-1=自算——resolve_reaction/直调调用方零改动）
-	_idempotent_cache[p_key if p_key >= 0 else _idem_key(p_ctx)] = p_result
+	_cache_key(p_key if p_key >= 0 else _idem_key(p_ctx), p_result)
+
+
+func _cache_key(p_key: int, p_result: DamageResult) -> void:
+	# R299 T3：键已算直写口（批臂折算记录存键——scratch 复用下不重算）
+	_idempotent_cache[p_key] = p_result
 
 
 # ── 内部辅助 ─────────────────────────────────────────────────────
@@ -1079,9 +1169,14 @@ func _read_status_vuln(p_ctx: DamageContext) -> float:
 func _apply_to_target(p_ctx: DamageContext, p_result: DamageResult) -> bool:
 	# 9b killed 判定：优先 Enemy.take_result（§2.11：apply + 死亡广播 + 掉落触发）；
 	# 占位回退 apply_damage(final) -> bool；均缺省 → 纯公式模式 killed=false。
+	return _apply_to_target_node(p_ctx.target, p_result)
+
+
+func _apply_to_target_node(p_target: Variant, p_result: DamageResult) -> bool:
+	# R299 T3：9b 主体（批臂按目标节点直调——弹侧 scratch 复用不持 ctx）。
 	# R220 刀4：Enemy 类型分支直调（原 has_method("take_result") String 字面量反射）；
 	# else 保留旧 Variant 路径供测试桩（R210 双轨先例）。
-	var t: Object = p_ctx.target
+	var t: Object = p_target
 	if t == null:
 		return false
 	if t is Enemy:

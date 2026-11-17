@@ -183,12 +183,13 @@ func _needle_line_count(p_lines: PackedStringArray, p_needle: String) -> int:
 
 
 func _prev_line_guarded(p_lines: PackedStringArray, p_needle: String) -> bool:
-	# 源级行守卫检查：p_needle 恰一次出现且其前一行带 sim30 短路守卫
+	# 源级行守卫检查：p_needle 恰一次出现且其前一行带半频守卫
+	# （R299 迁移：内联 sim30 表达式抽 sim_subtick_half_rate() 谓词——守卫文本随迁）
 	if _needle_line_count(p_lines, p_needle) != 1:
 		return false
 	for i in range(1, p_lines.size()):
 		if p_lines[i].contains(p_needle):
-			return p_lines[i - 1].contains("and not sim30_effective()")
+			return p_lines[i - 1].contains("sim_subtick_half_rate()")
 	return false
 
 
@@ -204,18 +205,21 @@ func _test_c_ac8_short_circuit() -> void:
 	var gl_lines := gl_src.split("\n")
 	var orbit_src := orbit_fa.get_as_text()
 	orbit_fa.close()
-	# ①②③ 三处 game_loop 相位：守卫文本恰 3 处 + 各成员减量恰一次且前行带守卫
-	_check("C1 三处相位守卫文本恰 3 处（mobile ∧ not sim30_effective）",
-		gl_src.count("if OS.has_feature(\"mobile\") and not sim30_effective():") == 3,
-		"n=%d" % gl_src.count("if OS.has_feature(\"mobile\") and not sim30_effective():"))
+	# ①②③ 三处 game_loop 相位：守卫恰 3 处 + 各成员减量恰一次且前行带守卫
+	# （R299 锁迁移：内联「mobile ∧ not sim30_effective」抽 static 谓词
+	# sim_subtick_half_rate() 一处定义三处消费——表达式同构行为零变化）
+	_check("C1 三处相位半频谓词调用恰 3 处（sim_subtick_half_rate）",
+		gl_src.count("if sim_subtick_half_rate():") == 3,
+		"n=%d" % gl_src.count("if sim_subtick_half_rate():"))
 	_check("C2 三处相位成员各恰一次减量且前行带守卫（_ui/_fx/_shard）",
 		_prev_line_guarded(gl_lines, "_ui_subtick_left -= 1")
 		and _prev_line_guarded(gl_lines, "_fx_subtick_left -= 1")
 		and _prev_line_guarded(gl_lines, "_shard_subtick_left -= 1"), "")
-	# ④ orbit 重绘节流：谓词短路表达式恰一处
-	_check("C3 orbit 短路表达式恰一处（sim30_effective() or _redraw_ctr % 2 == 0）",
-		orbit_src.count("if GameLoop.sim30_effective() or _redraw_ctr % 2 == 0:") == 1,
-		"n=%d" % orbit_src.count("if GameLoop.sim30_effective() or _redraw_ctr % 2 == 0:"))
+	# ④ orbit 重绘节流：谓词短路表达式恰一处（R289 起含 deep_load 项——R299 迁移陈旧
+	# 锁文本对齐现网形态；行为对拍 C4/C5 沿用 headless 态 deep_load 恒 false 口径）
+	_check("C3 orbit 短路表达式恰一处（sim30_effective() or deep_load() or _redraw_ctr % 2 == 0）",
+		orbit_src.count("if GameLoop.sim30_effective() or PerfGovernor.deep_load() or _redraw_ctr % 2 == 0:") == 1,
+		"n=%d" % orbit_src.count("if GameLoop.sim30_effective() or PerfGovernor.deep_load() or _redraw_ctr % 2 == 0:"))
 	# orbit 两态行为对拍（不入树实例——_init 仅 uid，_request_redraw 零树依赖；
 	# 逐次调用后读同一谓词+计数器即产线分支逐字复评——C3 源级锁定表达式文本）
 	var orbit := OrbitField.new()

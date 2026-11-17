@@ -70,6 +70,29 @@ func bump_runtime_generation() -> void:
 	# （丢新卡效果/丢 ×1.6 乘区）。存活弹晚归带的旧世代件在借出时弃件拦截（双保险）。
 	runtime_generation += 1
 	_runtime_pool.clear()
+	_live_read_cache = -1                    # R299 T3：载体元数据随世代失效
+
+
+# ── R299 T3：批结算边界判据元数据（活读目标态的乘区条件载体） ──────────
+# TARGET_HP_BELOW 逐命中活读目标 hp、TARGET_SHOCKED 读 LTG gauge（attach 同步加）——
+# 批臂分块边界据此在跨对读写序敏感对前冲刷当前块。缓存失效口=词条面变化（attach
+# 直清/bump 世代/clear——三失效面同 _pre_cache/_panel_cache 纪律）。
+var _live_read_cache: int = -1              # -1 未扫 / 0 无 / 1 有
+
+
+func reads_target_live_state() -> bool:
+	if _live_read_cache < 0:
+		var found := false
+		for mounted in traits:
+			if mounted.data == null or mounted.data.pool != GameConst.PoolClass.MULT:
+				continue
+			var cid := int(mounted.data.condition.get("condition_id", GameConst.ConditionId.NONE))
+			if cid == GameConst.ConditionId.TARGET_HP_BELOW \
+					or cid == GameConst.ConditionId.TARGET_SHOCKED:
+				found = true
+				break
+		_live_read_cache = 1 if found else 0
+	return _live_read_cache == 1
 
 
 func acquire_runtime() -> TraitStack:
@@ -156,6 +179,7 @@ func attach(p_data: TraitData) -> bool:
 		return false
 	_hooked_cache.clear()                     # R210：叠层/MULT 取优换定义均可变挂钩面
 	_pre_built = false                        # R232 刀1c：词条面变化 → 贡献缓存失效重建
+	_live_read_cache = -1                     # R299 T3：载体元数据随词条面直失（attach 直清口）
 	_panel_cache.clear()                      # R262b M3：ADD append 不走世代 bump（历史设计
 	_panel_cache_gen = -1                     # ——_runtime_pool 不清），面板缓存须在此直失
 	for mounted in traits:
@@ -402,6 +426,7 @@ func clear() -> void:
 	traits.clear()
 	_hooked_cache.clear()                     # R210：挂钩面随词条清空失效
 	_pre_built = false                        # R232 刀1c：词条面清空 → 贡献缓存失效
+	_live_read_cache = -1                     # R299 T3：载体元数据随词条面失效
 	_panel_cache.clear()                      # R262b M3：面板聚合缓存随词条面失效
 	_panel_cache_gen = -1
 	_depth = 0

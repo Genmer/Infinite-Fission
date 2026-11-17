@@ -1,4 +1,6 @@
 #include "register_types.h"
+#include "sim_core.h"
+#include "sim_projectile.h"
 #include "space_grid_native.h"
 
 #include <gdextension_interface.h>
@@ -12,6 +14,9 @@ void initialize_fission_space_grid_module(ModuleInitializationLevel p_level) {
 		return;
 	}
 	ClassDB::register_class<FissionSpaceGrid>();
+	ClassDB::register_class<FissionSimCore>();   // R299 模拟核（wave2 冻结注册面）
+	ClassDB::register_class<FissionProjCore>();  // R299 弹核（wave2 T2 自包含类——主控授权
+	                                             // dwfq-cfb3b1cf-3 加法式注册，纯增量）
 }
 
 void uninitialize_fission_space_grid_module(ModuleInitializationLevel p_level) {

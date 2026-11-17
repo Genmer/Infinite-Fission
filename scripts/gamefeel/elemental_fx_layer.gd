@@ -1095,6 +1095,7 @@ class MissileBlastFx:
 
 	const LIFE := 0.72
 	const POOL_MAX := 8                          # 池上限（导弹爆并发峰值余量）
+	const _FxLayer := preload("res://scripts/render/death_fx_layer.gd")   # R299 刀1 绘制让位层
 
 	static var _free: Array = []                 # 空闲件栈（LIFO）
 	static var _active: int = 0                   # 在外活跃数（acquire/release 双向记账）
@@ -1118,9 +1119,12 @@ class MissileBlastFx:
 		item.quality = p_quality
 		item._t = 0.0
 		item._reroll()
-		item.visible = true
+		if _FxLayer.boost_on():
+			_FxLayer.register(item)           # R299 刀1 让位：隐藏+活件表登记（层单 _draw 遍历绘）
+		else:
+			item.visible = true
 		item.set_process(true)
-		item.queue_redraw()
+		item.queue_redraw()                   # boost 开侧隐藏件空转（不进绘列）
 		return item
 
 	static func _acquire(p_layer: Node) -> Object:
@@ -1128,6 +1132,8 @@ class MissileBlastFx:
 			var cand = _free.pop_back()
 			if cand != null and is_instance_valid(cand):
 				_pool_hits += 1
+				_active += 1                   # R299 修：复用臂漏记（fx_pool_stats「live 双向
+				                                 # 记账」契约——漏加致复用-释放链 _active 负漂）
 				if cand.get_parent() != p_layer:
 					cand.get_parent().remove_child(cand)
 					p_layer.add_child(cand)
@@ -1141,6 +1147,7 @@ class MissileBlastFx:
 	static func _release(p_item) -> void:
 		if p_item == null or not is_instance_valid(p_item):
 			return
+		_FxLayer.unregister(p_item)           # R299 刀1：活件表销册（关侧早退零行为面）
 		_active -= 1
 		if _free.size() < POOL_MAX and not _free.has(p_item):
 			p_item.visible = false
@@ -1189,27 +1196,33 @@ class MissileBlastFx:
 
 
 	func _draw_r271() -> void:
+		fx_render(self, Transform2D())
+
+
+	func fx_render(p_ci: CanvasItem, p_base: Transform2D) -> void:
+		# R299 刀1：p_base=层绘让位时的件全局基变换（自绘臂恒 identity——基×局部
+		# 与原 draw_set_transform 局部复位逐位等价）；内部碎片局部变换=基×局部复合
 		var k := clampf(_t / LIFE, 0.0, 1.0)
 		var fire := PopPalette.ELEMENT_COLORS[GameConst.Element.FIR]   # 火球主色（色表单源）
 		var ember := fire.darkened(0.45)                               # 余烬深红（派生渐变）
 		# ① 白核闪光（前 18% 寿命）
 		if k < 0.18:
 			var fk := k / 0.18
-			draw_circle(Vector2.ZERO, radius * 0.55 * (1.0 - fk * 0.5),
+			p_ci.draw_circle(Vector2.ZERO, radius * 0.55 * (1.0 - fk * 0.5),
 				Color(1.0, 0.97, 0.88, (1.0 - fk)))
 		# ② 火球（前 45% 寿命）：easeOut 扩散 + 内芯更亮
 		if k < 0.45:
 			var bk := k / 0.45
 			var br := radius * (1.0 - pow(1.0 - bk, 3.0))
-			draw_circle(Vector2.ZERO, br, Color(fire.r, fire.g, fire.b, 0.75 * (1.0 - bk)))
-			draw_circle(Vector2.ZERO, br * 0.6, Color(1.0, 0.85, 0.4, 0.55 * (1.0 - bk)))
+			p_ci.draw_circle(Vector2.ZERO, br, Color(fire.r, fire.g, fire.b, 0.75 * (1.0 - bk)))
+			p_ci.draw_circle(Vector2.ZERO, br * 0.6, Color(1.0, 0.85, 0.4, 0.55 * (1.0 - bk)))
 		# ③ 双冲击环（全程；第二环延迟 12% 起）
 		var e1 := 1.0 - pow(1.0 - k, 3.0)
-		draw_arc(Vector2.ZERO, radius * (0.3 + 1.15 * e1), 0.0, TAU, 40,
+		p_ci.draw_arc(Vector2.ZERO, radius * (0.3 + 1.15 * e1), 0.0, TAU, 40,
 			Color(1.0, 0.82, 0.5, pow(1.0 - k, 1.5)), lerpf(7.0, 1.5, k), true)
 		if k > 0.12:
 			var e2 := 1.0 - pow(1.0 - (k - 0.12) / 0.88, 3.0)
-			draw_arc(Vector2.ZERO, radius * (0.2 + 0.9 * e2), 0.0, TAU, 32,
+			p_ci.draw_arc(Vector2.ZERO, radius * (0.2 + 0.9 * e2), 0.0, TAU, 32,
 				Color(fire.r, fire.g, fire.b, 0.6 * pow(1.0 - k, 2.0)), lerpf(4.0, 1.0, k), true)
 		if quality <= 0:
 			return                              # 低特效档：双环即止（碎片/烟柱砍掉）
@@ -1222,14 +1235,14 @@ class MissileBlastFx:
 			var rot := float(d["rot"]) + float(d["spin"]) * _t
 			var s := float(d["size"]) * (1.0 - dk * 0.6)
 			var col := fire.lerp(ember, dk)
-			draw_set_transform(pos, rot, Vector2.ONE)
-			draw_rect(Rect2(-s * 0.5, -s * 0.22, s, s * 0.44),
+			p_ci.draw_set_transform_matrix(p_base * Transform2D(rot, pos))
+			p_ci.draw_rect(Rect2(-s * 0.5, -s * 0.22, s, s * 0.44),
 				Color(col.r, col.g, col.b, 1.0 - dk), true)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		p_ci.draw_set_transform_matrix(p_base)
 		# ⑤ 烟柱：三团灰烟上浮涨大渐隐（全程）
 		for sm in _smoke:
 			var sp := Vector2(float(sm["off"].x), float(sm["off"].y)) * radius 				+ Vector2(0.0, -46.0 * k)
-			draw_circle(sp, radius * float(sm["r"]) * (0.6 + 0.6 * k),
+			p_ci.draw_circle(sp, radius * float(sm["r"]) * (0.6 + 0.6 * k),
 				Color(0.45, 0.40, 0.38, 0.30 * (1.0 - k)))
 
 

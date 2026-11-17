@@ -668,6 +668,10 @@ func _apply_fps_cap() -> void:
 	if not OS.has_feature("mobile"):
 		return
 	Engine.max_fps = int(settings("fps_cap"))    # clampi(0,144)：0=不限（复位帽）
+	# R299 降向热切收口：切档即失效档位缓存（fps_cap 跨界→守卫翻转重算——升向不热切
+	# 需重启升 90 档，降向即时降 60 档+插值门关），再按单源选表重应用物理频率；禁直写
+	# Engine 绕过档位缓存（alpha 分母/帽表/吸收帽五联动同源消费 sim_hz_target）。
+	GameLoop.sim_refresh_profile()
 	# R233 T2：物理频率 60→30 随 SIM_30HZ 单源谓词（决策1 方案A 挂点=R204 mobile 门同址；
 	# 谓词/选表单源在 GameLoop.sim30_effective()/sim_hz_target()——决策5 挂 game_loop，
 	# boot 期定型不热切。60Hz 档返回原值=R204 口径逐位回退；本门早退语义不变——
