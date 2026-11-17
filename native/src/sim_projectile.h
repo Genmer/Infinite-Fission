@@ -93,6 +93,9 @@ private:
 	// 出批缓冲（成员复用）
 	PackedInt32Array out_ev, out_evx, out_pairs;
 	PackedVector2Array out_evpos, out_evvel, out_ip;
+	std::vector<int32_t> out_ev_slot;               // 事件归属槽（批驱槽位流）
+	std::vector<int32_t> out_pair_slot;             // 命中对归属槽（批驱槽位流）
+	int32_t _drive_emit_slot = -1;                  // 当前步进槽（_emit 归属标记）
 
 	void _grow(int32_t p_new_cap);
 	bool _slot_ok(int32_t p_slot) const;
@@ -106,6 +109,8 @@ private:
 	void _collect_pairs(int32_t s);
 	int32_t _query_nearest_idx(int32_t s, int32_t p_exclude, double p_radius) const;
 	double _seg_point_dist_sq(const Vector2 &p_a, const Vector2 &p_b, const Vector2 &p_p) const;
+	void _drive_step(int32_t s, double p_delta);   // 单槽步进（drive_slot/drive_batch 共体）
+	int32_t _last_dirty = 0;                        // _drive_step 产出的脏位（批出用）
 
 protected:
 	static void _bind_methods();
@@ -137,9 +142,16 @@ public:
 	void feed_frame(const Vector2 &p_player_pos, bool p_player_valid, double p_player_r,
 			bool p_swept, bool p_collect);
 	void push_state(int32_t p_slot, const Vector2 &p_pos, const Vector2 &p_vel, int32_t p_team);
+	void push_states(const PackedInt32Array &p_slots, const PackedVector2Array &p_pos,
+			const PackedVector2Array &p_vel, const PackedInt32Array &p_team);
+	void bind_target(int32_t p_slot, int32_t p_idx, bool p_bound);
 
-	// ── 步进（一弹一调用——与 GDScript 逐弹 tick 槽位同构交错） ──
+	// ── 步进 ──
+	// drive_slot：一弹一调用（混合回落臂/白盒——与 GDScript 逐弹 tick 槽位同构交错）。
+	// drive_batch：整池批驱（生产主路径——出批全 SoA 平行数组，事件/命中对带槽位流；
+	// 序=入参槽序=④ 分区倒序串接）。两臂同体 _drive_step，数值/事件面逐位一致。
 	Dictionary drive_slot(int32_t p_slot, double p_delta);
+	Dictionary drive_batch(const PackedInt32Array &p_slots, double p_delta);
 
 	// ── 插值三口（弹段；批出 slots/pos 平行数组对齐注册序） ──
 	void ip_snapshot_step();

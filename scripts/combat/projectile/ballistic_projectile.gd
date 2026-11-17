@@ -24,6 +24,8 @@ func _reset_form_state() -> void:
 
 func _move(p_game_delta: float) -> void:
 	# 匀速/加速直线 + 屏幕四边反射判定（bounces_left>0 时）+ 超射程过期
+	# R299 T2：核开态本覆写运动学由 FissionProjCore MOT_BALLISTIC 臂同构承担
+	# （acceleration/range_left/_traveled spawn 期已喂核）；本原体=关态/回退臂逐位不变。
 	if acceleration != 0.0:
 		var dir := velocity.normalized()
 		if dir != Vector2.ZERO:

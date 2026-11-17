@@ -17,6 +17,7 @@ var uid: int = 0                              # GameConst.next_uid()
 # 被回收且被 FRACTAL 子代 pool.acquire 复用 → 该弹剩余对全跳过（防幻影对以「子代
 # 身份」误结算；关态无缓冲存活不受影响）。
 var run_serial: int = 0
+var sim_slot: int = -1                        # R299 弹核槽位（spawn 期喂核登记；归还/回收即注销）
 var team: int = 0                             # 0=玩家弹 1=敌方弹（消弹/命中判定分流）
 var velocity: Vector2 = Vector2.ZERO
 var lifetime_left: float = 0.0                # 寿命（超程/超时 → EXPIRED）
@@ -396,10 +397,15 @@ func spawn(p_params: Dictionary) -> void:
 		and bounces_left == 0 and not _had_bounces \
 		and not _stack_has_effect(&"EF_SIZE") \
 		and not _vis_rot_tracked
+	# R299 T2：spawn 期喂核（面板 5 字段+快路径旗标+形态参数至此全终值——ON_SPAWN 派发
+	# 期词条写者已定）；关态零原生调用直返（资格外/容量顶 → sim_slot=-1 走 GDScript 臂）
+	ProjSimFacade.note_spawn(self)
 
 
 func tick(p_game_delta: float) -> void:
 	# 运动学 → 出界/寿命 → 网格查询 → 帧聚合命中提交（GameLoop ④ 驱动）
+	# R299 T2：核开态本臂由 FissionProjCore 同构承担（proj_sim_facade 交错驱动+事件重放），
+	# 本 GDScript 原体=关态/资格外/容量顶回退臂，逐位不变。
 	if shortcircuit_tick:                   # R271 S4：台架短路（默认 false=零短路零成本）
 		tick_skip_count += 1
 		return
@@ -478,6 +484,7 @@ func tick(p_game_delta: float) -> void:
 
 
 func _tick_fast(p_gd: float, p_player: Node2D, p_player_r: float) -> void:
+	# R299 T2：核开态走 FissionProjCore FLAG_EFAST 臂（撞玩家事件面回门面重放）；本原体=回退臂。
 	if shortcircuit_tick:                   # R286 S4 修臂：快路径短路（原臂仅 tick() 检查——
 		tick_skip_count += 1                # 台架弹多走快路径=空臂，"S4≈0%"结论链作废重测）
 		return
@@ -523,6 +530,8 @@ func _tick_fast(p_gd: float, p_player: Node2D, p_player_r: float) -> void:
 
 
 func _tick_fast_player(p_gd: float) -> void:
+	# R299 T2：核开态走 FissionProjCore FLAG_PFAST 臂（带跳预算弹落核慢臂——edge bounce
+	# 核内统一慢路径语义）；本原体=回退臂。
 	if shortcircuit_tick:                   # R286 S4 修臂：快路径短路（同 _tick_fast——原臂漏检）
 		tick_skip_count += 1
 		return
@@ -1644,6 +1653,8 @@ func _reset_state() -> void:
 		remove_meta(&"_recycle_reason")
 		_recycle(reason, true)
 		return
+	# R299 T2：弹核槽注销（池归还即清——不等下一帧 diff；池内复用窗口期陈旧核态错绑防护）
+	ProjSimFacade.note_release(self)
 	# R220 刀5 归还口（B3 侧接线，契约 §6.1）：TraitStack 池借出的运行栈随弹回收归池——
 	# null + is_instance_valid + has_method 三重守卫（has_method 仅回收路径每弹一次，
 	# 不进每命中热路径；C 包未落地/池化关闭时 release_to_pool 不存在或 no-op，零炸）。

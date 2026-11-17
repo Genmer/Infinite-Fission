@@ -82,8 +82,10 @@ void FissionProjCore::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("feed_frame", "player_pos", "player_valid", "player_r",
 			"swept", "collect"), &FissionProjCore::feed_frame);
 	ClassDB::bind_method(D_METHOD("push_state", "slot", "pos", "vel", "team"), &FissionProjCore::push_state);
+	ClassDB::bind_method(D_METHOD("push_states", "slots", "pos", "vel", "team"), &FissionProjCore::push_states);
 	ClassDB::bind_method(D_METHOD("bind_target", "slot", "idx", "bound"), &FissionProjCore::bind_target);
 	ClassDB::bind_method(D_METHOD("drive_slot", "slot", "delta"), &FissionProjCore::drive_slot);
+	ClassDB::bind_method(D_METHOD("drive_batch", "slots", "delta"), &FissionProjCore::drive_batch);
 	ClassDB::bind_method(D_METHOD("ip_snapshot_step"), &FissionProjCore::ip_snapshot_step);
 	ClassDB::bind_method(D_METHOD("ip_restore_batch"), &FissionProjCore::ip_restore_batch);
 	ClassDB::bind_method(D_METHOD("ip_render_batch", "alpha"), &FissionProjCore::ip_render_batch);
@@ -131,6 +133,7 @@ void FissionProjCore::_emit(int32_t p_code, int32_t p_aux, const Vector2 &p_pos,
 	out_evx.push_back(p_aux);
 	out_evpos.push_back(p_pos);
 	out_evvel.push_back(p_vel);
+	out_ev_slot.push_back(_drive_emit_slot);   // 批驱槽位流（drive_slot 单弹路径随清随弃）
 }
 
 int32_t FissionProjCore::register_slot(int32_t p_motion, int32_t p_flags, int32_t p_team,
@@ -299,6 +302,27 @@ void FissionProjCore::push_state(int32_t p_slot, const Vector2 &p_pos, const Vec
 	team[p_slot] = p_team;
 	ip_curr_x[p_slot] = p_pos.x;            // 同帧插值锚随推（teleport 口径——prev 不动）
 	ip_curr_y[p_slot] = p_pos.y;
+}
+
+void FissionProjCore::push_states(const PackedInt32Array &p_slots, const PackedVector2Array &p_pos,
+		const PackedVector2Array &p_vel, const PackedInt32Array &p_team) {
+	// push_state 批口（整池一次——门面批驱前冲刷期外写回推）
+	const int32_t n = (int32_t)p_slots.size();
+	for (int32_t i = 0; i < n; ++i) {
+		if (!_slot_ok(p_slots[i])) {
+			continue;
+		}
+		const int32_t s = p_slots[i];
+		const Vector2 pos = p_pos[i];
+		const Vector2 vel = p_vel[i];
+		px[s] = pos.x;
+		py[s] = pos.y;
+		vx[s] = vel.x;
+		vy[s] = vel.y;
+		team[s] = p_team[i];
+		ip_curr_x[s] = pos.x;
+		ip_curr_y[s] = pos.y;
+	}
 }
 
 void FissionProjCore::bind_target(int32_t p_slot, int32_t p_idx, bool p_bound) {
@@ -511,32 +535,17 @@ void FissionProjCore::_collect_pairs(int32_t s) {
 					: (double)pos.distance_squared_to(ep) <= nreach * nreach;
 				if (hit) {
 					out_pairs.push_back(i);
+					out_pair_slot.push_back(s);
 				}
 			}
 		}
 	}
 }
 
-// ── 逐弹步进（一弹一调用；事件/命中对出批口径见头注） ──
-Dictionary FissionProjCore::drive_slot(int32_t p_slot, double p_delta) {
-	Dictionary out;
-	out["live"] = false;
-	out["dirty"] = 0;
-	out["pos"] = Vector2();
-	out["vel"] = Vector2();
-	out["swept"] = Vector2();
-	out["pairs"] = PackedInt32Array();
-	out["ev"] = PackedInt32Array();
-	out["evx"] = PackedInt32Array();
-	out["evpos"] = PackedVector2Array();
-	out["evvel"] = PackedVector2Array();
-	if (!_slot_ok(p_slot)) {
-		return out;
-	}
-	const int32_t s = p_slot;
-	out_ev.clear(); out_evx.clear(); out_pairs.clear();
-	out_evpos.clear(); out_evvel.clear();
+// ── 单槽步进共体（drive_slot 单弹臂 / drive_batch 批驱臂——数值/事件/命中对面逐位一致） ──
+void FissionProjCore::_drive_step(int32_t s, double p_delta) {
 	++n_drive;
+	_drive_emit_slot = s;
 
 	// 旧值快照（writeback 脏位=新旧比较）
 	const double old_traveled = traveled[s];
@@ -598,8 +607,9 @@ Dictionary FissionProjCore::drive_slot(int32_t p_slot, double p_delta) {
 						|| (double)py[s] < -m || (double)py[s] > screen_y[s] + m) {
 					_emit(EV_RECYCLE, RR_EXPIRED, pos, vel);
 					slot_dead[s] = 1;
-				} else if (en_n > 0) {
-					_collect_pairs(s);      // 预检+窄相同口径合一（候选超集语义不变）
+				} else if (en_n > 0 && team[s] == 0) {
+					_collect_pairs(s);      // 预检+窄相同口径合一（候选超集语义不变；
+					                        // team 门=反弹盾折返翻 1 后走 GDScript 撞玩家臂）
 				}
 			}
 		}
@@ -752,12 +762,35 @@ Dictionary FissionProjCore::drive_slot(int32_t p_slot, double p_delta) {
 		dirty |= DIRTY_HOMING;
 	}
 	if (target_uid[s] != old_tuid) { dirty |= DIRTY_TARGET; }
+	_last_dirty = dirty;
+}
 
+// ── 单弹臂（混合回落/白盒——与 GDScript 逐弹 tick 槽位同构交错） ──
+Dictionary FissionProjCore::drive_slot(int32_t p_slot, double p_delta) {
+	Dictionary out;
+	out["live"] = false;
+	out["dirty"] = 0;
+	out["pos"] = Vector2();
+	out["vel"] = Vector2();
+	out["swept"] = Vector2();
+	out["pairs"] = PackedInt32Array();
+	out["ev"] = PackedInt32Array();
+	out["evx"] = PackedInt32Array();
+	out["evpos"] = PackedVector2Array();
+	out["evvel"] = PackedVector2Array();
+	if (!_slot_ok(p_slot)) {
+		return out;
+	}
+	const int32_t s = p_slot;
+	out_ev.clear(); out_evx.clear(); out_pairs.clear();
+	out_evpos.clear(); out_evvel.clear();
+	out_ev_slot.clear(); out_pair_slot.clear();
+	_drive_step(s, p_delta);
 	out["live"] = slot_dead[s] == 0;
 	out["pos"] = Vector2(px[s], py[s]);
 	out["vel"] = Vector2(vx[s], vy[s]);
 	out["swept"] = Vector2(swx[s], swy[s]);
-	out["dirty"] = dirty;
+	out["dirty"] = _last_dirty;
 	out["d_traveled"] = traveled[s];
 	out["i_b_left"] = bounces_left[s];
 	out["i_b_done"] = bounces_done[s];
@@ -775,6 +808,127 @@ Dictionary FissionProjCore::drive_slot(int32_t p_slot, double p_delta) {
 	out["evpos"] = out_evpos;
 	out["evvel"] = out_evvel;
 	out["pairs"] = out_pairs;
+	n_pairs_out += (int64_t)out_pairs.size();
+	return out;
+}
+
+// ── 批驱臂（整池一次；出批全 SoA 平行数组+槽位流——序=入参槽序） ──
+Dictionary FissionProjCore::drive_batch(const PackedInt32Array &p_slots, double p_delta) {
+	Dictionary out;
+	const int32_t n = (int32_t)p_slots.size();
+	PackedInt32Array r_slots, r_dirty, r_b_left, r_b_done, r_boom_phase;
+	PackedByteArray r_live;
+	PackedVector2Array r_pos, r_vel, r_swept, r_ldir;
+	PackedFloat64Array r_traveled, r_boom_rs, r_conv_gap, r_conv_done, r_arm, r_rtl, r_spd;
+	PackedInt64Array r_tuid;
+	r_slots.resize(n);
+	r_live.resize(n);
+	r_dirty.resize(n);
+	r_pos.resize(n);
+	r_vel.resize(n);
+	r_swept.resize(n);
+	r_traveled.resize(n);
+	r_b_left.resize(n);
+	r_b_done.resize(n);
+	r_boom_phase.resize(n);
+	r_boom_rs.resize(n);
+	r_conv_gap.resize(n);
+	r_conv_done.resize(n);
+	r_arm.resize(n);
+	r_rtl.resize(n);
+	r_spd.resize(n);
+	r_ldir.resize(n);
+	r_tuid.resize(n);
+	out_ev.clear(); out_evx.clear(); out_pairs.clear();
+	out_evpos.clear(); out_evvel.clear();
+	out_ev_slot.clear(); out_pair_slot.clear();
+	for (int32_t i = 0; i < n; ++i) {
+		const int32_t s = p_slots[i];
+		r_slots[i] = s;                     // 行→槽回看（未登记占位行 slot=-1 门面跳过）
+		if (!_slot_ok(s)) {
+			r_live[i] = 0;
+			r_dirty[i] = 0;
+			r_pos[i] = Vector2();
+			r_vel[i] = Vector2();
+			r_swept[i] = Vector2();
+			r_traveled[i] = 0.0;
+			r_b_left[i] = 0;
+			r_b_done[i] = 0;
+			r_boom_phase[i] = 0;
+			r_boom_rs[i] = 0.0;
+			r_conv_gap[i] = 0.0;
+			r_conv_done[i] = 0.0;
+			r_arm[i] = 0.0;
+			r_rtl[i] = 0.0;
+			r_spd[i] = 0.0;
+			r_ldir[i] = Vector2();
+			r_tuid[i] = 0;
+			continue;
+		}
+		_drive_step(s, p_delta);
+		r_live[i] = slot_dead[s] == 0 ? 1 : 0;
+		r_dirty[i] = _last_dirty;
+		r_pos[i] = Vector2(px[s], py[s]);
+		r_vel[i] = Vector2(vx[s], vy[s]);
+		r_swept[i] = Vector2(swx[s], swy[s]);
+		r_traveled[i] = traveled[s];
+		r_b_left[i] = bounces_left[s];
+		r_b_done[i] = bounces_done[s];
+		r_boom_phase[i] = boom_phase[s];
+		r_boom_rs[i] = boom_return_speed[s];
+		r_conv_gap[i] = conv_gap[s];
+		r_conv_done[i] = conv_done[s];
+		r_arm[i] = h_arm_left[s];
+		r_rtl[i] = h_retarget_left[s];
+		r_spd[i] = h_speed_cur[s];
+		r_ldir[i] = Vector2(ldir_x[s], ldir_y[s]);
+		r_tuid[i] = target_uid[s];
+	}
+	PackedInt32Array ev, evx, ev_slot, pair_slot, pair_idx;
+	ev.resize((int32_t)out_ev.size());
+	evx.resize((int32_t)out_ev.size());
+	ev_slot.resize((int32_t)out_ev_slot.size());
+	for (int32_t i = 0; i < (int32_t)out_ev.size(); ++i) {
+		ev[i] = out_ev[i];
+		evx[i] = out_evx[i];
+	}
+	for (int32_t i = 0; i < (int32_t)out_ev_slot.size(); ++i) {
+		ev_slot[i] = out_ev_slot[i];
+	}
+	pair_slot.resize((int32_t)out_pair_slot.size());
+	pair_idx.resize((int32_t)out_pairs.size());
+	for (int32_t i = 0; i < (int32_t)out_pair_slot.size(); ++i) {
+		pair_slot[i] = out_pair_slot[i];
+	}
+	for (int32_t i = 0; i < (int32_t)out_pairs.size(); ++i) {
+		pair_idx[i] = out_pairs[i];
+	}
+	out["n"] = n;
+	out["slots"] = r_slots;
+	out["live"] = r_live;
+	out["dirty"] = r_dirty;
+	out["pos"] = r_pos;
+	out["vel"] = r_vel;
+	out["swept"] = r_swept;
+	out["d_traveled"] = r_traveled;
+	out["i_b_left"] = r_b_left;
+	out["i_b_done"] = r_b_done;
+	out["i_boom_phase"] = r_boom_phase;
+	out["d_boom_rs"] = r_boom_rs;
+	out["d_conv_gap"] = r_conv_gap;
+	out["d_conv_done"] = r_conv_done;
+	out["d_arm"] = r_arm;
+	out["d_rtl"] = r_rtl;
+	out["d_spd"] = r_spd;
+	out["v_ldir"] = r_ldir;
+	out["d_tuid"] = r_tuid;
+	out["ev"] = ev;
+	out["evx"] = evx;
+	out["ev_slot"] = ev_slot;
+	out["evpos"] = out_evpos;
+	out["evvel"] = out_evvel;
+	out["pair_slot"] = pair_slot;
+	out["pair_idx"] = pair_idx;
 	n_pairs_out += (int64_t)out_pairs.size();
 	return out;
 }

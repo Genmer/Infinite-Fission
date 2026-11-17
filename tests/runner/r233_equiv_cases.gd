@@ -31,6 +31,7 @@ extends RefCounted
 const MAIN_SCENE := "res://scenes/main.tscn"
 const GL_SOURCE := "res://scripts/loop/game_loop.gd"
 const PB_SOURCE := "res://scripts/combat/projectile/projectile_base.gd"
+const PSF_SOURCE := "res://scripts/core/proj_sim_facade.gd"   # R299 T2：弹核门面（B2/B3 核化后锁面）
 const DT60 := 1.0 / 60.0
 const DT30 := 1.0 / 30.0
 const DRIVE_FRAMES_A := 240              # A 组整局臂长（r231 T9 同量级——击杀/回收/掷骰全链成谱）
@@ -517,6 +518,11 @@ func _test_b_off_zero_exec() -> void:
 	if fb != null:
 		pb_src = fb.get_as_text().replace("\r\n", "\n")   # CRLF 归一（同上）
 		fb.close()
+	var psf_src := ""
+	var ff := FileAccess.open(PSF_SOURCE, FileAccess.READ)
+	if ff != null:                                        # R299 T2：弹核门面源（B2/B3 核化后锁面）
+		psf_src = ff.get_as_text().replace("\r\n", "\n")
+		ff.close()
 	# R285 T1 后形态：_collect_hit_pairs 第二声明+第三膨胀/窄相点入册——锁迁为「全点谓词
 	# 门内」不变量（行扫描：膨胀/窄相行的最近前非空行必为 if swept: 或直呼同源谓词），
 	# 不再数缩进深度拼写。
@@ -537,12 +543,16 @@ func _test_b_off_zero_exec() -> void:
 			narrow_calls += 1
 			if _prev_code_line(pb_lines, i) != "if swept:":
 				narrow_ungated += 1
-	_check("B2 源级：swept 膨胀零执行口径（谓词声明 ×2 本体+R285 收集段 ∧ 膨胀行恰 3（R235 4b 预检直呼+本体+收集段）且全部在谓词门内——关态查询半径零膨胀）",
-		swept_decl == 2 and infl_all == 3 and infl_ungated == 0,
+	_check("B2 源级：swept 膨胀零执行口径（R299 T2 弹核化形态：PB 谓词声明 ×2 ∧ 膨胀行恰 3（R235 4b 预检直呼+本体+收集段）全在谓词门内；核开态真源=门面单点谓词喂核 feed_frame——膨胀计算在核 SoA）",
+		swept_decl == 2 and infl_all == 3 and infl_ungated == 0
+		and psf_src.count("GameLoop.sim30_effective()") == 1
+		and psf_src.contains("GameLoop.sim30_effective(), GameLoop.grid_hit_frame"),
 		"decl=%d all=%d ungated=%d" % [swept_decl, infl_all, infl_ungated])
-	_check("B3 源级：线段窄相零分派口径（_in_reach_swept 调用恰 2（本体+收集段）∧ 全部在 if swept: 门内——关态零线段分派）",
+	_check("B3 源级：线段窄相零分派口径（R299 T2 弹核化形态：PB _in_reach_swept 调用恰 2（本体+收集段）全在 if swept: 门内 ∧ 定义+2；门面零窄相/零网格查询分派——窄相随弹核 SoA 化）",
 		narrow_calls == 2 and narrow_ungated == 0
-		and pb_src.count("_in_reach_swept(") == narrow_calls + 1,
+		and pb_src.count("_in_reach_swept(") == narrow_calls + 1
+		and psf_src.count("_in_reach_swept(") == 0
+		and psf_src.count("query_circle_snap") == 0,
 		"calls=%d ungated=%d" % [narrow_calls, narrow_ungated])
 	_check("B4 运行时关态档位全原值（hz60/STALE12/DISPATCH48/WINDOW30/MAGNET24）",
 		GameLoop.sim_hz_target() == 60

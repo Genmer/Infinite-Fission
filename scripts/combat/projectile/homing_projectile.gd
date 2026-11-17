@@ -93,6 +93,9 @@ func _reset_form_state() -> void:
 
 func _move(p_game_delta: float) -> void:
 	# 加速度推进（clamp 末速）→ arm 计时内直飞 / 计时外转向插值 clamp → 位移
+	# R299 T2：核开态本覆写运动学/转向/重索敌由 FissionProjCore MOT_HOMING 臂同构承担
+	# （turn_rate/speed_max/accel/arm_delay/_last_dir/target_uid spawn 期已喂核；
+	# _target 节点绑定由门面按核 retarget 事件镜像）。本原体=关态/回退臂逐位不变。
 	_speed_cur = minf(_speed_cur + accel * p_game_delta, speed_max)
 	if _arm_left > 0.0:
 		_arm_left -= p_game_delta
