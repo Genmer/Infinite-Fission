@@ -157,7 +157,7 @@ var _agg_window_start_ms: int = -1              # 秒窗起点（-1=窗未开—
 var _agg_idle_windows: int = 0                  # 连续零伤窗计数（静默隐藏判据）
 var _agg_label: Label = null                    # 聚合秒伤 Label（懒建——首窗落值时）
 var _agg_layer: CanvasLayer = null              # Label 独立屏幕空间层（世界相机不带动）
-const AGG_LABEL_Y := 150                        # 顶部落位 y（设计坐标——两画布档均居中安全）
+const AGG_LABEL_Y := 150                        # 底部上浮 px（原顶部落位压目标条/Boss 条/读数带——移底部居中）
 const AGG_IDLE_HIDE_WINDOWS := 3                # 零伤静默隐藏阈值（窗）
 
 
@@ -652,8 +652,8 @@ func _agg_ensure_label() -> void:
 	add_child(_agg_layer)
 	_agg_label = Label.new()
 	_agg_label.name = "AggDpsLabel"
-	_agg_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-	_agg_label.offset_top = float(AGG_LABEL_Y)      # 锚 0.5/0 中心顶——offset 直赋
+	_agg_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_agg_label.offset_bottom = float(-AGG_LABEL_Y)  # 锚 0.5/1 中心底——底部上浮落位（底部中带空：技能钮在右下角）
 	_agg_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_agg_label.add_theme_font_size_override("font_size", 52)
 	_agg_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.55, 0.92))
