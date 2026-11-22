@@ -84,6 +84,8 @@ const VISUAL_KNIFE_CAP := 2.4                 # 刀体视觉 scale 帽（刀长�
                                               # knife_scale 渐近无硬帽，只在此消费侧钳）
 const VISUAL_ENTITY_KNIVES := 10              # 实体刀绘制数帽（orbs>10 时超额刀只画辉光点，
                                               # 模拟/判定仍按 orbs 满额）
+const CHARGE_DOT_R := 3.0                     # 蓄能指示点半径基数（设计 px，已蓄能目标头顶）
+const CHARGE_DOT_GROW := 0.9                  # 蓄能指示点每档半径增量（档越高点越大）
 
 
 static func visual_knife_draw_count(p_orbs: int) -> int:
@@ -160,7 +162,9 @@ var _judge_scratch: Array[Node2D] = []         # _judge_orb 候选成员缓冲�
                                                # 走网格内部缓冲，不改写本 scratch——同实例重入无通道）
 var _redraw_ctr: int = 0                       # 重绘节流计数（120Hz tick → 60Hz queue_redraw）
 var _label_ctr: int = 0                        # 蓄能读数节流计数（60Hz 重绘 → 15Hz 网格查询）
-var _label_cache: Array[Dictionary] = []       # 蓄能档位读数缓存 [{lp, text, col}]（查询帧重建）
+var _charge_rects: Array[Rect2] = []           # 蓄能指示点矩形（查询帧重建，共用一张贴图合并绘制）
+var _charge_cols: Array[Color] = []            # 逐点色（亮度随档位爬升、满档亮红）
+static var _charge_tex: Texture2D = null       # 指示点贴图（软光点，一次取用常驻）
 var _label_atk_text: String = ""               # 底缘数值标注缓存（build_panel_snapshot 每 12 重绘刷一次）
 var _block_left: int = 0                       # R243 §3.3 刀位挡弹帽余额（4/tick，判定帧首重置）
 var _lod_judge: bool = false                   # R289 A：本判定帧为深载隔帧执行步（dt×2——
@@ -203,7 +207,8 @@ func spawn(p_params: Dictionary) -> void:
 	_gain_cd.clear()                              # 重铺即清蓄能闸（新词条构成重计）
 	_blade_hits.clear()
 	_label_atk_text = ""                          # R188 档0：重铺即刷数值标注缓存（形态/参数可能已变）
-	_label_cache.clear()
+	_charge_rects.clear()
+	_charge_cols.clear()
 	charged_hits = 0
 	detonation_count = 0
 	visible = true
@@ -317,7 +322,7 @@ func tick(p_game_delta: float, p_center: Vector2) -> void:
 
 func _request_redraw() -> void:
 	# R188 档0：重绘节流（120Hz tick → 60Hz 重绘；公转/自旋视觉平滑度不变级，
-	# headless 渲染无关——真机渲染面收益；蓄能读数走 _label_cache 独立节拍）
+	# headless 渲染无关——真机渲染面收益；蓄能指示点走 _charge_rects 独立节拍）
 	# R233 T4 决策2-④：模拟 30Hz 下本节流会把 _draw() 自绘（公转环/球体）打到 15Hz
 	# ——插值层只覆写实体 global_position 救不了 _draw() 自绘内容，谓词成立时短路
 	# 每 tick 重绘（=30Hz，与现状 mobile 60Hz tick÷2 实效等价；回退 60Hz 档原样恢复）。
@@ -1350,13 +1355,16 @@ func _draw_r271() -> void:
 	var font := ThemeDB.fallback_font
 	draw_string(font, Vector2(-60.0, orbit_radius + 22.0), _label_atk_text,
 		HORIZONTAL_ALIGNMENT_CENTER, 160.0, 13, Color(mint.r, mint.g, mint.b, 0.85))
-	# §2.5.10 蓄能档位读数（表现验收项，非打磨项）：已蓄能目标头顶「蓄能 x/5」小字——
-	# 亮度随档位爬升、满档亮红（即将引爆）；W8 环绕模式专属（W9 追击无蓄能语义不画）。
-	# R188 档0：网格查询 60Hz→15Hz（每 4 次重绘重建缓存，非查询帧画缓存——读数连续不闪）
+	# §2.5.10 蓄能档位指示：已蓄能目标头顶小光点（越大越亮=档位越高，满档亮红即将引爆）。
+	# R300：原逐敌 draw_string 文字（90 敌×6 字形=每帧 500-900 条绘制命令，掉帧主因）
+	# 改共用一张贴图的矩形——两种渲染器下都合并绘制（带逐段色的批量画线在 forward_plus
+	# 会拆成每段一次绘制，不可用）。W8 环绕模式专属（W9 追击无蓄能语义不画）。
+	# R188 档0：网格查询 60Hz→15Hz（每 4 次重绘重建缓存，非查询帧画缓存——指示连续不闪）
 	if leash_radius <= 0.0 and weapon != null and is_instance_valid(weapon) \
 			and weapon.enemy_grid != null:
-		if _label_ctr % 4 == 1 or _label_cache.is_empty():
-			_label_cache.clear()
+		if _label_ctr % 4 == 1 or _charge_rects.is_empty():
+			_charge_rects.clear()
+			_charge_cols.clear()
 			var reach := orbit_radius + orb_radius
 			for t in weapon.enemy_grid.query_circle(_last_center, reach):
 				if t == null or bool(t.get("dead")):
@@ -1366,15 +1374,15 @@ func _draw_r271() -> void:
 					continue
 				var hr: Variant = t.get("hitbox_r")
 				var lp := to_local((t as Node2D).global_position) \
-					+ Vector2(-34.0, (-float(hr) if hr != null else -12.0) - 10.0)
+					+ Vector2(0.0, (-float(hr) if hr != null else -12.0) - 10.0)
 				var full := ch >= int(round(charge_max))
 				var col := Color(1.0, 0.42, 0.36, 0.95) if full \
 					else Color(mint.r, mint.g, mint.b, 0.5 + 0.42 * float(ch) / maxf(charge_max, 1.0))
-				_label_cache.append({
-					"lp": lp,
-					"text": "蓄能 %d/%d" % [ch, int(round(charge_max))],
-					"col": col,
-				})
-		for entry in _label_cache:
-			draw_string(font, entry["lp"], entry["text"],
-				HORIZONTAL_ALIGNMENT_CENTER, 68.0, 11, entry["col"])
+				var r := CHARGE_DOT_R + CHARGE_DOT_GROW * float(ch)
+				_charge_rects.append(Rect2(lp - Vector2(r, r), Vector2(r, r) * 2.0))
+				_charge_cols.append(col)
+		if not _charge_rects.is_empty():
+			if _charge_tex == null:
+				_charge_tex = TextureFactory.soft_dot(64)
+			for i in range(_charge_rects.size()):
+				draw_texture_rect(_charge_tex, _charge_rects[i], false, _charge_cols[i])
