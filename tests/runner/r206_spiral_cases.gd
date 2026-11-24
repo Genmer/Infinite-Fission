@@ -141,5 +141,5 @@ func _test_5_popup_halfrate_gate() -> void:
 		src.contains("popup_manager.tick(p_raw_delta * 2.0)"),
 		"game_loop 缺半频驱动行")
 	_check("相位计数器在位（_ui_subtick_left）",
-		src.contains("_ui_subtick_left") and src.contains("OS.has_feature(\"mobile\")"),
+		src.contains("_ui_subtick_left") and src.contains("return GameConfig.is_mobile() and not sim30_effective()"),
 		"缺相位/门结构")

@@ -125,11 +125,16 @@ func _a_settings_contract() -> void:
 	# 跨行门序列锚以 \n 缝合前必须先规整（首轮红根因：python 文本读自动 CRLF→LF 掩蔽）
 	var meta_src := FileAccess.get_file_as_string(META_SRC).replace("\r\n", "\n")
 	var gl_src := FileAccess.get_file_as_string(GL_SRC).replace("\r\n", "\n")
-	_check("a5 应用器在场：meta_manager 含 Engine.max_fps = int(settings(\"fps_cap\")) 且恰 1 处",
-		meta_src.count("Engine.max_fps = int(settings(\"fps_cap\"))") == 1,
-		"count=%d" % meta_src.count("Engine.max_fps = int(settings(\"fps_cap\"))"))
-	_check("a5 mobile 门内应用（门守卫→应用器直连序列在场）",
-		meta_src.contains("if not OS.has_feature(\"mobile\"):\n\t\treturn\n\tEngine.max_fps = int(settings(\"fps_cap\"))"),
+	var cap_read := "var cap := int(settings(\"fps_cap\"))"
+	var cap_apply := "Engine.max_fps = cap"
+	_check("a5 应用器在场：meta_manager 含 cap := int(settings(\"fps_cap\")) 读档与 Engine.max_fps = cap 且各恰 1 处",
+		meta_src.count(cap_read) == 1 and meta_src.count(cap_apply) == 1,
+		"read=%d apply=%d" % [meta_src.count(cap_read), meta_src.count(cap_apply)])
+	var fn_i := maxi(meta_src.find("func _apply_fps_cap() -> void:"), 0)
+	var fn_src := meta_src.substr(fn_i, meta_src.find("\n\n\n", fn_i) - fn_i)
+	_check("a5 mobile 门内应用（门守卫→读档→应用器序列在场）",
+		fn_src.contains("if not GameConfig.is_mobile():\n\t\treturn\n\t" + cap_read)
+			and fn_src.contains("\n\t" + cap_apply + "\n"),
 		"gate→apply 序列缺位")
 	_check("a5 启动读取+切档即时：_apply_fps_cap() 恰 3 处（定义+_ready+settings_changed）",
 		meta_src.count("_apply_fps_cap()") == 3,
@@ -195,7 +200,7 @@ func _c_diag_line_drawcalls() -> void:
 	var line: String = DebugStats._diag_format_line(stub, Time.get_ticks_msec())
 	stub.free()
 	var rx_draw := RegEx.new()
-	rx_draw.compile(" drawcalls(\\d+)( 尖峰[^ ]+)?$")
+	rx_draw.compile(" drawcalls(\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 尖峰[^ ]+)?$")
 	var m := rx_draw.search(line)
 	_check("c1 行含 drawcallsN 键且为行尾段（其后仅允许 尖峰 标记/行尾）",
 		m != null, "tail=%s" % line.right(64))

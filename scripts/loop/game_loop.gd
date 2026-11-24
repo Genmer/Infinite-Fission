@@ -55,6 +55,12 @@ static var sim30_override: int = -1           # 测试注入口（-1 真值 / -2
 static var _sim90_cache: int = -1             # R299 90 档守卫缓存（-1 未判定 / 0 不生效 / 1 生效；
                                               # sim_refresh_profile 失效口重读——DisplayServer/Meta 查
                                               # 不进每帧热路径）
+static var sim90_guard_enabled: bool = false  # R301：守卫开关，默认关 = 现状语义（90 档从未在真机跑过）
+static var screen_hz_override: float = -1.0   # R301 测试注入口：≥ 0 当作在这块屏上（跳过 headless 早退）
+static var _sim90_fallback: bool = false      # R301 回落闩：本局 sim90_effective() 恒假（新局清位）
+static var _sim90_bad_s: float = 0.0          # 回落闩计时：90 档生效期帧间隔对应 fps < 75 的连续墙钟秒数
+const SIM90_FALLBACK_S := 3.0                 # 回落闩置位时长
+const SIM90_FALLBACK_GAP_MS := 1000.0 / 75.0  # 回落闩判据：墙钟帧间隔 > 此值（fps < 75）
 
 
 static func sim30_effective() -> bool:
@@ -62,7 +68,7 @@ static func sim30_effective() -> bool:
 	# 哨兵短路边 → OS mobile 门（-3 跳过）→ 开关真值。
 	if sim30_override == -2:
 		return false
-	if sim30_override != -3 and not OS.has_feature("mobile"):
+	if sim30_override != -3 and not GameConfig.is_mobile():
 		return false
 	return SIM_30HZ_ENABLED
 
@@ -71,16 +77,17 @@ static func _sim90_guard() -> bool:
 	# R299 90 档真值守卫：mobile ∧ 屏刷新 ≥90 ∧ fps_cap∈{0}∪[90,144] ∧ 非 headless。
 	# fps_cap=60（默认装机）守卫假 → 开箱现状逐位全等（90 档 opt-in 经 fps_cap 解锁）；
 	# 刷新率未知（-1）按不达标处理。
-	if not OS.has_feature("mobile"):
+	# R301：sim90_guard_enabled 默认关；screen_hz_override ≥ 0 = 当作在这块屏上（跳过 headless 早退）。
+	if not sim90_guard_enabled:
 		return false
-	if DisplayServer.get_name() == "headless":
+	if not GameConfig.is_mobile():
 		return false
-	# DisplayServer 非 GDScript 全局单例名（get_name 为 static 绑定、刷新率不是）——
-	# 经 Engine.get_singleton 动态取；headless 态本行不可达（上闸先返）
-	var ds: Object = Engine.get_singleton("DisplayServer")
-	if ds == null:
-		return false
-	if float(ds.call("get_screen_refresh_rate")) < 90.0:
+	var hz: float = screen_hz_override
+	if hz < 0.0:
+		if DisplayServer.get_name() == "headless":
+			return false
+		hz = DisplayServer.screen_get_refresh_rate()
+	if hz < 90.0:
 		return false
 	var cap := int(Meta.settings("fps_cap"))
 	return cap == 0 or (cap >= 90 and cap <= 144)
@@ -95,9 +102,41 @@ static func sim90_effective() -> bool:
 		return false
 	if sim30_effective():
 		return false
+	if _sim90_fallback:
+		return false
 	if _sim90_cache == -1:
 		_sim90_cache = 1 if _sim90_guard() else 0
 	return _sim90_cache == 1
+
+
+static func _sim90_fallback_feed(p_gap_ms: float) -> void:
+	# R301 回落保护：90 档生效期墙钟帧间隔对应 fps < 75 连续 3 s → 本局回落。
+	# 计时直接累加帧间隔（墙钟秒，可注入）；无样本（< 0：暂停恢复首帧 / 超过 100 ms 的帧间隔）视为中断，重计。
+	if _sim90_fallback:
+		return
+	if p_gap_ms < 0.0:
+		_sim90_bad_s = 0.0
+		return
+	if p_gap_ms <= SIM90_FALLBACK_GAP_MS:
+		_sim90_bad_s = 0.0
+		return
+	_sim90_bad_s += p_gap_ms / 1000.0
+	if _sim90_bad_s < SIM90_FALLBACK_S:
+		return
+	_sim90_fallback = true
+	_sim90_bad_s = 0.0
+	sim_refresh_profile()
+	Meta.settings_changed.emit("fps_cap")      # 经既有设置信号重应用物理频率（回落到 60 档）
+
+
+static func _sim90_fallback_clear() -> void:
+	# 新局清位：闩解除后按守卫重算档位，引擎键随设置信号重应用
+	_sim90_bad_s = 0.0
+	if not _sim90_fallback:
+		return
+	_sim90_fallback = false
+	sim_refresh_profile()
+	Meta.settings_changed.emit("fps_cap")
 
 
 static func sim_interp_effective() -> bool:
@@ -109,7 +148,7 @@ static func sim_interp_effective() -> bool:
 static func sim_subtick_half_rate() -> bool:
 	# R299 半频门抽谓词（:1089/:1155/:4530 三消费点一处定义）：= mobile ∧ not
 	# sim30_effective()——表达式同构原三处内联，行为零变化（90 档不参与半频门）。
-	return OS.has_feature("mobile") and not sim30_effective()
+	return GameConfig.is_mobile() and not sim30_effective()
 
 
 static func sim_refresh_profile() -> void:
@@ -247,6 +286,7 @@ var boot_fatal: Array = []                    # 致命错误清单（非空 → 
 var pipeline: RefCounted = null               # DamagePipeline 真件/桩（get_pipeline 工厂）
 var enemy_grid: SpaceGrid                     # 敌人格（弹-敌碰撞主路径）
 var enemy_bullet_grid: SpaceGrid              # 敌弹格（消弹查询）
+static var enemy_bullet_early_out: bool = true   # R301：无敌弹时跳过敌弹网格扫描与重建（回退开关）
 var player: Player = null
 var wave_director: WaveDirector = null
 var current_map_id: StringName = MapTable.FIRST_MAP_ID   # 当前地图（M2 多地图，用户反馈）
@@ -353,6 +393,9 @@ const DEEP_CLEAR_QUIET_BULLETS := 100
 var _deep_on_acc: float = 0.0
 var _deep_off_acc: float = 0.0
 var _deep_dwell_s: float = 0.0                # R289 修轮：本次深载已驻留时长（最小驻留判据）
+const FRAME_GAP_CLAMP_MS := 100.0              # R301 墙钟帧间隔单帧上限；超过（后台恢复）按无样本
+var _frame_gap_ms: float = -1.0                # R301 墙钟帧间隔（上次 _process 入口 → 本次；-1 无样本；调速器与 90 档回落闩共用）
+var _frame_gap_prev_us: int = -1
 var _ui_subtick_left: int = 1                 # R206：mobile 跳字半频相位（1=本帧驱动；桌面每帧恒 1）
 var _fx_subtick_left: int = 1                 # R207：mobile 元素特效层半频相位（同上）
 
@@ -398,7 +441,7 @@ func _ready() -> void:
 	# R205 真机取证：移动端自动开分阶段探针（§5.5 现成六段埋点，成本 ~12 次
 	# usec 读/帧可忽略）——DebugStats 1Hz 诊断日志读 stage_probe_us 拼每秒一行，
 	# 主页面「导出日志」取证 10fps 卡点；桌面/headless 缺省关（基准口径零扰动）。
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		stage_probe_enabled = true
 	change_state(GameConst.GameStatus.MENU)
 
@@ -521,10 +564,117 @@ func diag_counts() -> Dictionary:
 		# R229：裁N=弹池静载阀门一次性读数（触发后下一采样行 >0——真机判读键：裁N>0
 		# 证明阀门已触发，与 o 键对拍即定标 o 是否计隐藏静载；之后恒归 0）
 		&"pool_trimmed": _diag_counter_delta(&"proj_pool_trim"),
+		# R301 诊断键源（每 6 物理步采样环：刀窗/跳活取环均、砍取环内最大——直调不复位）
+		&"r301_slash_win": _diag_ring_mean(_diag_r301_win),
+		&"r301_engaged": _diag_ring_max(_diag_r301_eng),
+		&"r301_popups": _diag_ring_mean(_diag_r301_pop),
 	}
 
 
 var _diag_settles_last: int = -1           # R220 刀1：结N 差分基线（-1=下次拉取立基线返 0）
+const DIAG_R301_RING: int = 10                # 刀窗/砍/跳活 采样环长（每 6 物理步 1 采样 ≈ 1 s 游戏时间）
+var _diag_r301_win: Array[int] = []           # 开窗弧斩实体数采样环
+var _diag_r301_eng: Array[int] = []           # W9 本体贴身可砍刀数采样环
+var _diag_r301_pop: Array[int] = []           # 活跃跳字数采样环
+
+
+static func _diag_r301_due(p_phys_frame: int) -> bool:
+	# 每 6 物理步一次；键关或 diag_log 关时零成本
+	return DebugStats.diag_r301_keys and p_phys_frame % 6 == 0 \
+			and bool(Meta.settings("diag_log"))
+
+
+func _diag_r301_sample() -> void:
+	_diag_ring_push(_diag_r301_win, _diag_slash_open_count())
+	_diag_ring_push(_diag_r301_eng, _diag_engaged_count())
+	_diag_ring_push(_diag_r301_pop, popup_manager.active_popups if popup_manager != null else 0)
+
+
+func _diag_ring_push(p_ring: Array[int], p_v: int) -> void:
+	if p_ring.size() >= DIAG_R301_RING:
+		p_ring.pop_front()
+	p_ring.append(p_v)
+
+
+func _diag_ring_mean(p_ring: Array[int]) -> int:
+	if p_ring.is_empty():
+		return 0
+	var s := 0
+	for v in p_ring:
+		s += v
+	return int(round(float(s) / float(p_ring.size())))
+
+
+func _diag_ring_max(p_ring: Array[int]) -> int:
+	var m := 0
+	for v in p_ring:
+		m = maxi(m, v)
+	return m
+
+
+func _diag_slash_open_count() -> int:
+	# 鸭子读口：弧斩类归武器包，字段不在时 get() 返 null → 计 0
+	var n := 0
+	var pl: Player = player
+	if pl == null:
+		return 0
+	var slots: Array = pl.weapon_slots
+	for i in range(slots.size()):
+		n += _diag_slash_pool_open(slots[i])
+	var copies: Variant = pl.get("_summon_copies")
+	if copies is Array:
+		for c in copies:
+			n += _diag_slash_pool_open(c)
+	return n
+
+
+func _diag_slash_pool_open(p_w: Variant) -> int:
+	if p_w == null:
+		return 0
+	return _diag_slash_chain_open(p_w.get("_slash_pool"))
+
+
+func _diag_slash_chain_open(p_arr: Variant) -> int:
+	if not (p_arr is Array):
+		return 0
+	var n := 0
+	for s in p_arr:
+		if s == null:
+			continue
+		var wl: Variant = s.get("window_left")
+		if (wl is float or wl is int) and float(wl) > 0.0:
+			n += 1
+		n += _diag_slash_chain_open(s.get("_child_slashes"))
+	return n
+
+
+func _diag_engaged_count() -> int:
+	# 与 OrbitField.collect_engaged_strikes 同式的只读版（不建数组字典、不触发开火）；只数本体槽位的环绕力场
+	var n := 0
+	var pl: Player = player
+	if pl == null:
+		return 0
+	var slots: Array = pl.weapon_slots
+	for i in range(slots.size()):
+		var w: Variant = slots[i]
+		if not (w is Object):
+			continue
+		var of: Variant = (w as Object).get("orbit_field")   # 刀位/目标/开砍距离挂在武器的环绕力场实体上
+		if of == null:
+			continue
+		var tg: Variant = of.get("_knife_target")
+		var kp: Variant = of.get("_knife_pos")
+		var c: Variant = of.get("_last_center")
+		var r: Variant = of.get("engage_r")
+		if not (tg is Array and kp is Array and c is Vector2) or not (r is float or r is int):
+			continue
+		for j in range(mini(tg.size(), kp.size())):
+			var t: Variant = tg[j]
+			if t == null or not is_instance_valid(t) or bool(t.get("dead")):
+				continue
+			if ((t as Node2D).global_position - (c + kp[j])).length() <= float(r) + float(t.get("hitbox_r")):
+				n += 1
+	return n
 
 
 var _diag_counter_last: Dictionary = {}    # R226 仪表补码：DebugStats 计数差分基线（翻N）
@@ -780,6 +930,13 @@ func _process(p_delta: float) -> void:
 	# _process 仍被引擎驱动（主循环在跑）→ 测试侧预热路径行为不变。
 	# R289 A/B/C：深载滞回闩推进（战斗态 fps 采样；纯观测+一个静态闩写——不碰物理步序）
 	# 修轮：delta 钳 0.1s——后台恢复单帧补数秒不得一帧满足 2s 低帧门（评审 P2-2）。
+	# R301：墙钟帧间隔取样（仅手机——分级调速器第二信号；桌面路径零触碰）。
+	if GameConfig.is_mobile():
+		var _gap_now_us := Time.get_ticks_usec()
+		if _frame_gap_prev_us >= 0:
+			var _gap_ms := float(_gap_now_us - _frame_gap_prev_us) / 1000.0
+			_frame_gap_ms = _gap_ms if _gap_ms <= FRAME_GAP_CLAMP_MS else -1.0
+		_frame_gap_prev_us = _gap_now_us
 	_update_deep_load_at(float(Engine.get_frames_per_second()), p_delta)
 	if state == GameConst.GameStatus.MENU:
 		# R260 评审 MED-2：弹层模态期（祝福/设置）tex 泵同停——menu 侧泵挂起谓词为
@@ -807,7 +964,7 @@ func _process(p_delta: float) -> void:
 		# 尖峰（42-50ms/单面、boss 88-245ms）回潮战斗帧——缓解=波序重排
 		# _reorder_tex_prewarm_wave_first 前置当波项；vc 轮真机判读键=泵消化迟到型
 		# 生成帧尖峰，非泛称「开/波尖峰收窄」。
-		var _pw_budget := _playing_prewarm_budget(OS.has_feature("mobile"),
+		var _pw_budget := _playing_prewarm_budget(GameConfig.is_mobile(),
 			PerfGovernor.effective_tier() if PerfGovernor.frame_priority() else 3,
 			Enemy.fullload_dim())
 		DescPrewarm.pump(_pw_budget.x)
@@ -857,11 +1014,11 @@ var _pool_valve_done: bool = false            # 会话级闩（首次触发后�
 
 func _pool_valve_on() -> bool:
 	# 三重门（R223 _settle_cap_now 同序同款）：mobile ∧ 帧率优先 ∧ tier≤2。
-	# override 哨兵：-2 恒关；-3 跳过 OS.has_feature("mobile") 直入后两门（无头测试
+	# override 哨兵：-2 恒关；-3 跳过 GameConfig.is_mobile() 直入后两门（无头测试
 	# 的「模拟真机」哨兵——真机语义与测试口径共用同一条门序）。
 	if pool_valve_override == -2:
 		return false
-	if pool_valve_override != -3 and not OS.has_feature("mobile"):
+	if pool_valve_override != -3 and not GameConfig.is_mobile():
 		return false
 	if not PerfGovernor.frame_priority():
 		return false
@@ -901,7 +1058,7 @@ func _maybe_start_phase0_calib() -> void:
 	# 件侧 static 闩（完成后二次挂载自拆不占日志）+ 本实例闩（不再挂载）。
 	if _phase0_calib_latch:
 		return
-	if not (OS.has_feature("mobile") or phase0_calib_force):
+	if not (GameConfig.is_mobile() or phase0_calib_force):
 		return
 	if _menu_dwell_s < phase0_calib_delay_s:
 		return
@@ -920,6 +1077,8 @@ func _physics_process(p_raw_delta: float) -> void:
 	# 目标，零场景树副作用零分支变更（与段序头 _phys_t0 探针不同面——无条件记）。
 	DebugStats.diag_step_begin()
 	DebugStats.call_deferred(&"diag_flush_sentinel_early", Time.get_ticks_usec())
+	if _diag_r301_due(Engine.get_physics_frames()):
+		_diag_r301_sample()                # R301：刀窗/砍/跳活 采样（每 6 物理步，只读）
 	var _phys_t0 := Time.get_ticks_usec() if stage_probe_enabled else 0
 	var _probe_active := false              # R218 刀A：本帧是否有段记录（MENU/GAME_OVER 臂无段——他键不乱算）
 	GameConfig.advance_frame()
@@ -1029,7 +1188,10 @@ func _physics_process(p_raw_delta: float) -> void:
 			_hp_target.clear()
 			_hp_serial.clear()
 			enemy_grid.rebuild(spawner.active)
-			enemy_bullet_grid.rebuild(_collect_enemy_bullets())
+			# R301：无敌弹（活口 0 且网格已空）时跳过扫描与重建；活口漂移由弹池 1Hz 自愈重数兜底。
+			if not (enemy_bullet_early_out and _projectile_pool.team1_live == 0 \
+					and enemy_bullet_grid.is_empty()):
+				enemy_bullet_grid.rebuild(_collect_enemy_bullets())
 			if stage_probe_enabled:
 				# R213 拆键：网=双网格重建（120 敌满载 rebuild 与弹 tick 分开读——vc20
 				# 开局弹段 203ms 尖峰的归因粒度）
@@ -1072,7 +1234,7 @@ func _physics_process(p_raw_delta: float) -> void:
 			_tick_separation(gd)
 			if death_flush_frame:
 				_flush_deaths()              # R285 T3 冲刷点②：⑤ 尾（DOT/反应杀——
-			                                 # elemental.tick+detect_reactions+分离之后、⑥ 前）
+				                                 # elemental.tick+detect_reactions+分离之后、⑥ 前）
 			if stage_probe_enabled:
 				stage_probe_us[&"enemy"] = Time.get_ticks_usec() - _probe_t0
 				stage_probe_us_peak[&"enemy"] = maxi(int(stage_probe_us_peak.get(&"enemy", 0)), int(stage_probe_us[&"enemy"]))
@@ -1313,7 +1475,7 @@ func change_state(p_new: int) -> bool:
 	# （超 120 档预算线 8.33ms 即掉档）——抖动帧率比稳定 60 更卡眼（「不丝滑」观感
 	# 根源，与渲染质量无关）。稳 60 的 16.6ms 预算全容纳菜单负载=零掉帧；物理 60Hz
 	# 与渲染 60 对齐。离 MENU 恢复用户 fps_cap 帽（_apply_fps_cap 同式：0=不限复位）。
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		if p_new == GameConst.GameStatus.MENU:
 			Engine.max_fps = 60
 		else:
@@ -1929,6 +2091,7 @@ func start_run(p_daily_seed: int = -1) -> bool:
 	if not change_state(GameConst.GameStatus.PLAYING):
 		return false
 	PerfGovernor.notify_new_run()             # R222 Fix G：新局重臂（正信号——评审修轮）
+	_sim90_fallback_clear()                   # R301：90 档回落闩新局清位
 	# R267 刀P1【偏差声明】：设计处方 6「4 调用点统一改分档口径」未从——
 	# qa_r227_bake_a:83（continue_run→built==12+ready）/ bake_b:121（restart→built==12）/
 	# probe_r267_coldstart:49（start_run 直调→built==12）锁死「override=1 冷图集时入口
@@ -2560,6 +2723,7 @@ func restart_run() -> bool:
 	if not change_state(GameConst.GameStatus.PLAYING):
 		return false
 	PerfGovernor.notify_new_run()             # R222 Fix G：重开=新局（暂停面板重开/结算重开
+	_sim90_fallback_clear()                   # R301：90 档回落闩新局清位
 	                                          # 都在此口——评审 high：观测闩漏臂路径）
 	PopupGlyphAtlas.ensure_runstart_bake()    # R227：位图激活兜底（同 start_run 口）
 	RunSave.clear()
@@ -3031,7 +3195,7 @@ func _merged_overflow_budget_ms() -> float:
 	# R212 刀4 预算真源：mobile 8ms / 桌面·headless 35ms（R189 原口径）；测试覆写优先
 	if merged_overflow_budget_override_ms >= 0.0:
 		return merged_overflow_budget_override_ms
-	return MERGED_OVERFLOW_BUDGET_MS_MOBILE if OS.has_feature("mobile") \
+	return MERGED_OVERFLOW_BUDGET_MS_MOBILE if GameConfig.is_mobile() \
 		else MERGED_OVERFLOW_BUDGET_MS
 
 
@@ -3933,8 +4097,12 @@ func _update_deep_load_at(p_fps: float, p_delta: float) -> void:
 	# _deep_field_quiet()（满载不撤档——消除 13s 裸奔保护缺口）。
 	# R289 修轮（评审 P2-2）：单帧 delta 钳 0.1s（后台恢复可能补数秒——不得一帧满足
 	# 「低帧持续 2s」；钳在后台架可直测）。
+	# R301：手机由分级调速器接管（_ladder_on 假 = 非手机或 ladder_override=0 → 下方 fps 闩逐字不变）。
+	var _ladder_on := PerfGovernor.ladder_on()
 	p_delta = minf(p_delta, DEEP_DELTA_CLAMP_S)
 	if not PerfGovernor.boost_mode():
+		if _ladder_on:
+			PerfGovernor.ladder_reset()
 		PerfGovernor.set_deep_active(false)
 		_deep_on_acc = 0.0
 		_deep_off_acc = 0.0
@@ -3943,6 +4111,9 @@ func _update_deep_load_at(p_fps: float, p_delta: float) -> void:
 	var st := state
 	if st == GameConst.GameStatus.MENU or st == GameConst.GameStatus.GAME_OVER \
 			or st == GameConst.GameStatus.BOOT:
+		if _ladder_on and PerfGovernor.load_tier() > 0:
+			PerfGovernor.ladder_reset()
+			_apply_boost_resolution()
 		if PerfGovernor.deep_active():
 			PerfGovernor.set_deep_active(false)
 			_apply_boost_resolution()
@@ -3951,7 +4122,13 @@ func _update_deep_load_at(p_fps: float, p_delta: float) -> void:
 		_deep_dwell_s = 0.0
 		return
 	if st != GameConst.GameStatus.PLAYING or (get_tree() != null and get_tree().paused):
+		_frame_gap_ms = -1.0                  # R301：恢复战斗的首帧不带暂停前的帧间隔样本
 		return                               # 选卡/暂停：冻结（闩值保持）
+	if sim90_guard_enabled and sim90_effective():
+		_sim90_fallback_feed(_frame_gap_ms)     # R301：90 档回落保护（墙钟帧间隔）
+	if _ladder_on:
+		_update_load_ladder(p_delta)
+		return
 	if p_fps < DEEP_ON_FPS:
 		_deep_on_acc += p_delta
 		_deep_off_acc = 0.0
@@ -3977,6 +4154,16 @@ func _update_deep_load_at(p_fps: float, p_delta: float) -> void:
 		_deep_off_acc = 0.0
 		_deep_dwell_s = 0.0
 		_apply_boost_resolution()            # R291：同上——C 档已删，幂等零写
+
+
+func _update_load_ladder(p_delta: float) -> void:
+	# R301 调速器推进（手机战斗态专属）：两个信号 = 当帧步冲刷耗时 + 墙钟帧间隔；
+	# 深载闩随档位在 PerfGovernor._lad_write 单点同步；档变走应用器单点（fps 闩分支同款）。
+	var _before := PerfGovernor.load_tier()
+	PerfGovernor.ladder_feed(p_delta, float(DebugStats.frame_busy_us()) / 1000.0,
+		_frame_gap_ms, _deep_field_quiet())
+	if PerfGovernor.load_tier() != _before:
+		_apply_boost_resolution()
 
 
 func _deep_field_quiet() -> bool:
@@ -4149,6 +4336,7 @@ func continue_run() -> bool:
 	if not change_state(GameConst.GameStatus.PLAYING):
 		return false
 	PerfGovernor.notify_new_run()             # R222 Fix G：继续存档=新局（正信号重臂）
+	_sim90_fallback_clear()                   # R301：90 档回落闩新局清位
 	PopupGlyphAtlas.ensure_runstart_bake()    # R227：位图激活兜底（同 start_run 口）
 	# R198（R192-low4）：继续局进局路径同样复位告警双闸（与 start_run 同口径）
 	if pipeline != null and pipeline.has_method(&"reset_run_alarms"):

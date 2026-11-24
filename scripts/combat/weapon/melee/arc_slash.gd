@@ -107,6 +107,9 @@ var _struck: Dictionary = {}                  # 同窗已判定目标去重（ui
 var _expire_fired: bool = false               # ⑧ 窗末 ON_EXPIRE 一次性闸（每窗重置）
 var _child_slashes: Array[ArcSlash] = []      # ⑧ 本窗派生的子斩窗（由本实体驱动 tick）
 var _slot_pooled: bool = false                # R294 子斩槽池：本实体是池槽（窗闭回池）
+var slot_index: int = -1                     # R301：槽号（每宿主分池内固定编号；-1 = 静态池/溢出件）
+var _pool_host: OrbitWeapon = null           # R301：所属每宿主分池的宿主（null = 静态池）
+var _baked_on: bool = false                  # R301：本窗走烘焙实例路径（节点自身不重绘）
                                               # / 溢出件（窗闭 queue_free 旧路径）
 var _echo_left: float = -1.0                  # §7.2 同心回斩倒计时（-1 = 未挂账；窗末挂账）
 var _echo_center: Vector2 = Vector2.ZERO      # 回斩中心快照（= 本窗中心——同心）
@@ -158,6 +161,7 @@ func spawn(p_params: Dictionary) -> void:
 	_dash_radius = -1.0                          # R245 §3.4-3：重铺后首帧虚线必重绘（半径锚复位）
 	_bc_gen = -1                                 # R290：重铺后挡弹概率缓存失效（换宿主/换构筑必重算）
 	_clear_children()
+	_baked_clear()                               # R301：槽复用前清掉上一窗的实例
 	visible = false
 	z_index = 5                                  # 敌/玩家之上（R7：原默认 z 被怪精灵压住）
 
@@ -189,8 +193,197 @@ func open_window(p_facing: float, p_center: Vector2 = Vector2.INF,
 	window_left = OrbitWeapon.SLASH_WINDOW
 	_struck.clear()
 	_expire_fired = false
-	visible = true
-	queue_redraw()
+	visible = not _resolve_baked()
+	if visible:
+		queue_redraw()
+
+
+func immediate_command_count() -> int:
+	# 即时绘制下本窗一条重绘的绘制命令条数（commands_per_step 的回落折算；估算值）
+	var n := 1                                   # 刀尖弧光
+	if not PerfGovernor.visual_trim_on():
+		n += 2 * (1 if (_crystal_visual_on() and _fx_quality() == 0) else 2)
+		if transcended and blade_style != STYLE_GREATSWORD:
+			n += 2 * T2_GHOST_AHEAD
+	return n + (7 if _crystal_visual_on() else 5)
+
+
+# ── R301 烘焙实例路径：开窗时定图集格集合，tick 内只写宿主绘制节点的实例 ──
+const MeleeBake := preload("res://scripts/render/melee_bake.gd")
+const CELL_BLADE: Array = [Vector2i(256, 64), Vector2i(256, 128), Vector2i(512, 128), Vector2i(512, 256)]   # 刀体格候选（小到大）
+const CELL_TIP: Array = [Vector2i(128, 64), Vector2i(256, 128), Vector2i(256, 256)]
+const TIP_PAINT_ROT := PI * 0.5              # 刀尖弧光在格里的朝向：切向对齐格 x 轴（窄长内容省格）
+const TIP_SCALE_STEP := 1.125                # 刀尖弧光按 1/8 档相对缩放出图：半径连续变时不必每个半径重烘一格
+var _inst_slot: int = -1                      # 宿主绘制节点的槽号（-1 = 无槽，走即时绘制）
+var _baked_set = null                         # 本窗在用的图集格集合（MeleeBake.TilePack）
+var _crystal_override: int = -1               # 烘焙画笔：水晶路径注入位（-1 = 实时判）
+var _paint_scale: float = 1.0                 # 烘焙画笔：表缩放（刀体按缩放档出图）
+
+
+class TilePainter extends RefCounted:
+	# 烘焙画笔回调对象（MeleeBake.request_tile 的 p_paint）：按部件参数绑定，画笔按挂点缓存
+	static var cache: Dictionary = {}
+
+	var part: int = 0
+	var style: StringName = STYLE_SABER
+	var tint := Color.WHITE
+	var t2 := false
+	var crystal_on := false
+	var radius := 150.0
+	var scale_q := 1.0                          # 刀体按 0.25 档缩放出图（实例只再缩 ≤12.5%，不糊）
+
+	func paint(p_host: Node2D) -> Dictionary:
+		var painter: ArcSlash = cache.get(p_host.get_instance_id())
+		if painter == null or not is_instance_valid(painter):
+			painter = ArcSlash.new()
+			p_host.add_child(painter)
+			cache[p_host.get_instance_id()] = painter
+		painter.blade_style = style
+		painter.blade_tint = tint
+		painter.transcended = t2
+		painter._crystal_override = 1 if crystal_on else 0
+		painter.slash_radius = radius
+		painter._paint_part = part
+		painter._paint_scale = scale_q
+		var box: Rect2 = painter.part_box(part)
+		# unit = 每 1 画笔 px 对应的表缩放 1 像素数（刀体 1/q；刀尖按真实半径画，= 1）
+		var unit := 1.0 / scale_q if part != PART_TIP else 1.0
+		return {"node": painter, "box": Rect2(box.position / unit, box.size / unit), "unit": unit}
+
+
+func _bake_keys(p_radius: float) -> PackedStringArray:
+	# 本窗各部件的图集格键（下标 = 部件序；空串 = 该部件不画）
+	var tint := MeleeBake.tint8(_live_blade_tint())
+	var cr := _crystal_visual_on()
+	var q := _fx_quality()
+	var step := roundi(clampf(p_radius / BLADE_TABLE_R, 0.8, 2.4) * 4.0)
+	var keys := PackedStringArray()
+	keys.resize(PART_COUNT)
+	for k in range(1 if (cr and q == 0) else 2):
+		keys[k] = MeleeBake.bake_key(k, blade_style, tint, transcended, cr, q, step)
+	if transcended and blade_style != STYLE_GREATSWORD:
+		for k in range(T2_GHOST_AHEAD):
+			keys[PART_LEAD0 + k] = MeleeBake.bake_key(PART_LEAD0 + k, blade_style, tint,
+				transcended, cr, q, step)
+	keys[PART_BODY] = MeleeBake.bake_key(PART_BODY, blade_style, tint, transcended, cr, q, step)
+	keys[PART_TIP] = _tip_key(p_radius)
+	return keys
+
+
+static func _tip_bucket(p_radius: float) -> int:
+	return int(floor(log(maxf(p_radius, 1.0) / BLADE_TABLE_R) / log(TIP_SCALE_STEP)))
+
+
+static func _tip_key(p_radius: float) -> String:
+	return "T|%d" % _tip_bucket(p_radius)
+
+
+static func _tip_bake_radius(p_radius: float) -> float:
+	return BLADE_TABLE_R * pow(TIP_SCALE_STEP, float(_tip_bucket(p_radius)))
+
+
+func _request_keys(p_keys: PackedStringArray, p_radius: float) -> void:
+	var tint := MeleeBake.tint8(_live_blade_tint())
+	var q := float(roundi(clampf(p_radius / BLADE_TABLE_R, 0.8, 2.4) * 4.0)) * 0.25
+	for i in range(PART_COUNT):
+		var key := p_keys[i]
+		if key == "" or MeleeBake.is_ready(key):
+			continue
+		var painter := TilePainter.new()
+		painter.part = i
+		painter.style = blade_style
+		painter.tint = tint
+		painter.t2 = transcended
+		painter.crystal_on = _crystal_visual_on()
+		var is_tip := i == PART_TIP
+		painter.radius = _tip_bake_radius(p_radius) if is_tip else p_radius
+		painter.scale_q = 1.0 if is_tip else q
+		MeleeBake.request_tile(key, Callable(painter, &"paint"),
+			CELL_TIP if is_tip else CELL_BLADE, (1.0 / painter.radius) if is_tip else 1.0)
+
+
+func bake_register(p_radius: float) -> void:
+	# 预登记：本窗与各代子斩窗（半径 ×CHILD_RADIUS_RATIO 递推）会用到的键，开战前烘好
+	if not MeleeBake.bake_on():
+		return
+	var r := p_radius
+	for gen in range(MAX_GENERATION + 1):
+		var keys := _bake_keys(r)
+		_request_keys(keys, r)
+		r = maxf(r * CHILD_RADIUS_RATIO, 1.0)
+
+
+func _resolve_baked() -> bool:
+	# 烘焙路径判定（每窗开窗一次）。键未就绪时沿用旧集合或同宿主另一在用集合
+	#（半径或配色短滞后），都没有才回落即时绘制并计 fallback_hits。
+	_baked_on = false
+	var ow := weapon as OrbitWeapon
+	var layer: Node2D = ow.melee_layer() if ow != null else null
+	if _inst_slot < 0 or not MeleeBake.bake_on() or layer == null:
+		_baked_set = null
+		return false
+	var keys := _bake_keys(slash_radius)
+	var pk := "|".join(keys)
+	var set = MeleeBake.pack_cached(pk)
+	if set == null:
+		_request_keys(keys, slash_radius)
+		set = MeleeBake.pack_acquire(pk, keys)
+		if set == null:
+			# R301 A2：新键还在烘 / 等上传 → 先用同族最近缩放档的格（只差清晰度），不回落即时绘制
+			set = MeleeBake.pack_similar(pk, keys)
+		if set == null:
+			set = _baked_set
+			if set != null and not set.alive:
+				set = null
+			if set == null:
+				set = ow._bake_hint
+				if set != null and not set.alive:
+					set = null
+			if set == null:
+				_baked_set = null
+				MeleeBake.fallback_hit()
+				return false
+	_baked_set = set
+	ow._bake_hint = set
+	layer.note_pack(_inst_slot, set)
+	_baked_on = true
+	return true
+
+
+func _pose_write() -> void:
+	# 烘焙路径每步：姿态 + 逐部件写实例（节点自身不重绘）。残影刀把数随挥斩进度增减，
+	# 没写到的槽要清——否则上一拍的残影冻在原位到窗末
+	window_pose()                                # 节点不重绘 → 姿态没人算，这里补
+	var layer: Node2D = (weapon as OrbitWeapon).melee_layer()
+	var tiles: PackedInt32Array = _baked_set.tiles
+	var base := _inst_slot * PART_COUNT
+	for k in range(wp_trail_drawn):
+		layer.write(base + k, position, wp_rot[k], wp_bscale, tiles[k], 1.0)
+	for k in range(wp_trail_drawn, PART_LEAD0):
+		layer.write(base + k, position, 0.0, 0.0, -1, 0.0)
+	for k in range(wp_lead_drawn):
+		layer.write(base + PART_LEAD0 + k, position, wp_rot[PART_LEAD0 + k],
+			wp_bscale, tiles[PART_LEAD0 + k], 1.0)
+	for k in range(PART_LEAD0 + wp_lead_drawn, PART_BODY):
+		layer.write(base + k, position, 0.0, 0.0, -1, 0.0)
+	layer.write(base + PART_BODY, position, wp_sweep, wp_bscale, tiles[PART_BODY], 1.0)
+	layer.write(base + PART_TIP, position,
+		wp_sweep - deg_to_rad(TIP_ARC_DEG) * 0.5 - TIP_PAINT_ROT, slash_radius, tiles[PART_TIP], 1.0)
+
+
+func _baked_clear() -> void:
+	# 窗闭/回收：本槽六个实例清空
+	if not _baked_on:
+		return
+	_baked_on = false
+	var ow := weapon as OrbitWeapon
+	var layer: Node2D = ow.melee_layer() if ow != null else null
+	if layer == null:
+		return
+	var base := _inst_slot * PART_COUNT
+	for k in range(PART_COUNT):
+		layer.write(base + k, Vector2.ZERO, 0.0, 0.0, -1, 0.0)
+	layer.note_pack(_inst_slot, null)            # 槽不再引用本窗的格集合（图集搬移时这些格可被淘汰）
 
 
 func tick(p_game_delta: float, p_center: Vector2) -> void:
@@ -214,7 +407,14 @@ func tick(p_game_delta: float, p_center: Vector2) -> void:
 			_dispatch_window_expire(center)
 			_arm_echo(center)                        # §7.2 同心回斩挂账（窗末一次性）
 		_dash_shown = false                     # 二cv#2：窗口内容回归，虚线切换帧重挂
-		queue_redraw()
+		if _baked_on:
+			# R301 烘焙路径：实例在物理步里写，节点不重绘；窗末步清实例
+			if window_left > 0.0:
+				_pose_write()
+			else:
+				_baked_clear()
+		else:
+			queue_redraw()
 	elif _range_dash_active():
 		# 二cv#2 待机范围虚线：本体槽窗口外保持可见（窗口内刀本体在扫，即范围的动态
 		# 演示；窗口外补静态虚线弧）。锚随宿主 muzzle 逐 tick 平移——位移动不换绘制
@@ -277,24 +477,54 @@ var _nullify_ctr: int = 0     # R291 峰值刀：深载消弹查询半频相位�
 # judge_skip_override：深载跳拍测试注入口（trail_halffreq_override 先例：-1 自动随
 # PerfGovernor.deep_load / 0 强关 / 1 强开——只替换深载谓词，_struck 帽条件不动）。
 static var judge_skip_override: int = -1
+static var bullet_empty_early_out := true       # R301：空弹场不发弧查询（一键回退；仅手机路径生效）
+# R301 A-T9：深载裁剪读口迁移开关（-1/0 读 deep_load 即改前口径 / 1 改读 weapon_lod_on，档位 ≥ 1）
+static var deep_cut_override: int = -1
+# R301 A-T7：级联共享候选查询（-1 自动 / 0 关 / 1 开）；遥测 arc_share_fills = 圆扫填充次数
+static var cascade_share_override: int = -1
+static var arc_share_fills: int = 0
+# R301 A-T9：ON_HIT 词条上下文缓冲（-1 自动 / 0 关 / 1 开）；遥测 _tctx_news = 新建累计
+static var ctx_reuse_override: int = -1
+static var _tctx_news: int = 0
+static var _elem_news: int = 0                   # 遥测：宿主元素池重取累计
+# R301 A-O3：同武器同帧同目标的重复命中短路（0 关【默认】/ 1 开 / -1 自动=手机且深载）。
+# 重复命中本就被管线幂等闸折返（零伤害），但每次仍付整条命中链 + ON_HIT 词条/元素附着；
+# 短路后这些不再触发 = 玩法影响，默认关、须用户拍板。遥测 arc_dup_skip。
+static var dup_hit_skip: int = 0
+static var _dup_frame: int = -1
+static var _dup_map: Dictionary = {}             # 武器实例 id → {目标 uid: true}（换帧清空）
+var _hit_ctx: TraitContext = null                # R301 A-T9：ON_HIT 词条上下文缓冲
+var _keep_buf: Array[ArcSlash] = []              # R301 A-T9：_tick_children 存活子件缓冲
+var _elem_pool: Array[int] = []                  # R301 A-T9：宿主元素池缓存（_elem_gen/_elem_owner 为锚）
+var _elem_gen: int = -1
+var _elem_owner: int = 0
+
 const NULLIFY_QUERY_CAP := 8                  # 深载单次消弹查询结算弹数帽（超帽弹不掷骰
                                               # 不 nullify 不发 EventBus 涟漪——纯披露降载）
 
 
+static func _deep_cut_on() -> bool:
+	# R301 A-T9：读口迁移默认不启用——档位 1 上多跳拍/多折算等于改命中口径，须用户拍板；
+	# deep_cut_override = 1 才改读 weapon_lod_on()（档位 ≥ 1），其余一律仍是改前的 deep_load。
+	if deep_cut_override == 1:
+		return PerfGovernor.weapon_lod_on()
+	return PerfGovernor.deep_load()
+
+
 func _judge_skip_due() -> bool:
 	# R294：深载跳拍门（judge_skip_override 注入口只换谓词——测试可在 boost 关态
-	# 单独驱动跳拍臂；产品默认随 deep_load）。
+	# 单独驱动跳拍臂；产品默认随深载）。
 	if judge_skip_override == 0:
 		return false
 	if judge_skip_override == 1:
 		return true
-	return PerfGovernor.deep_load()
+	return _deep_cut_on()
 
 
 func _nullify_due() -> bool:
 	# R291 峰值刀：深载期敌弹网格查询隔执行拍一次（查询频次 ×0.5）；boost 关/deep
 	# 关 → 恒真（逐拍查询，关态逐位不变）。相位只在深载期翻转——闩解除即刻恢复逐拍。
-	if not PerfGovernor.deep_load():
+	if not _deep_cut_on():
 		return true
 	_nullify_ctr = 1 - _nullify_ctr
 	return _nullify_ctr == 0
@@ -303,9 +533,49 @@ func _nullify_due() -> bool:
 func _nullify_fold(p_c: float) -> float:
 	# R291：半频折算——两拍合一概率 1−(1−p)²（R289 W8 挡弹同族先例）。W9 nullify
 	# 恒 1.0 → 折算不变（纯省查询）；关态原值直传。
-	if PerfGovernor.deep_load():
+	if _deep_cut_on():
 		return 1.0 - (1.0 - p_c) * (1.0 - p_c)
 	return p_c
+
+
+func _cascade_share_on(p_ow: OrbitWeapon) -> bool:
+	# 自动 = 手机 ∧ 档位 ≥ 1 ∧ 网格非原生：原生网格下逐窗 query_arc 反而比共享候选快一倍以上，不开。
+	if cascade_share_override == 0:
+		return false
+	if cascade_share_override == 1:
+		return true
+	return GameConfig.is_mobile() and PerfGovernor.weapon_lod_on() \
+		and enemy_grid != null and not enemy_grid._native_on
+
+
+func _cascade_query(p_ow: OrbitWeapon, p_center: Vector2) -> void:
+	# 同心窗共用一次圆扫、逐窗按 query_arc 同式过滤（候选顺序不变，两臂逐位一致靠这一点）；
+	# 换帧/换中心/要更大半径才重扫，_cascade_fresh 由宿主每拍入口清。
+	var need_r := maxf(slash_radius, p_ow.effective_slash_radius())
+	if not p_ow._cascade_fresh or p_ow._cascade_frame != GameConfig.frame_stamp \
+			or p_ow._cascade_center != p_center or p_ow._cascade_radius < need_r:
+		p_ow._cascade_cands.clear()
+		p_ow._cascade_cands.append_array(enemy_grid.query_circle(p_center, need_r))
+		p_ow._cascade_center = p_center
+		p_ow._cascade_radius = need_r
+		p_ow._cascade_frame = GameConfig.frame_stamp
+		p_ow._cascade_fresh = true
+		arc_share_fills += 1
+		DebugStats.count(&"arc_query_n")         # 共享臂只按圆扫次数计
+	var mr := enemy_grid.max_entity_radius()
+	var reach := slash_radius + mr
+	var half := deg_to_rad(arc_deg) * 0.5
+	_cand_buf.clear()
+	for c in p_ow._cascade_cands:
+		var cp := enemy_grid._pos_of(c)
+		var d := cp.distance_squared_to(p_center)
+		if d > reach * reach:
+			continue
+		if d > 0.0001:
+			var rel := wrapf((cp - p_center).angle() - facing, -PI, PI)
+			if absf(rel) > half:
+				continue
+		_cand_buf.append(c)
 
 
 func _judge_arc(p_center: Vector2) -> void:
@@ -330,10 +600,17 @@ func _judge_arc(p_center: Vector2) -> void:
 	if window_left > 0.0 and _judge_skip_due() and _struck.size() >= cap:
 		DebugStats.count(&"arc_judge_skip")
 		return
-	_cand_buf.clear()
-	_cand_buf.append_array(enemy_grid.query_arc(p_center, slash_radius,
-		facing, deg_to_rad(arc_deg) * 0.5))
-	DebugStats.count(&"arc_query_n")
+	var ow := weapon as OrbitWeapon
+	if ow != null and _cascade_share_on(ow):
+		if enemy_grid.is_empty():
+			_cand_buf.clear()                   # 空网格必零候选，不发查询
+			return
+		_cascade_query(ow, p_center)
+	else:
+		_cand_buf.clear()
+		_cand_buf.append_array(enemy_grid.query_arc(p_center, slash_radius,
+			facing, deg_to_rad(arc_deg) * 0.5))
+		DebugStats.count(&"arc_query_n")
 	var hit := 0
 	for target in _cand_buf:
 		if hit >= cap:
@@ -344,21 +621,94 @@ func _judge_arc(p_center: Vector2) -> void:
 		if _struck.has(uid):
 			continue
 		_struck[uid] = true
+		if _dup_hit(weapon, uid):
+			DebugStats.count(&"arc_dup_skip")
+			hit += 1                             # 仍占本拍命中名额：目标选取与改前逐位一致
+			continue
 		_slash_hit(target, p_center)
 		hit += 1
+
+
+static func _dup_skip_on() -> bool:
+	if dup_hit_skip == 1:
+		return true
+	if dup_hit_skip == 0:
+		return false
+	return GameConfig.is_mobile() and PerfGovernor.deep_load()
+
+
+static func _dup_hit(p_weapon: Node, p_target_uid: int) -> bool:
+	# 幂等键同管线：(武器, 目标, 帧)。键用武器实例 id——僚机副本与本武器 uid 各异，各自首发不短路。
+	if not _dup_skip_on():
+		return false
+	var frame: int = GameConfig.frame_stamp
+	if frame != _dup_frame:
+		_dup_frame = frame
+		_dup_map.clear()
+	var wk := p_weapon.get_instance_id()
+	var seen: Dictionary = _dup_map.get(wk, {})
+	if seen.has(p_target_uid):
+		return true
+	seen[p_target_uid] = true
+	_dup_map[wk] = seen
+	return false
+
+
+func _hit_ctx_acquire() -> TraitContext:
+	# R301 A-T9：上一份词条上下文没被词条留引用（引用计数回到 1）时复位复用；字段全清。
+	# 引用计数须在取局部引用之前判（局部引用自身 +1）。
+	if _hit_ctx != null and _hit_ctx.get_reference_count() == 1:
+		var tctx: TraitContext = _hit_ctx
+		tctx.event = 0
+		tctx.projectile = null
+		tctx.beam = null
+		tctx.melee = null
+		tctx.weapon = null
+		tctx.target = null
+		tctx.damage_ctx = null
+		tctx.game_delta = 0.0
+		tctx.split_request = {}
+		tctx.attach_request = {}
+		tctx.melee_split_request = {}
+		tctx.attach_requests.clear()
+		tctx.host_elements.clear()
+		return tctx
+	_tctx_news += 1
+	return TraitContext.new()
+
+
+func _host_elements() -> Array[int]:
+	# R301 A-T9：宿主元素池按词条世代缓存（_live_blade_tint 同款锚）；返回副本，防消费方改到缓存。
+	var ts: TraitStack = weapon.trait_stack if weapon != null and is_instance_valid(weapon) else null
+	if ts != null:
+		var gen: int = int(ts.runtime_generation)
+		var owner: int = weapon.get_instance_id()
+		if gen != _elem_gen or owner != _elem_owner:
+			_elem_pool = weapon._element_pool()
+			_elem_gen = gen
+			_elem_owner = owner
+			_elem_news += 1
+		var out: Array[int] = []
+		out.append_array(_elem_pool)
+		return out
+	return weapon._element_pool()
 
 
 func _slash_hit(p_target: Node2D, p_center: Vector2) -> void:
 	# 挥斩结算（武器面板快照展开 → 管线；§4.4 同构时序）
 	var ctx := weapon.build_damage_context(p_target)
 	ctx.base_atk *= atk_mult                     # ⑧ 子斩伤害比（缺省 1.0 恒等）
-	var tctx := TraitContext.new()
+	var reuse := ctx_reuse_override != 0 \
+		and (ctx_reuse_override == 1 or (GameConfig.is_mobile() and PerfGovernor.weapon_lod_on()))
+	var tctx: TraitContext = _hit_ctx_acquire() if reuse else TraitContext.new()
+	if reuse:
+		_hit_ctx = tctx                        # 先占缓冲：本次派发中引用计数 ≥ 2，下次判定自见分晓
 	tctx.event = GameConst.TraitEvent.ON_HIT
 	tctx.weapon = weapon
 	tctx.melee = self
 	tctx.target = p_target
 	tctx.damage_ctx = ctx
-	tctx.host_elements = weapon._element_pool()  # ⑦ 宿主元素全集（§6.4 守卫输入；空池=无限制）
+	tctx.host_elements = _host_elements() if reuse else weapon._element_pool()  # ⑦ 宿主元素全集（§6.4 守卫输入；空池=无限制）
 	if weapon.trait_stack != null:
 		for pool in weapon.trait_stack.collect_mult_pools(tctx):
 			ctx.mult_pools.append(pool)
@@ -415,6 +765,8 @@ func _nullify_enemy_bullets(p_center: Vector2, p_chance: float) -> void:
 	# 缺席的概率桩回落全额（无宿主即无 live 口，chance 须经 nullify 才 >0，本分支不可达）。
 	if enemy_bullet_grid == null:
 		return
+	if bullet_empty_early_out and GameConfig.is_mobile() and enemy_bullet_grid.is_empty():
+		return                                 # 空弹场必零候选，省掉整条弧查询
 	var query_r := slash_radius
 	if not nullify and weapon != null and is_instance_valid(weapon):
 		query_r = OrbitWeapon.block_radius_for(int(weapon.level))
@@ -471,33 +823,56 @@ func _open_child_slashes(p_center: Vector2, p_request: Dictionary) -> void:
 
 
 # ── R294 子斩槽池（深载节点 churn 刀：子斩/回斩窗 new+free → 槽复用，DeathPop 池同款） ──
-const CHILD_SLOT_MAX := 16                     # 槽池上限（并发子斩窗帽；池空且满→溢出旧路径）
+const CHILD_SLOT_MAX := 16                     # 静态池上限（桌面 / 无宿主夹具；池空且满→溢出旧路径）
+const CHILD_SLOT_MAX_MOBILE := 96              # R301：手机每宿主分池上限
 static var _child_slots: Array[ArcSlash] = []  # 空闲槽栈（LIFO）
 static var _child_slot_active: int = 0         # 在外槽计数（acquire/release 双向记账——
                                                # 宿主整树释放的悬挂槽由 pop 侧 valid 剔除，
                                                # 计数只增不减=退化溢出新建，安全方向）
 static var child_slot_pool_enabled := true     # 一键回退（false=旧 new+free 全路径逐位）
+static var child_slot_max_override: int = -1   # R301：上限测试注入口（-1 自动）
+static var host_pool_override: int = -1        # R301：每宿主分池注入口（-1 自动=手机开 / 0 关 / 1 开）
+static var _overflow_created: int = 0          # R301 遥测：溢出臂新建累计
 static var _child_slot_news: int = 0           # 遥测：新建累计（DeathPop _pool_news 同款）
 static var _child_slot_hits: int = 0           # 遥测：复用累计（DeathPop _pool_hits 同款）
 
 
+static func child_slot_max() -> int:
+	if child_slot_max_override >= 0:
+		return child_slot_max_override
+	return CHILD_SLOT_MAX_MOBILE if GameConfig.is_mobile() else CHILD_SLOT_MAX
+
+
+static func host_pool_on() -> bool:
+	if host_pool_override == 0:
+		return false
+	if host_pool_override == 1:
+		return true
+	return GameConfig.is_mobile()
+
+
 static func child_slot_pool_stats() -> Dictionary:
-	# 稳态断言读口：{active, free, news, hits}
+	# 稳态断言读口：{active, free, news, hits, overflow_created}
 	return {"active": _child_slot_active, "free": _child_slots.size(),
-		"news": _child_slot_news, "hits": _child_slot_hits}
+		"news": _child_slot_news, "hits": _child_slot_hits,
+		"overflow_created": _overflow_created}
 
 
 func _recycle_child_slot(p_child: ArcSlash) -> void:
-	# 槽回收：visible 关（窗还开着的 _clear_children 回收路径防冻结刀形入画）+ 回栈。
+	# 槽回收：visible 关（窗还开着的 _clear_children 回收路径防冻结刀形入画）+ 回所属池。
 	# 只收池槽（_slot_pooled）——溢出件走调用方 queue_free/free。
+	p_child._baked_clear()                       # R301：窗还开着就被回收的槽，实例一并清
 	p_child.visible = false
 	p_child.queue_redraw()
-	_child_slots.append(p_child)
-	_child_slot_active -= 1
+	if is_instance_valid(p_child._pool_host):
+		p_child._pool_host._child_free.append(p_child)
+	else:
+		_child_slots.append(p_child)
+		_child_slot_active -= 1
 
 
 func _release_child_slot(p_child: ArcSlash) -> void:
-	# 窗闭回收分流：池槽回栈 / 溢出件照旧释放（树内 queue_free——披露路径）
+	# 窗闭回收分流：池槽回所属池 / 溢出件照旧释放（树内 queue_free——披露路径）
 	if p_child._slot_pooled:
 		_recycle_child_slot(p_child)
 	elif p_child.is_inside_tree():
@@ -514,11 +889,31 @@ func _open_child_slash(p_center: Vector2, p_facing: float, p_ratio: float,
 	# R294 槽池取件：池弹复用（hits+1）/ 池空未满惰建（news+1）/ 池空已满或池关→
 	# 溢出走旧 new+add_child 路径（_slot_pooled=false，窗闭 queue_free）。复用槽先
 	# 清未尽孙代（_clear_children 回收入池的例外路径）再 reparent——单节点移动。
+	# R301：手机走每宿主分池（槽常挂宿主下，取槽零重挂）；桌面/夹具走静态池（口径不变）。
 	var host: Node = weapon if (weapon != null and is_instance_valid(weapon)) else get_parent()
 	if host == null:
 		host = self
+	var ow: OrbitWeapon = null
+	if weapon != null and is_instance_valid(weapon) and weapon is OrbitWeapon:
+		ow = weapon
 	var child: ArcSlash = null
-	if child_slot_pool_enabled:
+	if child_slot_pool_enabled and ow != null and host_pool_on():
+		while child == null and not ow._child_free.is_empty():
+			var h_cand: ArcSlash = ow._child_free.pop_back()
+			if h_cand != null and is_instance_valid(h_cand):
+				child = h_cand
+				_child_slot_hits += 1
+		if child == null and ow._child_made < child_slot_max():
+			child = ArcSlash.new()
+			child._slot_pooled = true
+			child.slot_index = ow._child_made
+			child._inst_slot = OrbitWeapon.BAKE_BODY_SLOTS + ow._child_made
+			ow._child_made += 1
+			_child_slot_news += 1
+			ow.add_child(child)
+		if child != null:
+			child._pool_host = ow
+	elif child_slot_pool_enabled:
 		while not _child_slots.is_empty():
 			var cand: ArcSlash = _child_slots.pop_back()
 			if cand == null or not is_instance_valid(cand):
@@ -535,6 +930,7 @@ func _open_child_slash(p_center: Vector2, p_facing: float, p_ratio: float,
 			_child_slot_active += 1
 	if child == null:
 		child = ArcSlash.new()                # 溢出/回退臂：旧 new 路径（窗闭释放）
+		_overflow_created += 1
 		child.name = "ArcSlashChild%d" % (generation + 1)
 		host.add_child(child)
 	else:
@@ -605,7 +1001,7 @@ func _tick_children(p_game_delta: float, p_center: Vector2) -> void:
 			child.tick(p_game_delta, p_center)
 	if not child_slot_pool_enabled or _child_slashes.is_empty():
 		return
-	var keep: Array[ArcSlash] = []
+	_keep_buf.clear()                            # R301 A-T9：成员缓冲，免每拍新建数组
 	for child in _child_slashes:
 		if child == null or not is_instance_valid(child):
 			continue
@@ -613,8 +1009,9 @@ func _tick_children(p_game_delta: float, p_center: Vector2) -> void:
 				and child._echo_left < 0.0 and child._child_slashes.is_empty():
 			_release_child_slot(child)
 		else:
-			keep.append(child)
-	_child_slashes = keep
+			_keep_buf.append(child)
+	_child_slashes.clear()
+	_child_slashes.append_array(_keep_buf)
 
 
 func _clear_children() -> void:
@@ -641,12 +1038,20 @@ func _reset_state() -> void:
 	_expire_fired = false
 	_echo_left = -1.0
 	_dash_shown = false
+	_baked_clear()                               # R301：回收期清实例
 	visible = false
+
+
+static var draw_calls: int = 0             # R301：_draw 入口计数（测试读回口）
 
 
 func _draw() -> void:
 	# R271 P4：绘µs wrap（自绘件 _draw 计时入 &"draw" 桶——只加计不改行为；
 	# 原体迁 _draw_r271，早退 return 由委托面兜底不漏收口）
+	if _paint_part >= 0:
+		_draw_part(_paint_part, 0.0, _paint_scale)   # R301 烘焙画笔：只画一个部件、旋转 0
+		return
+	draw_calls += 1
 	DebugStats.bucket_begin(&"draw")
 	_draw_r271()
 	DebugStats.bucket_end(&"draw")
@@ -670,62 +1075,131 @@ func _draw_slash_window() -> void:
 	# 刀尖拖短弧光表速度；判定仍为 query_arc 扇形（视觉与判定口径解耦——视觉是刀在抡，
 	# 判定是扇形范围）。R243：刀形/配色参数化（blade_style/blade_tint，§2.1/§2.5），
 	# 残影 2 把与刀尖弧光逻辑保留（R61 结构不动；弧光 28°/宽 4.0 §2.1 强化）。
+	# R301 A-T1：姿态（角度/缩放/残影开关）与绘制拆开——烘焙画笔按部件复用同一份绘制式。
+	window_pose()
+	for k in range(wp_trail_drawn):
+		_draw_part(k, wp_rot[k], wp_bscale)
+	for k in range(wp_lead_drawn):
+		_draw_part(PART_LEAD0 + k, wp_rot[PART_LEAD0 + k], wp_bscale)
+	_draw_part(PART_BODY, wp_sweep, wp_bscale)
+	_draw_part(PART_TIP, wp_sweep, 1.0)
+
+
+# ── R301 A-T1 挥斩姿态（纯计算，成员缓冲零分配） ──
+const PART_TRAIL0 := 0                       # 部件序：拖尾残影刀 0/1 → 前导残影刀 0/1 → 本体刀 → 刀尖弧光
+const PART_TRAIL1 := 1
+const PART_LEAD0 := 2
+const PART_LEAD1 := 3
+const PART_BODY := 4
+const PART_TIP := 5
+const PART_COUNT := 6
+
+var _paint_part: int = -1                   # 烘焙画笔位（≥0 = _draw 只画该部件）
+var wp_bscale: float = 1.0                  # 刀体视觉缩放
+var wp_sweep: float = 0.0                   # 本体刀旋转角
+var wp_trail_drawn: int = 0                 # 画出的拖尾残影刀把数（0-2，自 k=0 起前缀）
+var wp_lead_drawn: int = 0                  # 画出的前导残影刀把数（0-2，自 k=0 起前缀）
+var wp_rot: Array[float] = [0.0, 0.0, 0.0, 0.0]   # 残影刀旋转角（下标 = 部件序 0-3）
+
+
+func window_pose() -> void:
+	# 挥斩姿态：本体刀/各残影刀的旋转角与是否画出。角度式与 R61 原式逐位相同。
+	# 降载档位 3 不画残影刀——即时与烘焙两条路径都从这里取把数，门只此一处
 	var half := deg_to_rad(arc_deg) * 0.5
 	var progress := clampf(1.0 - window_left / OrbitWeapon.SLASH_WINDOW, 0.0, 1.0)
-	# 二cy#1 剑体随判定半径缩放：顶点表按 150px 设计半径固化（W13 半径 190→260 再乘
-	# 巨刃/广域乘区可达 300+——刀尖 150px 恒定=视觉只有判定圈六成，「没人也攻击/大小
-	# 到顶」读感根因）。视觉缩放与 slash_radius 同源（判定真值经 open_window 注入快照）
-	# =刀尖贴虚线圈；0.8 下限防桩半径过小时剑形糊成一团，2.4 上限防极端堆叠出屏。
-	var bscale := blade_visual_scale()
-	var bvec := Vector2(bscale, bscale)
-	# §7.2 回扫读感：sweep_reverse（同心回斩子窗）进度镜像——刀身反向扫过（判定对称不变）
+	wp_bscale = blade_visual_scale()
 	var eff_p := (1.0 - progress) if sweep_reverse else progress
-	var sweep := facing - half + 2.0 * half * clampf(eff_p * 1.15, 0.0, 1.0)
-	# 残影：2 把淡刀（角度滞后拉开间距不叠本体、α 递减；填充+描边保证**刀形轮廓**可辨
-	# ——纯低透明填充会糊成弧形色带，正是「读感像扇子」的残影来源）
-	# R267 视觉刀：水晶路径档0 残影砍半（2→1，§2.5-4 降档矩阵）；KIN/身份路径不
-	# 参与降档（本就零增量——§2.5-4 尾注）。
-	for k in range(1 if (_crystal_visual_on() and _fx_quality() == 0) else 2):
-		var tp := eff_p - 0.16 * float(k + 1)
-		if tp <= 0.0:
-			continue
-		var ta := facing - half + 2.0 * half * clampf(tp * 1.15, 0.0, 1.0)
-		draw_set_transform(Vector2(), ta, bvec)
-		var ga: float = [0.34, 0.16][k]
-		_draw_blade(Color(0.62, 0.85, 1.0, ga), Color(0.82, 0.94, 1.0, minf(ga * 1.9, 0.7)), false)
-	# §7.2 第二道残影（碧涛旋舞「双旋臂」）：进度前方两把淡刀（加深 tint）——与拖尾残影
-	# 合成双臂旋读感；greatsword 不加（W13 质变贴图差 = 加宽+金裂纹）
-	if transcended and blade_style != STYLE_GREATSWORD:
+	wp_sweep = facing - half + 2.0 * half * clampf(eff_p * 1.15, 0.0, 1.0)
+	var trim := PerfGovernor.visual_trim_on()
+	wp_trail_drawn = 0
+	if not trim:
+		for k in range(1 if (_crystal_visual_on() and _fx_quality() == 0) else 2):
+			var tp := eff_p - 0.16 * float(k + 1)
+			if tp <= 0.0:
+				continue
+			wp_rot[k] = facing - half + 2.0 * half * clampf(tp * 1.15, 0.0, 1.0)
+			wp_trail_drawn += 1
+	wp_lead_drawn = 0
+	if not trim and transcended and blade_style != STYLE_GREATSWORD:
 		for k in range(T2_GHOST_AHEAD):
 			var tf := eff_p + 0.16 * float(k + 1)
 			if tf >= 1.0:
 				continue
-			var tb := facing - half + 2.0 * half * clampf(tf * 1.15, 0.0, 1.0)
-			draw_set_transform(Vector2(), tb, bvec)
+			wp_rot[PART_LEAD0 + k] = facing - half + 2.0 * half * clampf(tf * 1.15, 0.0, 1.0)
+			wp_lead_drawn += 1
+
+
+func _draw_part(p_part: int, p_rot: float, p_scale: float) -> void:
+	# 单部件绘制（即时挥斩窗与烘焙画笔共用；烘焙位 p_rot = 0、p_scale = 1）
+	match p_part:
+		PART_TRAIL0, PART_TRAIL1:
+			# 残影：2 把淡刀（角度滞后拉开间距不叠本体、α 递减；填充+描边保证刀形轮廓可辨）
+			var k := p_part
+			draw_set_transform(Vector2(), p_rot, Vector2(p_scale, p_scale))
+			var ga: float = [0.34, 0.16][k]
+			_draw_blade(Color(0.62, 0.85, 1.0, ga), Color(0.82, 0.94, 1.0, minf(ga * 1.9, 0.7)), false)
+		PART_LEAD0, PART_LEAD1:
+			# 第二道残影（碧涛旋舞「双旋臂」）：进度前方两把淡刀（加深 tint）；
+			# greatsword 不加（W13 质变贴图差 = 加宽+金裂纹）
+			var k := p_part - PART_LEAD0
+			draw_set_transform(Vector2(), p_rot, Vector2(p_scale, p_scale))
 			var gb: float = 0.30 - 0.12 * float(k)
-			# R267 视觉刀：水晶路径前导残影改水晶亮核色（旧 _t2_fill 加深档
-			# T2_TINT_DARKEN 正是 §2.1 棕链第 4 环——质变改「更亮」不回棕；
-			# α 沿用 gb 口径，KIN 路径 _t2_fill() 逐位不动）
+			# R267 视觉刀：水晶路径前导残影改水晶亮核色，α 沿用 gb 口径
 			var ghost_fill: Color = _t2_fill()
 			if _crystal_visual_on():
 				ghost_fill = CrystalBladeFactory.layer_color(_live_blade_tint(),
 					transcended, _fx_quality(), 2)
 				ghost_fill.a = 1.0
 			_draw_blade(ghost_fill, Color(0.62, 0.85, 1.0, gb), false)
-	# 本体刀（顶点渐变：刀背深色 → 刃口亮，R243 配色 blade_tint 主填充；质变 saber 加深）
-	draw_set_transform(Vector2(), sweep, bvec)
-	var line: Color = GREATSWORD_EDGE if blade_style == STYLE_GREATSWORD \
-		else Color(1.0, 1.0, 1.0, 0.95)
-	_draw_blade(_t2_fill(), line, true)
-	draw_set_transform(Vector2(), 0.0, Vector2.ONE)
-	# 刀尖拖出的短弧光（R243 ④：28°、宽 4.0——仍仅本体后拖尾；不再全弧描边）
-	# R188⑨：顶点缓冲成员复用（原每帧新建+append——挥斩窗 ≈20 帧常量税；draw_polyline
-	# 拷贝进 canvas item，缓冲共享安全）
-	_tip_buf.resize(5)
-	for i in range(5):
-		var a := sweep - deg_to_rad(TIP_ARC_DEG) + deg_to_rad(TIP_ARC_DEG) * float(i) / 4.0
-		_tip_buf[i] = Vector2(cos(a), sin(a)) * (slash_radius * 0.97)
-	draw_polyline(_tip_buf, Color(1.0, 1.0, 1.0, 0.4), TIP_ARC_WIDTH, true)
+		PART_BODY:
+			# 本体刀（顶点渐变：刀背深色 → 刃口亮，R243 配色 blade_tint 主填充；质变 saber 加深）
+			draw_set_transform(Vector2(), p_rot, Vector2(p_scale, p_scale))
+			var line: Color = GREATSWORD_EDGE if blade_style == STYLE_GREATSWORD \
+				else Color(1.0, 1.0, 1.0, 0.95)
+			_draw_blade(_t2_fill(), line, true)
+			draw_set_transform(Vector2(), 0.0, Vector2.ONE)
+		PART_TIP:
+			# 刀尖拖出的短弧光（R243 ④：28°、宽 4.0——仍仅本体后拖尾；不再全弧描边）
+			# 画笔位（_paint_part ≥ 0）：弧心对 +Y、切向沿格 x 轴，实例再转回去
+			var span := deg_to_rad(TIP_ARC_DEG)
+			var a0 := p_rot - span
+			if _paint_part >= 0:
+				a0 = TIP_PAINT_ROT - span * 0.5
+			_tip_buf.resize(5)
+			for i in range(5):
+				var a := a0 + span * float(i) / 4.0
+				_tip_buf[i] = Vector2(cos(a), sin(a)) * (slash_radius * 0.97)
+			draw_polyline(_tip_buf, Color(1.0, 1.0, 1.0, 0.4), TIP_ARC_WIDTH, true)
+
+
+const PART_PAD := 3.0                       # 部件包围盒外扩（描边半宽 + 抗锯齿边距）
+
+
+func part_box(p_part: int) -> Rect2:
+	# 部件内容包围盒（刀体局部系、表缩放 1，已含描边半宽）——烘焙图集格取景依据
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	if p_part == PART_TIP:
+		# 弧光按画笔朝向（TIP_PAINT_ROT）取盒：x = 切向 ±14°，y = 径向 [r·cos14°, r]
+		var r := slash_radius * 0.97
+		var half := deg_to_rad(TIP_ARC_DEG) * 0.5
+		lo = Vector2(-r * sin(half), r * cos(half))
+		hi = Vector2(r * sin(half), r)
+	else:
+		var w := (GREATSWORD_WIDTH_MULT * (T2_GS_WIDEN if transcended else 1.0)) \
+			if blade_style == STYLE_GREATSWORD else 1.0
+		var pts := PackedVector2Array()
+		pts.append_array(_blade_polygon())
+		var lines := _blade_lines(w)
+		pts.append_array(lines["guard"])
+		pts.append_array(lines["hilt"])
+		if p_part == PART_BODY and _crystal_visual_on() and _fx_quality() >= 2:
+			pts.append_array(CrystalBladeFactory.crystal_shell_poly(blade_style, transcended,
+				CrystalBladeFactory.SHELL_EXPAND))
+		for p in pts:
+			lo = lo.min(p)
+			hi = hi.max(p)
+	return Rect2(lo - Vector2.ONE * PART_PAD, hi - lo + Vector2.ONE * PART_PAD * 2.0)
 
 
 func _range_dash_active() -> bool:
@@ -753,7 +1227,7 @@ func _range_dash_active() -> bool:
 func _fx_quality() -> int:
 	# 特效质量档（elemental_fx_layer 同口径镜像：钳 [0,2] + mobile 降档——Meta 单一真源）
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		q = mini(q, 1)
 	return q
 
@@ -800,6 +1274,8 @@ func _elem_tinted() -> bool:
 func _crystal_visual_on() -> bool:
 	# R267 视觉刀：水晶路径总激活判（spawn 风格键 × 元素池非 KIN——§2.3 刀体站点
 	# 口径：blend 稳定混色一把混色水晶刀，选卡即变色契约保持）
+	if _crystal_override >= 0:
+		return _crystal_override == 1     # R301 烘焙画笔
 	return crystal and _elem_tinted()
 
 

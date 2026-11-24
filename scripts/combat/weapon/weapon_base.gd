@@ -959,6 +959,9 @@ static func has_mult_pool(p_ctx: DamageContext, p_pool_id: StringName) -> bool:
 	if p_ctx == null:
 		return false
 	for pool in p_ctx.mult_pools:
-		if StringName(String(pool.get("pool_id", ""))) == p_pool_id:
+		var pid: Variant = pool.get("pool_id", "")
+		if pid == p_pool_id:                    # R301：已是 String/StringName 时免转换（每次命中查十余遍）
+			return true
+		if not (pid is StringName) and not (pid is String) and StringName(String(pid)) == p_pool_id:
 			return true
 	return false

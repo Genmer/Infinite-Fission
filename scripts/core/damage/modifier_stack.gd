@@ -21,6 +21,21 @@ extends RefCounted
 # 「ctx 侧 typed 结构格式」路线（R233 候选，另立）复评，勿在无新数据时翻真。
 static var AGG_TYPED: bool = false
 
+# R301 B-T6：typed 路径工作数组改成员缓冲（管线 _acquire_stack 顺序复用同一栈件——每次聚合
+# 不再新建工作数组）。池内子数组按池位就地复用，前 _tp_n 位有效。
+var _tp_ids: Array[StringName] = []
+var _tp_caps: Array[float] = []
+var _tp_prio: Array[int] = []
+var _tp_uids: Array = []
+var _tp_vals: Array = []
+var _tp_n: int = 0
+var _rows_m: Array[float] = []
+var _rows_p: Array[int] = []
+var _rows_id: Array[StringName] = []
+var _order: Array[int] = []
+var _ta_ids: Array[StringName] = []
+var _ta_sums: Array[float] = []
+
 # pool_id -> 衰减后有效和 Σ_add（F3 衰减 + F4 池钳后）
 var add_pool_sum: Dictionary = {}
 var flat_clamped: float = 0.0
@@ -40,19 +55,19 @@ var audit: DamageAudit = null                 # 审计（只记录不改结果�
 func aggregate_add(entries: Array[Dictionary], pool_caps: Dictionary) -> void:
 	# R232 刀1e：AGG_TYPED=true 走 typed 累加（分组语义/求和序/物化形状逐位同字典路径）
 	if AGG_TYPED:
-		var tp_ids: Array[StringName] = []
-		var tp_sums: Array[float] = []
+		_ta_ids.clear()
+		_ta_sums.clear()
 		for e: Dictionary in entries:
 			var pid_t: StringName = e.get("pool_id", &"")
-			var idx_t := tp_ids.find(pid_t)
+			var idx_t := _ta_ids.find(pid_t)
 			var eff := _effective_add(e)
 			if idx_t < 0:
-				tp_ids.append(pid_t)
-				tp_sums.append(eff)
+				_ta_ids.append(pid_t)
+				_ta_sums.append(eff)
 			else:
-				tp_sums[idx_t] = float(tp_sums[idx_t]) + eff
-		for i in range(tp_ids.size()):
-			add_pool_sum[tp_ids[i]] = float(tp_sums[i])
+				_ta_sums[idx_t] = float(_ta_sums[idx_t]) + eff
+		for i in range(_ta_ids.size()):
+			add_pool_sum[_ta_ids[i]] = float(_ta_sums[i])
 		return
 	var grouped: Dictionary = {}          # pool_id -> Array[Dictionary]
 	for e: Dictionary in entries:
@@ -154,25 +169,33 @@ func aggregate_mults(entries: Array[Dictionary], cap_mul_count: int, cap_prod: f
 func _aggregate_mults_typed(entries: Array[Dictionary], cap_mul_count: int,
 		cap_prod: float) -> void:
 	# ① 条目扫描（池表 StringName 线性扫——池数 ≤ 名额 8 量级；组内实例表同法）
-	var tp_ids: Array[StringName] = []    # 池首现序
-	var tp_caps: Array[float] = []        # 区内最大 cap_pool
-	var tp_prio: Array[int] = []          # 区内最大 priority（决胜破序键）
-	var tp_uids: Array = []               # 池内实例 uid 首现序（组内求和序=原插入序）
-	var tp_vals: Array = []               # 与 tp_uids 平行的合并贡献
+	_tp_n = 0
 	for e: Dictionary in entries:
 		var pid: StringName = e.get("pool_id", &"")
-		var idx := tp_ids.find(pid)
+		var idx := -1
+		for i in range(_tp_n):
+			if _tp_ids[i] == pid:
+				idx = i
+				break
 		if idx < 0:
-			idx = tp_ids.size()
-			tp_ids.append(pid)
-			tp_caps.append(0.0)
-			tp_prio.append(0)
-			tp_uids.append([])
-			tp_vals.append([])
+			idx = _tp_n
+			_tp_n += 1
+			if idx == _tp_ids.size():
+				_tp_ids.append(pid)
+				_tp_caps.append(0.0)
+				_tp_prio.append(0)
+				_tp_uids.append([])
+				_tp_vals.append([])
+			else:
+				_tp_ids[idx] = pid
+				(_tp_uids[idx] as Array).clear()
+				(_tp_vals[idx] as Array).clear()
+			_tp_caps[idx] = 0.0
+			_tp_prio[idx] = 0
 		var uid := int(e.get("source_uid", 0))
 		var contrib := float(e.get("contrib", 0.0))
-		var uids: Array = tp_uids[idx]
-		var vals: Array = tp_vals[idx]
+		var uids: Array = _tp_uids[idx]
+		var vals: Array = _tp_vals[idx]
 		var uidx := uids.find(uid)
 		if uid == 0:
 			# 无实例标识（构造期安全来源）：聚合层线性合并
@@ -191,51 +214,47 @@ func _aggregate_mults_typed(entries: Array[Dictionary], cap_mul_count: int,
 			uids.append(uid)
 			vals.append(contrib)
 		var cap_f := float(e.get("cap_pool", 0.0))
-		if cap_f > float(tp_caps[idx]):
-			tp_caps[idx] = cap_f
+		if cap_f > float(_tp_caps[idx]):
+			_tp_caps[idx] = cap_f
 		var prio := int(e.get("priority", 0))
-		if prio > int(tp_prio[idx]):
-			tp_prio[idx] = prio
+		if prio > int(_tp_prio[idx]):
+			_tp_prio[idx] = prio
 	# ② 求和 + ⑤c 单区钳制 → 虚拟乘区 M_p = 1 + min(Σ, cap_pool_p)
 	#（池序=首现序=原 grouped 插入序；组内求和序=实例首现序——浮点累加序逐位不变）
-	for i in range(tp_ids.size()):
+	for i in range(_tp_n):
 		var agg := 0.0
-		var vals: Array = tp_vals[i]
+		var vals: Array = _tp_vals[i]
 		for j in range(vals.size()):
 			agg += float(vals[j])
-		var cap_p := float(tp_caps[i])
+		var cap_p := float(_tp_caps[i])
 		if cap_p > 0.0 and agg > cap_p:
 			agg = cap_p
-		mult_pools[tp_ids[i]] = {"contrib_sum": agg, "cap_pool": cap_p, "merged_M": 1.0 + agg}
+		mult_pools[_tp_ids[i]] = {"contrib_sum": agg, "cap_pool": cap_p, "merged_M": 1.0 + agg}
 	# ③ ⑤d 名额截断：稳定全序（agg 降序 → priority 降序 → pool_id 字典序）
 	#（索引排序+typed 平行键——全序比较器下与原 row-of-Array 排序逐位同结果）
-	var n := tp_ids.size()
-	var rows_m: Array[float] = []
-	rows_m.resize(n)
-	var rows_p: Array[int] = []
-	rows_p.resize(n)
-	var rows_id: Array[StringName] = []
-	rows_id.resize(n)
+	var n := _tp_n
+	_rows_m.resize(n)
+	_rows_p.resize(n)
+	_rows_id.resize(n)
 	for i in range(n):
-		var info: Dictionary = mult_pools[tp_ids[i]]
-		rows_m[i] = float(info["merged_M"])
-		rows_p[i] = int(tp_prio[i])
-		rows_id[i] = tp_ids[i]
-	var order: Array[int] = []
-	order.resize(n)
+		var info: Dictionary = mult_pools[_tp_ids[i]]
+		_rows_m[i] = float(info["merged_M"])
+		_rows_p[i] = int(_tp_prio[i])
+		_rows_id[i] = _tp_ids[i]
+	_order.resize(n)
 	for i in range(n):
-		order[i] = i
-	order.sort_custom(func(a, b) -> bool:
-		if not is_equal_approx(rows_m[a], rows_m[b]):
-			return rows_m[a] > rows_m[b]
-		if rows_p[a] != rows_p[b]:
-			return rows_p[a] > rows_p[b]
-		return String(rows_id[a]) < String(rows_id[b])
+		_order[i] = i
+	_order.sort_custom(func(a, b) -> bool:
+		if not is_equal_approx(_rows_m[a], _rows_m[b]):
+			return _rows_m[a] > _rows_m[b]
+		if _rows_p[a] != _rows_p[b]:
+			return _rows_p[a] > _rows_p[b]
+		return String(_rows_id[a]) < String(_rows_id[b])
 	)
 	resolved_mults.clear()
 	var truncated: Array[StringName] = []
-	for oi in order:
-		var pid: StringName = rows_id[oi]
+	for oi in _order:
+		var pid: StringName = _rows_id[oi]
 		var info: Dictionary = mult_pools[pid]
 		if resolved_mults.size() < maxi(cap_mul_count, 0):
 			resolved_mults.append({"pool_id": pid, "agg": float(info["contrib_sum"]), "M": float(info["merged_M"])})

@@ -58,14 +58,14 @@ var _rxn_thin_tick: int = 0                    # 三重门反应 1/2 采样计�
 
 
 static func _burst_thin_on() -> bool:
-	# 三重门判定（R223 哨兵形状）：-3 模拟真机门=跳过 OS.has_feature("mobile")
+	# 三重门判定（R223 哨兵形状）：-3 模拟真机门=跳过 GameConfig.is_mobile()
 	# 直入 tier 分支（tier_override 注入即生效）——自动门真机语义与测试口径共用同一
 	# 条映射分支；真值路径 = mobile ∧ 帧率优先 ∧ tier≤2。
 	if burst_thin_override == -2:
 		return false
 	if burst_thin_override == 1:
 		return true
-	if burst_thin_override != -3 and not OS.has_feature("mobile"):
+	if burst_thin_override != -3 and not GameConfig.is_mobile():
 		return false
 	if not PerfGovernor.frame_priority():
 		return false
@@ -108,11 +108,16 @@ func setup(p_deps: Dictionary) -> void:
 var _thin_burst_tick: int = 0                 # 中档隔次粒子计数器（R19）
 
 
+static var slim_feel: bool = true               # R301 B-T6 回滚开关（false=改前逐处查表）
+
+
 func on_damage_resolved(p_result: DamageResult) -> void:
 	# feel_level 分级入口（0/30/50ms 顿帧 + trauma + 色差；粒子按 CRIT/HIT 优先级）。
 	if PerfGovernor.boost_mode():
 		if not Rect2(-64.0, -64.0, 720.0 + 128.0, 1280.0 + 128.0).has_point(p_result.pos):
 			return
+	# R301 B-T6：fx_quality 一次查表三处共用；低档色差恒 0（CA_QUALITY_INTENSITY[0]）免算
+	var q0 := clampi(int(Meta.settings("fx_quality")), 0, 2) if slim_feel else -1
 	# R19 特效质量档位：低=仅暴击粒子 / 中=隔次粒子（高频命中减负——buff 叠多层卡顿主源之一）。
 	# R188 档2：CRIT 顿帧密集场自动关（滚动窗内申请达限即停发——密集场 30ms 顿帧近连续
 	# 拖慢游戏时钟；Boss/精英路径走 on_enemy_killed 直发不经此处，保留不受影响）
@@ -124,17 +129,18 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 		else:
 			request_hit_stop(stop_ms)
 	add_trauma_for_level(level)
-	_apply_chromatic(_ca_intensity_for(level))
+	if q0 != 0:
+		_apply_chromatic(_ca_intensity_for(level, q0))
 	if particles != null:
 		# R213 B案：满载门——普命中碎屑粒子关（敌≥80 满载高频命中下发射器池软限 64
 		# 恒满且每个独立 dc + GPU 填充；CRIT/击杀路径不走此处，反馈保留；顿帧/震屏/
 		# 色差在门之前已施加不受影响；敌数回落自动恢复）
 		if Enemy.fullload_dim() and not p_result.is_crit:
 			return
-		var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
+		var q := clampi(int(Meta.settings("fx_quality")), 0, 2) if q0 < 0 else q0
 		# R204：mobile 门内高档降中档（命中粒子是每击都出的持续流——怪海×高频
 		# 武器下发射器池软限 64 恒满，与敌状态件同口径减半）
-		if OS.has_feature("mobile"):
+		if GameConfig.is_mobile():
 			q = mini(q, 1)
 		if q == 0 and not p_result.is_crit:
 			return                              # 低档：普命中不出粒子
@@ -264,26 +270,26 @@ func _hit_stop_ms_for(p_level: int) -> float:
 	return float(feel_config.hit_stop_ms[idx])
 
 
-func _ca_intensity_for(p_level: int) -> float:
+func _ca_intensity_for(p_level: int, p_q: int = -1) -> float:
 	# 色差强度：base × level_mult（0.004 起跳分级放大，AC-15.4）。
 	# R188 档2：fx_quality 档内乘数——低档全关（0.0）/ 中档半强（0.5）/ 高档保持（1.0）；
-	# 缺省档 2 口径逐位不变（pkg4 色差起跳 0.004×2 断言锚定）。
+	# 缺省档 2 口径逐位不变（pkg4 色差起跳 0.004×2 断言锚定）。p_q≥0 = 调用方已查好的档位。
 	if feel_config == null:
 		return 0.0
 	var idx := clampi(p_level, 0, feel_config.ca_level_mult.size() - 1)
-	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
+	var q := clampi(int(Meta.settings("fx_quality")), 0, 2) if p_q < 0 else p_q
 	return feel_config.ca_base_intensity * feel_config.ca_level_mult[idx] \
 		* float(CA_QUALITY_INTENSITY[q])
 
 
-func _apply_chromatic(p_intensity: float) -> void:
+func _apply_chromatic(p_intensity: float, p_q: int = -1) -> void:
 	# 触发色差段（同档更强覆盖；剩余时长重置为本段衰减窗口）。
 	# R188 档2：衰减窗口按 fx_quality 缩放（中档缩窗——衰减更快，高档全窗口）
 	if p_intensity <= 0.0 or feel_config == null:
 		return
 	if p_intensity >= _ca_peak:
 		_ca_peak = p_intensity
-	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
+	var q := clampi(int(Meta.settings("fx_quality")), 0, 2) if p_q < 0 else p_q
 	_ca_left = feel_config.ca_decay_s * float(CA_QUALITY_WINDOW[q])
 	current_ca_intensity = _ca_peak * (_ca_left / _ca_decay_s_safe())
 
@@ -302,7 +308,7 @@ func _push_chromatic_uniform() -> void:
 		return
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
 	var enabled := (feel_config == null or feel_config.ca_enabled) and q > 0 \
-			and not OS.has_feature("mobile")
+			and not GameConfig.is_mobile()
 	chromatic_rect.visible = enabled and current_ca_intensity > 0.0001
 	if _chromatic_material != null:
 		_chromatic_material.set_shader_parameter(&"intensity", current_ca_intensity)

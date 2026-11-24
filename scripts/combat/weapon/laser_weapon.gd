@@ -70,6 +70,7 @@ var _scorch_sweep_left: float = 0.0            # 灼焦目标池死亡 uid 清�
 var sub_beams_override: int = -1
 var copy_tint: bool = false                    # 复制体灰染（束色 RARITY_NORMAL）
 var _pierce_cache: int = -1                    # 穿透预算缓存（-1=脏；失效点同 _panel_cache）
+var _sub_buf: Array[LaserBeam] = []            # 存活副束集的成员缓冲（逐拍零分配）
 
 
 func setup(p_data: WeaponData, p_player: Node2D, p_deps: Dictionary) -> void:
@@ -168,12 +169,26 @@ func _on_tick_post(p_game_delta: float) -> void:
 	# 从敌命中点出束（深度>0 通道），_alive_sub_beams 含它但不得重钉原点
 	for b in active_beams:
 		if b != null and is_instance_valid(b) and b.is_live() and b.sub_beam:
-			b.set_origin(mp)
-	for beam in active_beams.duplicate():
-		if beam.is_live():
-			beam.tick(p_game_delta)
-		else:
-			active_beams.erase(beam)
+			b.set_origin_cached(mp)                  # R301 B-T1：降载档位下位移不足阈值不写
+	if LaserBeam.beam_cache_override == 0:
+		for beam in active_beams.duplicate():       # 原路径（回退开关 0）
+			if beam.is_live():
+				beam.tick(p_game_delta)
+			else:
+				active_beams.erase(beam)
+	else:
+		# 原地前向遍历取代逐拍 duplicate；只推进本拍起点已在册的束（拍内折射新生的束
+		# 排在尾部、下拍才轮到），死亡段就地摘除——与快照遍历同序同集合
+		var n := active_beams.size()
+		var i := 0
+		while i < n:
+			var beam := active_beams[i]
+			if beam.is_live():
+				beam.tick(p_game_delta)
+				i += 1
+			else:
+				active_beams.remove_at(i)
+				n -= 1
 	_scorch_sweep_left -= p_game_delta
 	if _scorch_sweep_left <= 0.0:
 		_scorch_sweep_left = LaserBeam.SCORCH_POOL_SWEEP_INTERVAL
@@ -315,7 +330,7 @@ func attach_trait(p_trait: TraitData) -> bool:
 			# 折射子束（sub_beam=false）只走 refresh：光谱色优先级在元素染色之上，
 			# 重解析仍保光谱观感、element 不改写（spawn 时已带 dominant_element）。
 			var sub_i := 0
-			for b in _alive_sub_beams():
+			for b in _fill_sub_beams():
 				if b.sub_beam:
 					var want := _sub_element(sub_i)
 					sub_i += 1
@@ -349,10 +364,11 @@ func _refresh_sub_beams() -> void:
 	var want := _sub_beam_count()
 	if want <= 0:
 		return
-	var alive := _alive_sub_beams()
+	_fill_sub_beams()
 	var spawned := false
-	for i in range(alive.size(), want):
-		var spec := _sub_spec(i, alive)
+	for i in range(_sub_buf.size(), want):
+		_fill_sub_beams()                     # 含本轮已补的副束（兄弟互斥排除集口径不变）
+		var spec := _sub_spec(i, _sub_buf)
 		if spec.is_empty():
 			break                              # 全场无目标：延迟补位（敌现即射）
 		var beam := _spawn_beam(muzzle_position(), spec["dir"], 0, spec["mult"],
@@ -363,13 +379,12 @@ func _refresh_sub_beams() -> void:
 			})
 		if beam == null:
 			break                              # 池满：终止补位（laser_subbeam_rejected 已计）
-		alive.append(beam)
 		spawned = true
 	if _main_beam != null and _main_beam.is_live() and _lag_bonus() > 0.0:
 		_main_beam.tick_rate = _main_tick_rate()   # 副束增减即时传导主束跳频（BEAM_LAG）
 	if spawned and not _sub_beam_intro_done:
 		_sub_beam_intro_done = true
-		EventBus.emit_mechanics_intro("棱镜分束：副激光 ×%d 上线" % _alive_sub_beams().size())
+		EventBus.emit_mechanics_intro("棱镜分束：副激光 ×%d 上线" % _fill_sub_beams().size())
 
 
 func _sub_spec(p_index: int, p_alive: Array[LaserBeam]) -> Dictionary:
@@ -417,24 +432,29 @@ func _sub_spec(p_index: int, p_alive: Array[LaserBeam]) -> Dictionary:
 
 
 func _alive_sub_beams() -> Array[LaserBeam]:
-	# 存活副束集（active_beams 挂载序 = 锁定次序——SPECTRA 轮转真源）
-	var out: Array[LaserBeam] = []
+	# 存活副束集（active_beams 挂载序 = 锁定次序——SPECTRA 轮转真源）；调用方要持有就用本口
+	return _fill_sub_beams().duplicate()
+
+
+func _fill_sub_beams() -> Array[LaserBeam]:
+	# 同集写入成员缓冲：只供当场消费，跨会重入本口的调用不得持有返回值
+	_sub_buf.clear()
 	for b in active_beams:
 		if b != null and is_instance_valid(b) and b.is_live() and b != _main_beam:
-			out.append(b)
-	return out
+			_sub_buf.append(b)
+	return _sub_buf
 
 
 func _update_sub_aims(p_aim: Vector2) -> void:
 	# 拓扑逐帧再瞄准（track 束侧 _resolve_aim 自主锁定，此处不干预）
 	match _beam_topology():
 		&"fan":
-			var alive := _alive_sub_beams()
+			var alive := _fill_sub_beams()
 			for i in range(alive.size()):
 				var offset := (float(i) - float(alive.size() - 1) * 0.5) * deg_to_rad(FAN_GAP_DEG)
 				alive[i].set_aim(p_aim.rotated(offset))
 		&"cofocus":
-			for s in _alive_sub_beams():
+			for s in _fill_sub_beams():
 				if _focus_uid > 0:
 					s.target_uid = _focus_uid    # 全束钉单体（跟随主束聚焦目标）
 				else:
@@ -487,7 +507,7 @@ func _beam_topology() -> StringName:
 # ── 节奏词条（PHASE_SYNC / BEAM_LAG / AFF_CDR / PRISM_CHOIR） ──────
 func _focus_rate() -> float:
 	# 主束聚焦爬坡速率：MEC_PHASE_SYNC 且存活副束≥2 → 30%/s（×2 封顶 3.35s）；缺省 15%/s
-	if _has_trait(&"MEC_PHASE_SYNC") and _alive_sub_beams().size() >= 2:
+	if _has_trait(&"MEC_PHASE_SYNC") and _fill_sub_beams().size() >= 2:
 		return FOCUS_RAMP_SYNC
 	return FOCUS_RAMP_BASE
 
@@ -517,7 +537,7 @@ func _lag_bonus() -> float:
 			var per_sub := float(tb.data.value)
 			if per_sub <= 0.0:
 				per_sub = LAG_TICK_PER_SUB
-			return per_sub * float(tb.layers) * float(_alive_sub_beams().size())
+			return per_sub * float(tb.layers) * float(_fill_sub_beams().size())
 	return 0.0
 
 

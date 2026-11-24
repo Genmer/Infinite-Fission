@@ -391,9 +391,15 @@ func _test_a8_sfx_gate() -> void:
 	Meta.set_setting("fx_quality", 0)
 	_check("a8两口分离：boost 开 → _sfx_q()==0（用户关=真关，非钉 0）∧ _fx_q()==0",
 		Enemy._sfx_q() == 0 and Enemy._fx_q() == 0, "")
-	_check("a8源级 mobile 臂锚：_sfx_q 开模式含 mini(cache,1) mobile 降档（headless 不可翻转 OS 门——源文本锁）",
+	_check("a8源级 mobile 臂锚：_sfx_q 开模式含 mini(cache,1) mobile 降档（源文本锁，门=统一读口 GameConfig.is_mobile()）",
 		FileAccess.get_file_as_string(ENEMY_SRC).contains(
-			"return mini(_fx_quality_cache, 1) if OS.has_feature(\"mobile\") else _fx_quality_cache"), "")
+			"return mini(_fx_quality_cache, 1) if GameConfig.is_mobile() else _fx_quality_cache"), "")
+	# 读口带注入口，mobile 臂可直测（原先 OS 门 headless 翻不了，才只锁源文本）
+	GameConfig.mobile_override = 1
+	Meta.set_setting("fx_quality", 2)
+	_check("a8 mobile 臂行为：强制手机 + boost 开 + 档 2 → _sfx_q()==1（高档降中档）",
+		Enemy._sfx_q() == 1, "sfx=%d" % Enemy._sfx_q())
+	GameConfig.mobile_override = -1
 	PerfGovernor.boost_override = -1
 	Meta.set_setting("fx_quality", 2)
 	_check("a8关态逐位：_sfx_q()==_fx_q()（档 2）",

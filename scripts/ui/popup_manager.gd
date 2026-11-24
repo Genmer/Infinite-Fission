@@ -59,7 +59,7 @@ const POOL_SAMPLE_MOD: int = 8                # R202 层2：满池 NORMAL 新起
 static func max_active_for(p_quality: int) -> int:
 	var q := clampi(p_quality, 0, 2)
 	var cap := 0
-	if q >= 2 and OS.has_feature("mobile"):
+	if q >= 2 and GameConfig.is_mobile():
 		# R218 刀C（二j #4）：满载段帽 40→24——vc25 UI 尖峰 53-200ms 与 跳N≈40 满帽
 		# 强相关；满载期层1 滚字合并仍在（同目标并字不减信息量），只压同屏条数。
 		# 帽变化只作用于新起跳字（在场超帽自然衰减，不强杀）。非满载 40 不变。
@@ -135,6 +135,17 @@ var _pool_sample_counter: int = 0              # R202 层2：满池采样全局�
                                                # 非 per-uid：每目标独立采样在高密度下几乎全显、节流失效）
 var _numbers_on_cache: bool = true             # R202 入口缓存：damage_numbers_on（settings_changed 刷新）
 var _quality_cache: int = 2                    # R202 入口缓存：fx_quality（settings_changed 刷新）
+
+# ── R301 B-T5b：跳字限频（仅保帧模式开 ∧ 降载档位≥1 生效；桌面与保帧模式关不变）──
+static var reaction_min_gap_s: float = 0.25     # 同反应类型两次起标签的最小间隔（秒）
+static var detonate_per_sec_cap: int = 12       # 引爆大字每秒新起上限（超出并入同目标在场大字）
+static var popup_trim_override: int = -1        # 测试注入口：-1 自动 / 0 关 / 1 开
+var rate_now_ms: int = -1                       # 测试注入口：≥0 代替 Time.get_ticks_msec()
+var _rxn_last_ms: Dictionary = {}               # 反应类型 -> 上次起标签时刻（ms）
+var _det_win_start_ms: int = -1                 # 引爆大字限频窗起点（ms）
+var _det_win_n: int = 0                         # 本窗已新起数
+var _det_pending: Dictionary = {}               # 超帽且无同目标在场大字 → 挂起到下个窗（uid -> {value, pos}）
+var _rate_dropped_n: int = 0                    # 限频丢弃/并入/挂起累计（遥测读口 rate_dropped）
 
 # 策略降载：视口裁剪与小怪单帧空间网格汇聚
 const VIEWPORT_CULL_MARGIN := 64.0
@@ -236,28 +247,94 @@ func on_w8_detonated(p_pos: Vector2, p_target_uid: int) -> void:
 	_w8_frame_agg.erase(p_target_uid)            # 消费一次（防同帧重复起字复用旧值）
 	if value <= 0.0:
 		return
+	if _trim_on() and not _detonate_admit(p_target_uid, value, p_pos):
+		return
+	if not _spawn_detonate(p_pos, value, p_target_uid):
+		_dropped_count += 1
+
+
+func _spawn_detonate(p_pos: Vector2, p_value: float, p_target_uid: int) -> bool:
+	# 引爆大字起字（on_w8_detonated 与挂起补起共用）；同屏满且无可让位 / 池空 → false
 	if _active_list.size() >= max_active_for(_quality()):
 		if not _retire_oldest_non_reaction():
-			_dropped_count += 1
-			return
+			return false
 	var node := popup_pool.acquire()
 	if node == null:
-		_dropped_count += 1
-		return
-	var tier := _tier_for(GameConst.PopupStyle.CHARGE_BURST, value)
+		return false
+	var tier := _tier_for(GameConst.PopupStyle.CHARGE_BURST, p_value)
 	var popup := node as DamagePopup
-	popup.show_popup(p_pos, value, GameConst.PopupStyle.CHARGE_BURST, p_target_uid, tier,
+	popup.show_popup(p_pos, p_value, GameConst.PopupStyle.CHARGE_BURST, p_target_uid, tier,
 		GameConst.Element.KIN)
 	_active_list.append(popup)
 	var key := _mkey(p_target_uid, 4)
 	_merge_registry[key] = {"popup": popup, "window_left": merge_window_for(_quality())}
 	active_popups = _active_list.size()
+	DebugStats.count(&"popup_spawn")              # R301 跨包约定：保帧模式下的两个起字口之一
 	if tier >= 3 and SfxBank.I != null:
 		SfxBank.I.play(&"tier_epic")
 		if tier_shake_hook.is_valid():
 			tier_shake_hook.call()
 	elif tier >= 2 and SfxBank.I != null:
 		SfxBank.I.play(&"tier_high")
+	return true
+
+
+func _trim_on() -> bool:
+	if popup_trim_override == 0:
+		return false
+	if popup_trim_override > 0:
+		return true
+	return PerfGovernor.boost_mode() and PerfGovernor.load_tier() >= 1
+
+
+func _now_ms() -> int:
+	return rate_now_ms if rate_now_ms >= 0 else Time.get_ticks_msec()
+
+
+func _detonate_admit(p_uid: int, p_value: float, p_pos: Vector2) -> bool:
+	# true = 放行新起（占一个本窗名额）；超帽先并入同目标在场的引爆大字（值累加），没有
+	# 在场的挂起到下个窗（tick 补起）——数值不丢
+	var now := _now_ms()
+	if _det_win_start_ms < 0 or now - _det_win_start_ms >= 1000:
+		_det_win_start_ms = now
+		_det_win_n = 0
+	if _det_win_n < detonate_per_sec_cap:
+		_det_win_n += 1
+		return true
+	_rate_dropped_n += 1
+	var entry: Dictionary = _merge_registry.get(_mkey(p_uid, 4), {})
+	if not entry.is_empty():
+		var host: DamagePopup = entry["popup"]
+		if is_instance_valid(host) and host.is_active:
+			host.merge(p_value)
+			return false
+	var pend: Dictionary = _det_pending.get(p_uid, {})
+	pend["value"] = float(pend.get("value", 0.0)) + p_value
+	pend["pos"] = p_pos
+	_det_pending[p_uid] = pend
+	return false
+
+
+func _flush_det_pending() -> void:
+	# 挂起的引爆大字：本窗还有名额就补起（值 = 挂起期累计，位取最后一次）
+	var now := _now_ms()
+	if _det_win_start_ms < 0 or now - _det_win_start_ms >= 1000:
+		_det_win_start_ms = now
+		_det_win_n = 0
+	if popup_pool == null or not _numbers_on_cache or _det_win_n >= detonate_per_sec_cap:
+		return
+	for uid in _det_pending.keys():
+		if _det_win_n >= detonate_per_sec_cap:
+			break
+		var pend: Dictionary = _det_pending[uid]
+		if _spawn_detonate(pend["pos"], float(pend["value"]), int(uid)):
+			_det_pending.erase(uid)
+			_det_win_n += 1
+
+
+func rate_dropped() -> int:
+	# 遥测读口：限频丢弃 / 并入 / 挂起累计
+	return _rate_dropped_n
 
 
 func on_damage_resolved(p_result: DamageResult) -> void:
@@ -417,6 +494,13 @@ func on_reaction_triggered(p_rxn: int, p_pos: Vector2, p_uid: int) -> void:
 		return
 	if not TEXT_LABEL_RXNS.has(p_rxn):
 		return
+	if _trim_on():
+		# R301 B-T5b：同反应类型限频——距上次起标签不足 reaction_min_gap_s 的丢弃并计数
+		var last_ms := int(_rxn_last_ms.get(p_rxn, -1))
+		if last_ms >= 0 and _now_ms() - last_ms < int(reaction_min_gap_s * 1000.0):
+			_dropped_count += 1
+			_rate_dropped_n += 1
+			return
 	# R4a（§4.7）：文字标签同吃帧上限（按 rxn 分组计数）——同反应同帧齐爆防刷屏
 	if not _reaction_frame_allow(p_rxn, p_pos, 0.0):
 		return
@@ -453,6 +537,9 @@ func on_reaction_triggered(p_rxn: int, p_pos: Vector2, p_uid: int) -> void:
 	active_popups = _active_list.size()
 	_rxn_frame_pops.append(popup)
 	_rxn_frame_counts[p_rxn] = int(_rxn_frame_counts.get(p_rxn, 0)) + 1
+	DebugStats.count(&"popup_spawn")              # R301 跨包约定：保帧模式下的两个起字口之二
+	if _trim_on():
+		_rxn_last_ms[p_rxn] = _now_ms()
 
 
 static func _style_bucket(p_style: int) -> int:
@@ -573,7 +660,7 @@ func _label_refresh_cap() -> int:
 	# R212 刀5 限批真源：mobile 6 张/tick；桌面 0（不限）。测试覆写优先
 	if label_refresh_cap_override >= 0:
 		return label_refresh_cap_override
-	return LABEL_REFRESH_CAP_MOBILE if OS.has_feature("mobile") else 0
+	return LABEL_REFRESH_CAP_MOBILE if GameConfig.is_mobile() else 0
 
 
 func reset_agg() -> void:
@@ -669,6 +756,8 @@ func tick(p_raw_delta: float) -> void:
 	# tick(delta,false) 只推进动画（脏标记保留），排版让渡后续帧；不限批时（桌面/
 	# 覆写 0）逐位走原路径
 	_agg_tick()   # R288 刀B：boost 聚合秒伤 1Hz 落值（关态静态读直返）
+	if not _det_pending.is_empty():               # R301 B-T5b：挂起的引爆大字补起
+		_flush_det_pending()
 	var cap := _label_refresh_cap()
 	var refreshed := 0
 	var idx := _active_list.size() - 1
@@ -754,6 +843,10 @@ func clear_all() -> void:
 	_cluster_registry.clear()
 	_cluster_frame_stamp = -1
 	active_popups = 0
+	_rxn_last_ms.clear()                           # R301 B-T5b：限频游标随清场复位
+	_det_pending.clear()
+	_det_win_start_ms = -1
+	_det_win_n = 0
 
 
 func _retire(p_popup: DamagePopup, p_idx: int) -> void:

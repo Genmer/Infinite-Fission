@@ -272,6 +272,15 @@ var _flash_tex_on: bool = false                 # 白变体贴图在身标志（
 static var BODY_MM: bool = true
 var _mm_on: bool = false                        # 本体镜像在册标志（place 尾维护——闪白
                                                # 分支/池复位口读它判「贴图路径常开」）
+# R301 包 B 第二轮：续闪去重与镜像资格缓存（纯重构；false = 每拍重取贴图/重算资格）
+static var flash_write_dedupe: bool = true
+static var mm_elig_cache: bool = true
+var _flash_tex_last: Texture2D = null           # 最近一次写上的白变体贴图与强度档
+var _flash_tex_strong: bool = false
+var _mm_elig_ok: int = -1                       # _mm_eligible 结果缓存（-1 未算；宿主/data/tags 变了重算）
+var _mm_elig_host: Node = null
+var _mm_elig_data: EnemyData = null
+var _mm_elig_tags: int = 0
 
 static var _arc_pattern_pool: Array[PackedVector2Array] = []   # 预生成电弧折线顶点池（全敌共享）
 static var _bolt_pattern_pool: Array[PackedVector2Array] = []  # 预生成落雷折线顶点池（全敌共享）
@@ -290,6 +299,22 @@ var _vis_sx_q: int = 0
 var _vis_sy_q: int = 0
 var _vis_rot_q: int = 0
 var _vis_off_q: Vector2 = Vector2.INF
+
+# ── R301 B-T2：表现降频 + 属性写合并（降频仅手机 ∧ 保帧模式 ∧ 降载档位≥1 生效）──
+static var visual_stride_override: int = 0      # 默认 0=关（跳拍率 <2% 时省不抵付）；-1 自动 / 2、3 强制
+static var visual_write_merge: bool = true      # false = _tick_visual 尾三写点逐属性写（原样）
+static var vis_beat_frame: int = -1             # 测试注入口：≥0 代替 Engine.get_physics_frames() 做错拍相位
+static var _stride_fs: int = -1
+static var _stride_val: int = 1
+var _vis_accum: float = 0.0                     # 跳拍期间累计的 dt（逢拍一次结清）
+var _vis_n: int = 0                             # _tick_visual 推进次数（测试观测口）
+var _tint_last := Color.WHITE                   # 上次实写的本体染色（_tint_valid=false 表失效）
+var _tint_valid: bool = false
+var _pres_sig: int = 0                          # 上次推进表现层时的输入离散态签名（跳拍期只认它的变化）
+var _vis_sx_v: float = 0.0                      # 合并写用：各分量上次写入值（没变的照旧值进矩阵）
+var _vis_sy_v: float = 0.0
+var _vis_rot_v: float = 0.0
+var _vis_off_v := Vector2.ZERO
 
 # 单帧玩家几何缓存（仅单 tick 内惰性解算复用）
 var _frame_geom_valid: bool = false
@@ -476,7 +501,7 @@ static func _fx_q() -> int:
 	# mini(cache,2)==cache——桌面/headless 既有口径零扰动，r202_g3/fx_quality 旧断言逐位不变）
 	if _fx_quality_cache < 0:
 		_fx_quality_cache = clampi(int(Meta.settings(&"fx_quality")), 0, 2)
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		return mini(mini(_fx_quality_cache, 1), PerfGovernor.fx_quality_cap())
 	return mini(_fx_quality_cache, PerfGovernor.fx_quality_cap())
 
@@ -491,7 +516,7 @@ static func _sfx_q() -> int:
 		return _fx_q()
 	if _fx_quality_cache < 0:
 		_fx_quality_cache = clampi(int(Meta.settings(&"fx_quality")), 0, 2)
-	return mini(_fx_quality_cache, 1) if OS.has_feature("mobile") else _fx_quality_cache
+	return mini(_fx_quality_cache, 1) if GameConfig.is_mobile() else _fx_quality_cache
 
 
 # ── R213 渲染四案共用满载门（vc20 真机定案：120 敌满载 dc361-1020/o2635、fps12-35，
@@ -513,11 +538,11 @@ static func fullload_dim() -> bool:
 	if fullload_override >= 0:
 		return fullload_override == 1
 	if _fullload_latched:
-		if not OS.has_feature("mobile") or live_count < FULLLOAD_ENEMY_RELEASE:
+		if not GameConfig.is_mobile() or live_count < FULLLOAD_ENEMY_RELEASE:
 			_fullload_latched = false
 			DebugStats.count(&"fullload_flips")   # 评审#4：门翻转计数（真机震荡耗时量化口）
 	else:
-		if OS.has_feature("mobile") and live_count >= FULLLOAD_ENEMY_MIN:
+		if GameConfig.is_mobile() and live_count >= FULLLOAD_ENEMY_MIN:
 			_fullload_latched = true
 			DebugStats.count(&"fullload_flips")
 	return _fullload_latched
@@ -576,7 +601,7 @@ static var _death_fx_elite_tick: int = 0      # 精英 1/2 采样计数器（R22
 static func _deathpop_cap_on() -> bool:
 	# 门判定（R223 哨兵形状，_burst_thin_on 同序同款 + fullload_dim 滞回尾门）：
 	# -2 恒关（用户否决压过一切注入）；1 恒开（探针档，headless 直入）；
-	# -3 跳过 OS.has_feature("mobile") 直入后两门（「模拟真机」——真机语义与测试口径
+	# -3 跳过 GameConfig.is_mobile() 直入后两门（「模拟真机」——真机语义与测试口径
 	# 共用同一条门序）；真值路径 = mobile ∧ 帧率优先 ∧ tier≤2 ∧ 敌≥80 滞回。
 	# R269：boost 分支插在两哨兵之后、mobile 门之前（§3.3）——保帧模式内死亡演出帽
 	# 恒开（不依赖 fullload/tier/mobile；-2 用户否决仍在最高优先压过 boost）。
@@ -586,7 +611,7 @@ static func _deathpop_cap_on() -> bool:
 		return true
 	if PerfGovernor.boost_mode():
 		return true                          # R269：保帧模式死亡演出帽门（单向阀——关=下方真值序逐位）
-	if deathpop_cap_override != -3 and not OS.has_feature("mobile"):
+	if deathpop_cap_override != -3 and not GameConfig.is_mobile():
 		return false
 	if not PerfGovernor.frame_priority():
 		return false
@@ -882,26 +907,13 @@ func tick(p_game_delta: float) -> void:
 	if dead:
 		return
 	if sim_full and EnemySimFacade.has_facade():
-		_tick_visual(p_game_delta)
-		if _fade_left > 0.0:
-			_fade_left -= p_game_delta
-			var fa := clampf(1.0 - _fade_left / FADE_IN_TIME, 0.0, 1.0)
-			modulate.a = roundf(fa * 3.0) / 3.0
-		if _flash_left > 0.0:
-			_flash_left -= p_game_delta
-			_apply_flash(clampf(_flash_left / FLASH_TIME, 0.0, 1.0))
+		_tick_presentation(p_game_delta)
+		_tick_fade_flash(p_game_delta)
 		EnemySimFacade.instance.consume_step_output(self, _player())
 		return
 	_reset_frame_geom()
-	_tick_visual(p_game_delta)
-	if _fade_left > 0.0:
-		_fade_left -= p_game_delta
-		# R217 刀A：渐显量化 4 档（连续 alpha 逐敌唯一=出生窗断批；0.12s 内四步肉眼无感）
-		var fa := clampf(1.0 - _fade_left / FADE_IN_TIME, 0.0, 1.0)
-		modulate.a = roundf(fa * 3.0) / 3.0
-	if _flash_left > 0.0:
-		_flash_left -= p_game_delta
-		_apply_flash(clampf(_flash_left / FLASH_TIME, 0.0, 1.0))   # 窗口末帧量归 0 → _apply_flash 摘材质（R202 ③）
+	_tick_presentation(p_game_delta)
+	_tick_fade_flash(p_game_delta)
 	# 状态效果速度因子（寒滞 0.6 / 冻结 0.0——包 3 收紧为 ElementalState 直调；无容器时 1.0）
 	var sf := 1.0
 	if elemental != null:
@@ -1027,6 +1039,75 @@ func tick(p_game_delta: float) -> void:
 		else:
 			_contact_player.take_contact_damage(contact_dmg * _affix_dmg_mult)
 	_check_boss_phase()
+
+
+func _tick_presentation(p_game_delta: float) -> void:
+	# 表现段入口（两条 tick 路径同款）。降载档位下按步距 k 跳拍：逢拍一次结清累计 dt；
+	# 闪白/渐显窗内、表现输入的离散态刚变、变换游标置脏这几拍不跳（反馈当拍落位）
+	var k := _vis_stride()
+	if k <= 1:
+		_vis_accum = 0.0
+		_vis_n += 1
+		_tick_visual(p_game_delta)
+		return
+	var fs: int = vis_beat_frame if vis_beat_frame >= 0 else int(Engine.get_physics_frames())
+	if _vis_tx_stale or _flash_left > 0.0 or _fade_left > 0.0 \
+			or _pres_sig_of() != _pres_sig or (fs + uid) % k == 0:
+		_vis_n += 1
+		_tick_visual(p_game_delta + _vis_accum)
+		_vis_accum = 0.0
+		_pres_sig = _pres_sig_of()
+	else:
+		_vis_accum += p_game_delta
+
+
+func _tick_fade_flash(p_game_delta: float) -> void:
+	# 入场渐显（R217 刀A：量化 4 档——连续 alpha 逐敌唯一=出生窗断批）+ 受击闪白衰减
+	# （R202 ③：窗口末帧量归 0 → _apply_flash 摘材质）
+	if _fade_left > 0.0:
+		_fade_left -= p_game_delta
+		var fa := clampf(1.0 - _fade_left / FADE_IN_TIME, 0.0, 1.0)
+		modulate.a = roundf(fa * 3.0) / 3.0
+	if _flash_left > 0.0:
+		_flash_left -= p_game_delta
+		_apply_flash(clampf(_flash_left / FLASH_TIME, 0.0, 1.0))
+
+
+static func _vis_stride() -> int:
+	# 表现步距：降载档位 0 → 1（不降）、1 → 2、≥2 → 3；仅手机。每物理步解析一次
+	if visual_stride_override >= 0:
+		return maxi(visual_stride_override, 1)    # 0 与 1 都是关（卡面回退值写的是 0）
+	var fs: int = vis_beat_frame if vis_beat_frame >= 0 else int(Engine.get_physics_frames())
+	if fs != _stride_fs:
+		_stride_fs = fs
+		var tier: int = PerfGovernor.load_tier() if GameConfig.is_mobile() else 0
+		_stride_val = 1 if tier <= 0 else (2 if tier == 1 else 3)
+	return _stride_val
+
+
+func _pres_sig_of() -> int:
+	# 表现层输入的离散态签名：元素状态位（与 _tick_status_fx 头部同源五个）+ 染色用到的
+	# 状态位与两档量化档；不含随 _anim_t 交替的呼吸/频闪
+	var s := 0
+	if elemental != null:
+		if elemental.burn_timer > 0.0:
+			s |= 1
+		if elemental.chill_timer > 0.0:
+			s |= 2
+		if elemental.freeze_timer > 0.0:
+			s |= 4
+		if elemental.gauges[GameConst.Element.LTG] > 0.0:
+			s |= 8
+		if elemental.superconduct_active:
+			s |= 16
+	if _cast_glow > 0.0:
+		s |= 32 if _cast_glow >= 0.5 else 64
+	if _blink_state == 1:
+		var g := 1.0 - clampf(_blink_left / maxf(_blink_prep, 0.01), 0.0, 1.0)
+		s |= 128 if g >= 0.5 else 256
+	if _enrage_done:
+		s |= 512 if _red_tint_left > 0.0 else 1024
+	return s
 
 
 func take_result(p_result: DamageResult) -> void:
@@ -2498,11 +2579,19 @@ func _mm_eligible() -> bool:
 	# Sprite 现状；大众杂兵=纯本体+上层瞬态件，镜像后相对序逐位保持）。
 	if not BODY_MM or not FLASH_TEX:
 		return false
+	if mm_elig_cache and _mm_elig_ok >= 0 and _mm_elig_host == bucket_host \
+			and _mm_elig_data == data and _mm_elig_tags == tags:
+		return _mm_elig_ok == 1
 	if bucket_host == null or not bucket_host.has_method(&"mirror_register"):
 		return false
 	var k := String(_visual_kind())
+	_mm_elig_ok = 0
+	_mm_elig_host = bucket_host
+	_mm_elig_data = data
+	_mm_elig_tags = tags
 	if k.begins_with("boss") or k == "elite" or k == "bastion":
 		return false
+	_mm_elig_ok = 1
 	return true
 
 
@@ -2862,7 +2951,33 @@ func _tick_visual(p_game_delta: float) -> void:
 	var sy_q := int(floorf(sy * 64.0))
 	var rot_q := int(floorf(rot * 57.29578))
 	var off_q := Vector2(floorf(off.x * 4.0), floorf(off.y * 4.0))
-	if _vis_tx_stale:
+	if visual_write_merge:
+		# R301 B-T2：三写点并成一次 transform 写（矩阵逐位同逐属性写；引擎读回分解值末位可差）
+		if _vis_tx_stale:
+			_vis_tx_stale = false
+			_vis_sx_v = sx
+			_vis_sy_v = sy
+			_vis_rot_v = rot
+			_vis_off_v = off
+			_vis_sx_q = sx_q
+			_vis_sy_q = sy_q
+			_vis_rot_q = rot_q
+			_vis_off_q = off_q
+			_sprite.transform = Transform2D(rot, Vector2(sx, sy), 0.0, off)
+		elif sx_q != _vis_sx_q or sy_q != _vis_sy_q or rot_q != _vis_rot_q or off_q != _vis_off_q:
+			if sx_q != _vis_sx_q or sy_q != _vis_sy_q:
+				_vis_sx_q = sx_q
+				_vis_sy_q = sy_q
+				_vis_sx_v = sx
+				_vis_sy_v = sy
+			if rot_q != _vis_rot_q:
+				_vis_rot_q = rot_q
+				_vis_rot_v = rot
+			if off_q != _vis_off_q:
+				_vis_off_q = off_q
+				_vis_off_v = off
+			_sprite.transform = Transform2D(_vis_rot_v, Vector2(_vis_sx_v, _vis_sy_v), 0.0, _vis_off_v)
+	elif _vis_tx_stale:
 		_vis_tx_stale = false
 		_vis_sx_q = sx_q
 		_vis_sy_q = sy_q
@@ -3001,7 +3116,12 @@ func _apply_flash(p_amount: float) -> void:
 				# R188⑪：规格读成员（贴图写点 _refresh_body_spec 维护）——原每闪帧
 				# _body_tex_spec() 新建 Array(2)+String(_kind) 是闪白窗逐敌逐帧分配税；
 				# 缓存值与 _body_tex_spec() 单源同语义（写点同步，零语义变）
-				_sprite.texture = TextureFactory.enemy_tex_flash(_body_kind, _body_angry, p_amount >= 0.5)
+				var strong := p_amount >= 0.5
+				if not flash_write_dedupe or not _flash_tex_on or _flash_tex_strong != strong \
+						or _sprite.texture != _flash_tex_last:
+					_flash_tex_last = TextureFactory.enemy_tex_flash(_body_kind, _body_angry, strong)
+					_flash_tex_strong = strong
+					_sprite.texture = _flash_tex_last
 				_flash_tex_on = true
 				_place_in_bucket()
 			else:
@@ -3349,6 +3469,8 @@ func _reset_status_fx() -> void:
 		_burn_ember.visible = false
 	if _sprite != null:
 		_sprite.self_modulate = Color.WHITE
+		_tint_valid = false                      # R301 B-T2：染色另有人写过——缓存失效
+		_vis_accum = 0.0
 
 
 func _tick_burn_flames(p_game_delta: float, p_burning: bool) -> void:
@@ -3503,6 +3625,10 @@ func _apply_body_tint(p_game_delta: float) -> void:
 		# B8 狂暴红染：入场 2s 强红 0.45 → 常驻微红 0.18（两档固定绝对值——原逐帧 lerp
 		# 收敛链每敌值不同=常驻断批）
 		tint = tint.lerp(Color(1.0, 0.25, 0.25), 0.45 if _red_tint_left > 0.0 else 0.18)
+	if visual_write_merge and _tint_valid and tint == _tint_last:
+		return                                    # R301 B-T2：同色不重写
+	_tint_last = tint
+	_tint_valid = true
 	_sprite.self_modulate = tint
 
 

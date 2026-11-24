@@ -633,7 +633,7 @@ func _boost_pad_defaults() -> void:
 	# 订阅 mechanics_intro 就绪后由 GameLoop boot 尾 consume_boost_intro() 消费；
 	# desktop/headless 垫 0 恒零触发）。
 	if not _settings.has("perf_boost"):
-		var v := _boost_default_for(OS.has_feature("mobile"))
+		var v := _boost_default_for(GameConfig.is_mobile())
 		_settings["perf_boost"] = v
 		if v == 1 and not boost_intro_seen:
 			_boost_intro_pending = true
@@ -670,7 +670,7 @@ static func _fps_cap_tier(p_cap: int) -> int:
 
 
 func _apply_fps_cap() -> void:
-	# 仅 OS.has_feature("mobile") 门内应用到 Engine.max_fps——桌面/headless 保持 0
+	# 仅 GameConfig.is_mobile() 门内应用到 Engine.max_fps——桌面/headless 保持 0
 	# 不被改（护桌面 120Hz 高刷基准；headless 探针口径：本门 false 时零写点）。
 	# 禁写 project.godot 全局 max_fps/vsync。
 	# R194 修复环：fps_cap=0（不限）须显式归零复位——本函数经 settings_changed 即时
@@ -680,7 +680,7 @@ func _apply_fps_cap() -> void:
 	# 渲染帧跑两遍完整逻辑（敌 tick/武器/跳字/元素），移动 CPU 直接翻倍烧；桌面/测试
 	# 全按 1/60 驱动（DT60 口径），mobile 对齐 60 与全部既有口径一致（数值全 dt 化，
 	# 速率/冷却/窗口均秒基——速度语义不变）。DebugStats 帧缓冲 7200 容量只多不少用。
-	if not OS.has_feature("mobile"):
+	if not GameConfig.is_mobile():
 		return
 	var cap := int(settings("fps_cap"))    # clampi(0,144)：0=不限（复位帽）
 	# R298 收尾守卫：热升档不热切——升向把 sim 档/插值层冻结在当前档（中局翻插值会把

@@ -3,7 +3,7 @@
 #   · 每步真实 UI 链路：出发/选卡/买货/出击/回菜单全部 emit 按钮 pressed 信号（按钮信号 → 处理函数真链）；
 #   · 走位 = Input.parse_input_event(ScreenDrag)（player._unhandled_input 自采——真实输入链）；
 #   · 不碰 hp / 伤害 / 金币（买货走 _buy 真链）；无无敌无锁血；
-#   · 选卡：第 1 次手动点卡面按钮；第 2 次起交给 auto_select_on（=玩家快速选，任务书允许）。
+#   · 选卡：每个选卡窗都手动点卡面按钮（稀有度最高的一张）；红卡大屏真实点「确认」——不依赖挂机自动选择（测试档里 auto_select_on 可能是关的，关着时连升第二个窗/红卡大屏没人点，探针会停到被杀）。
 extends RefCounted
 
 const MAIN_SCENE := "res://scenes/main.tscn"
@@ -22,6 +22,10 @@ var _el_prev := 0.0
 var _card_opens := 0                # 选卡窗上升沿计数
 var _card_manual_done := 0          # 手动选卡次数（计划 1 次）
 var _card_was_open := false
+var _choice_box: Dictionary = {"n": 0}    # choice_made 发射次数（lambda 捕获是拷贝，须经容器累加）
+var _choice_seen := 0                     # 上次处理选卡窗时已看到的发射次数
+var _choice_cb := Callable()
+var _auto_bk := -1                       # 进探针前的挂机自动选择开关（-1 未备份）
 var _shop_opens := 0
 var _shop_was_vis := false
 var _shop_done := false
@@ -54,6 +58,9 @@ func run(p_tree: SceneTree) -> void:
 	_menu = _gl.menu_screen
 	_records_bk = Meta.map_records.duplicate(true)
 	_blessing_bk = Meta.blessing_trait()
+	# 挂机自动选择强制关（内存直改不落盘，收尾还原）：探针自己点每一张卡，不吃测试档里的开关状态
+	_auto_bk = 1 if bool(Meta.settings("auto_select_on")) else 0
+	Meta._settings["auto_select_on"] = false
 	print("[A] boot %.1fs · 已解锁图鉴词条 %d · blessing=%s"
 		% [_el(), Meta.codex_traits.size(), String(_blessing_bk)])
 
@@ -118,6 +125,9 @@ func run(p_tree: SceneTree) -> void:
 
 	# ── 步骤4：战斗主循环（AI 走位 + 波次/选卡/商店/死亡监测） ──
 	var wave_prev := 0
+	# 连升排队会同帧「关了再开」（is_open 没有 false 沿）——按 choice_made 发射次数认新窗
+	_choice_cb = func(_c: Array) -> void: _choice_box["n"] += 1
+	_gl.card_select_ui.choice_made.connect(_choice_cb)
 	while not _over:
 		await p_tree.process_frame
 		var st: int = _gl.state
@@ -146,10 +156,13 @@ func run(p_tree: SceneTree) -> void:
 					_wave_shot[6] = true
 					await _shot("战斗中·第%d波（第5波商店之后）" % w)
 			GameConst.GameStatus.LEVEL_UP:
-				# 选卡窗上升沿
+				_confirm_sublime()                 # 红卡大屏开着就真实点「确认」
+				# 选卡窗上升沿；同帧关了再开的连升窗按 choice_made 次数认
 				var card_open: bool = _gl.card_select_ui.is_open
-				if card_open and not _card_was_open:
+				var choice_n: int = int(_choice_box["n"])
+				if card_open and (not _card_was_open or choice_n != _choice_seen):
 					_card_was_open = true
+					_choice_seen = choice_n
 					_card_opens += 1
 					await _on_card_open()
 				elif not card_open:
@@ -177,35 +190,31 @@ func run(p_tree: SceneTree) -> void:
 	print("══ 局A done（%.1fs）══" % _el())
 
 
-# ── 选卡：第 1 次手动点卡面（先截图），之后交给 auto_select_on ──
+# ── 选卡：每个窗口都手动点卡面（先截图），选稀有度最高的一张 ──
 func _on_card_open() -> void:
 	var csui: CardSelectUI = _gl.card_select_ui
 	var cands: Array = _gl.current_candidates
 	if not _card_shot_idx.has(_card_opens):
 		_card_shot_idx[_card_opens] = true
 		await _shot("升级三选一·第%d次（lv%d）" % [_card_opens, _gl.player.level])
-	if _card_manual_done == 0:
-		# 手动：选稀有度最高的一张（玩家直觉：颜色越亮越想点）
-		var best_i := -1
-		var best_r := -1
-		for i in range(cands.size()):
-			var c: Dictionary = cands[i]
-			if c.is_empty():
-				continue
-			var r := int(c.get("rarity", 0))
-			if r > best_r:
-				best_r = r
-				best_i = i
-		var btns: Array = csui.get("_buttons")
-		if best_i >= 0 and best_i < btns.size():
-			var names := []
-			for c in cands:
-				names.append("%s(r%s)" % [String((c as Dictionary).get("name", "?")), (c as Dictionary).get("rarity", 0)])
-			print("[A] 选卡#%d 手动点卡面[%d/%d]：%s" % [_card_opens, best_i + 1, cands.size(), " | ".join(names)])
-			(btns[best_i] as Button).pressed.emit()          # 真实卡面按钮
-			_card_manual_done += 1
-			return
-	print("[A] 选卡#%d 交给 auto_select_on（0.5s 展示窗后自动选）" % _card_opens)
+	var best_i := -1
+	var best_r := -1
+	for i in range(cands.size()):
+		var c: Dictionary = cands[i]
+		if c.is_empty():
+			continue
+		var r := int(c.get("rarity", 0))
+		if r > best_r:
+			best_r = r
+			best_i = i
+	var btns: Array = csui.get("_buttons")
+	if best_i >= 0 and best_i < btns.size():
+		var names := []
+		for c in cands:
+			names.append("%s(r%s)" % [String((c as Dictionary).get("name", "?")), (c as Dictionary).get("rarity", 0)])
+		print("[A] 选卡#%d 手动点卡面[%d/%d]：%s" % [_card_opens, best_i + 1, cands.size(), " | ".join(names)])
+		(btns[best_i] as Button).pressed.emit()          # 真实卡面按钮
+		_card_manual_done += 1
 
 
 # ── 商店：截图 → 真实买一行 → 截图 → 真实点「出击！」 ──
@@ -345,6 +354,18 @@ func _find_row_go_button(p_idx: String) -> Button:
 	return null
 
 
+func _confirm_sublime() -> void:
+	# R245 红卡大屏：选到红卡时不直通 PLAYING，先弹确认卡等玩家点「确认」；
+	# 挂机自动选择关着时没人点，探针会停到被杀
+	var sui = _gl.sublime_confirm_ui
+	if sui == null or not sui.is_open():
+		return
+	var cbtn: Button = _find_btn(sui, "SublimeConfirmButton")
+	if cbtn != null:
+		print("[A] 红卡大屏确认 → 点「确认」")
+		cbtn.pressed.emit()
+
+
 func _find_btn(p_node: Node, p_name: String) -> Button:
 	if p_node is Button and p_node.name == p_name:
 		return p_node
@@ -365,6 +386,11 @@ func _shot(p_tag: String) -> void:
 
 
 func _restore_meta() -> void:
+	if _auto_bk >= 0:
+		Meta._settings["auto_select_on"] = _auto_bk == 1
+		_auto_bk = -1
+	if _choice_cb.is_valid() and _gl != null and is_instance_valid(_gl.card_select_ui):
+		_gl.card_select_ui.choice_made.disconnect(_choice_cb)
 	# 真档保护：map_records 内存还原 + 祝福记忆还原（真档原无祝福 → 清键）
 	Meta.map_records.clear()
 	for k in _records_bk:

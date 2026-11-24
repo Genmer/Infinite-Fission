@@ -156,7 +156,7 @@ static func runstart_gate() -> bool:
 	# 补了也无消费方——桌面零扰动保持）
 	if runstart_bake_override >= 0:
 		return runstart_bake_override == 1
-	return OS.has_feature("mobile")
+	return GameConfig.is_mobile()
 
 
 static func ensure_runstart_bake() -> bool:

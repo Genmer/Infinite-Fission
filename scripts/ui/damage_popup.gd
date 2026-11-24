@@ -38,7 +38,14 @@ var rxn_stat: String = ""                     # R192 stat 型反应短文案段�
 var _label: Label = null
 var _glyph_sprites: Array[Sprite2D] = []      # R225 位图臂：数值字形 Sprite 序列（共享图集；
                                               # 池化复用只增不删，退役置 hidden）
-var _reaction_styled: bool = false            # §5 契约：反应观感装配标志（_apply/_clear 成对翻转）
+var _reaction_styled: bool = false            # §5 契约：_label 当前持有反应观感覆盖（_apply 置真/_clear 还原置假）
+# R301 B-T5a：_label 主题覆盖缓存（最近写入的 5 值；_th_known=false = 尚未经本文件写入）
+var _th_known: bool = false
+var _th_fill: Color = Color.WHITE
+var _th_line: Color = PopPalette.OUTLINE
+var _th_px: int = OUTLINE_PX
+var _th_font: Font = null
+var _th_size: int = FONT_SIZE
 var _life_left: float = 0.0                   # 剩余展示时长（s）
 var _rise_from: Vector2 = Vector2.ZERO        # 上浮起点（相对坐标基准）
 var _bounce_left: float = 0.0                 # 果冻弹跳剩余（合并时小幅重弹）
@@ -337,7 +344,7 @@ static var bitmap_override: int = -1
 static func bitmap_gate() -> bool:
 	if bitmap_override >= 0:
 		return bitmap_override == 1 and PopupGlyphAtlas.ready()
-	if not OS.has_feature("mobile"):
+	if not GameConfig.is_mobile():
 		return false
 	return PopupGlyphAtlas.ready()
 
@@ -347,10 +354,37 @@ func _defer_first_layout() -> bool:
 	# 只在 Android 字体排版贵），桌面立即保持字节级零扰动
 	if defer_first_layout >= 0:
 		return defer_first_layout == 1
-	return OS.has_feature("mobile")
+	return GameConfig.is_mobile()
 # R212 刀5 测试观测口：_refresh_label 执行次数（跳字排版限批断言——40 张脏弹字
 # 下一帧刷新数 ≤6 / 全部脏弹字 ≤7 帧内收敛）；进程级累计，套件自取基线差值
 static var refresh_label_calls: int = 0
+# R301 B-T5a 测试观测口：本文件 add_theme_*_override 累计写入次数（全部经 _th_write/_th_font_size）
+static var theme_override_writes: int = 0
+# R301 B-T5a 开关：true=主题覆盖去重（5 值未变不写、池归还不写）/ false=每次都写（改前行为）
+static var theme_write_dedupe: bool = true
+
+
+func _th_write(p_fill: Color, p_line: Color, p_px: int, p_font: Font, p_size: int) -> void:
+	_label.add_theme_color_override("font_color", p_fill)
+	_label.add_theme_color_override("font_outline_color", p_line)
+	_label.add_theme_constant_override("outline_size", p_px)
+	_label.add_theme_font_override("font", p_font)
+	_label.add_theme_font_size_override("font_size", p_size)
+	theme_override_writes += 5
+	_th_fill = p_fill
+	_th_line = p_line
+	_th_px = p_px
+	_th_font = p_font
+	_th_size = p_size
+	_th_known = true
+
+
+func _th_font_size(p_size: int) -> void:
+	if theme_write_dedupe and _th_known and _th_size == p_size:
+		return
+	_label.add_theme_font_size_override("font_size", p_size)
+	theme_override_writes += 1
+	_th_size = p_size
 
 func show_popup(p_pos: Vector2, p_value: float, p_style: int, p_target_uid: int = 0,
 		p_tier: int = 0, p_element: int = GameConst.Element.KIN) -> void:
@@ -493,7 +527,12 @@ func _reset_state() -> void:
 	position = Vector2.ZERO
 	_rise_from = Vector2.ZERO
 	_hide_glyphs()                               # R225：位图字形臂随池归还隐藏（Sprite 节点保留复用）
-	_clear_reaction_overrides()
+	# R301 B-T5a：池内件隐藏，归还不再写主题覆盖——残留反应观感由缓存记账，下次起字
+	# 走数值 Label 臂时经 _clear_reaction_overrides 按需还原
+	if theme_write_dedupe:
+		text_mode = false
+	else:
+		_clear_reaction_overrides()
 
 
 const REACTION_SIZE_CACHE: Dictionary = {
@@ -552,7 +591,7 @@ func _refresh_label() -> void:
 	if style == GameConst.PopupStyle.IMMUNE:
 		_label.text = "免疫"
 		_label.self_modulate = STYLE_COLORS[GameConst.PopupStyle.IMMUNE]
-		_label.add_theme_font_size_override("font_size", base_size)
+		_th_font_size(base_size)
 		return
 	if style == GameConst.PopupStyle.DOT and merged_value > 0.0:
 		_label.text = str(ceili(merged_value))
@@ -565,11 +604,10 @@ func _refresh_label() -> void:
 			_label.self_modulate = PopPalette.ELEMENT_COLORS[element]
 		else:
 			_label.self_modulate = TIER_COLORS[clampi(tier, 0, TIER_COLORS.size() - 1)]
-		_label.add_theme_font_size_override("font_size",
-			roundi(base_size * float(TIER_SCALES[clampi(tier, 0, TIER_SCALES.size() - 1)])))
+		_th_font_size(roundi(base_size * float(TIER_SCALES[clampi(tier, 0, TIER_SCALES.size() - 1)])))
 	else:
 		_label.self_modulate = STYLE_COLORS.get(style, Color.WHITE)
-		_label.add_theme_font_size_override("font_size", base_size)
+		_th_font_size(base_size)
 	_label.reset_size()
 	_label.position = -_label.size * 0.5
 
@@ -681,13 +719,13 @@ func _apply_reaction_look() -> void:
 		look = REACTION_LOOKS[GameConst.ReactionType.RXN_FIR_ICE]   # 坏 ID 兜底（首个反应观感，禁静默）
 	var fill: Color = look["fill"]
 	var line: Color = look["outline"]
+	var font: Font = StickerTheme.font_reaction(int(look["variant"]))
 	_reaction_styled = true
 	_label.self_modulate = Color.WHITE            # 乘色退位（双色由主题双通道承担）
-	_label.add_theme_color_override("font_color", fill)
-	_label.add_theme_color_override("font_outline_color", line)
-	_label.add_theme_constant_override("outline_size", OUTLINE_PX_REACTION)
-	_label.add_theme_font_override("font", StickerTheme.font_reaction(int(look["variant"])))
-	_label.add_theme_font_size_override("font_size", FONT_SIZE_REACTION)
+	# R301 B-T5a：合并窗内每次刷新都重进本函数——5 值与缓存全同则不写
+	if not (theme_write_dedupe and _th_known and _th_fill == fill and _th_line == line
+			and _th_px == OUTLINE_PX_REACTION and _th_font == font and _th_size == FONT_SIZE_REACTION):
+		_th_write(fill, line, OUTLINE_PX_REACTION, font, FONT_SIZE_REACTION)
 	if String(look["fmt"]) == "dmg":
 		_label.text = String(look["name"]) + str(int(round(merged_value)))
 	else:
@@ -696,16 +734,16 @@ func _apply_reaction_look() -> void:
 
 func _clear_reaction_overrides() -> void:
 	# R186 反应覆盖复位（贴纸字出厂态，§5 契约：5 项 theme override + 乘色/标志归零）：
-	# 池复用串色防线——非 REACTION 分支与 _reset_state 都经此还原 WHITE 填充 /
-	# 藏青描边 / 8px 描边宽 / 30px 常规字号 / 常规字型
+	# 池复用串色防线——非 REACTION 分支经此还原 WHITE 填充 / 藏青描边 / 8px 描边宽 /
+	# 30px 常规字号 / 常规字型。R301 B-T5a：缓存已是这 5 值则不写
 	text_mode = false
 	rxn_stat = ""                                 # R192：stat 型短文案段一并清空（防池复用串文案）
 	_reaction_styled = false
 	if _label == null:
 		return
-	_label.add_theme_color_override("font_color", Color.WHITE)
-	_label.add_theme_color_override("font_outline_color", PopPalette.OUTLINE)
-	_label.add_theme_constant_override("outline_size", OUTLINE_PX)
-	_label.add_theme_font_override("font", StickerTheme.font())
-	_label.add_theme_font_size_override("font_size", FONT_SIZE)
 	_label.self_modulate = Color.WHITE
+	var font: Font = StickerTheme.font()
+	if theme_write_dedupe and _th_known and _th_fill == Color.WHITE and _th_line == PopPalette.OUTLINE \
+			and _th_px == OUTLINE_PX and _th_font == font and _th_size == FONT_SIZE:
+		return
+	_th_write(Color.WHITE, PopPalette.OUTLINE, OUTLINE_PX, font, FONT_SIZE)

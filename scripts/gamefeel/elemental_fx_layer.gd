@@ -89,7 +89,7 @@ func _fx_quality() -> int:
 	# 光晕族预算表 [0,2,4] 落 0 档）；关=现状逐位（r213_fullload/test_fx_quality/
 	# r202_g3 复跑门）
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		q = mini(q, 1)
 	if PerfGovernor.boost_mode():
 		return 0

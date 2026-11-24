@@ -171,6 +171,555 @@ var _lod_judge: bool = false                   # R289 A：本判定帧为深载�
                                                # 挡弹概率/帽按两帧等效折算）
 
 
+# ── R301 力场烘焙实例路径：环/虚线/拖尾弧/刀体/蓄力点写宿主绘制节点，本节点只画底圆 + 数值标注 ──
+const MeleeBake := preload("res://scripts/render/melee_bake.gd")
+const MeleeLayer := preload("res://scripts/render/melee_batch_layer.gd")
+static var field_bake_override: int = -1     # 回退开关：-1 自动（同弧斩烘焙门）/ 0 强关 / 1 强开
+static var draw_calls: int = 0               # _draw 入口计数（测试读回口；烘焙画笔不计）
+
+const FP_RING := 0                           # 部件序：实环四分之一 → 虚线环四象限 → 拖尾弧 → 刀体 → 狼刀残影 → 狼刀白闪 → 蓄力点（薄荷 / 满档红）
+const FP_DASH0 := 1
+const FP_DASH1 := 2
+const FP_DASH2 := 3
+const FP_DASH3 := 4
+const FP_TRAIL := 5
+const FP_KNIFE := 6
+const FP_GHOST := 7
+const FP_FLASH := 8
+const FP_DOT := 9
+const FP_DOT_FULL := 10
+const FP_COUNT := 11
+const FL_RING := 0                           # 实例号段：实环 0-3 / 虚线 4-7 / 拖尾 8-23 / 刀体 24-39 / 残影 40-55 / 白闪 56-71 / 蓄力点 72-119
+const FL_DASH := 4
+const FL_TRAIL := 8
+const FL_KNIFE := 24
+const FL_GHOST := 40
+const FL_FLASH := 56
+const FL_DOT := 72
+const FL_COUNT := 120
+const BAKED_TICK_S := 1.0 / 15.0             # 烘焙路径节拍：蓄力点每拍重建，数值标注每 3 拍查一次（同即时路径 60Hz 重绘的 ÷4、÷12）
+const CELL_RING: Array = [Vector2i(256, 256)]
+const CELL_TRAIL: Array = [Vector2i(256, 128), Vector2i(256, 256)]
+const CELL_KNIFE: Array = [Vector2i(128, 128), Vector2i(256, 128)]
+const CELL_DOT: Array = [Vector2i(64, 64)]
+
+var _paint_part: int = -1                   # 烘焙画笔位（≥0 = _draw 只画该部件）
+var _paint_punch: float = -1.0              # 烘焙画笔：命中脉冲注入（刀体按 0、白闪按 1 烘）
+var _paint_seg: int = 0                     # 烘焙画笔：段数（按请求时刻的降载档位定）
+var _baked_on: bool = false                 # 走烘焙实例路径
+var _baked_set = null                       # 在用的图集格集合（MeleeBake.TilePack）
+var _layer: Node2D = null                   # 力场宿主绘制节点
+var _static_dirty: bool = false             # 静态件（虚线象限）待重写
+var _baked_orbs: int = 0                    # 已写实例的刀数（刀数收缩时清余量）
+var _baked_trails: int = 0                  # 已写实例的拖尾弧数
+var _baked_dots: int = 0                    # 已写实例的蓄力点数
+var _baked_t: float = 0.0
+var _baked_ctr: int = 0
+
+
+class FieldPainter extends RefCounted:
+	# 烘焙画笔回调对象（MeleeBake.request_tile 的 p_paint）：快照本力场的取图状态，画笔按挂点缓存
+	static var cache: Dictionary = {}
+
+	var part: int = 0
+	var seg: int = 0
+	var src: OrbitField = null
+	# 登记时刻的参数（出图可能晚几帧，期间宿主会重铺——按登记时的值画，键与内容才对得上）
+	var orbit_radius: float = 0.0
+	var leash_radius: float = 0.0
+	var orb_radius: float = 0.0
+	var knife_scale: float = 1.0
+	var style: String = "orb"
+	var orbs: int = 0
+	var weapon: WeaponBase = null
+
+	func take(p_src: OrbitField) -> void:
+		src = p_src
+		orbit_radius = p_src.orbit_radius
+		leash_radius = p_src.leash_radius
+		orb_radius = p_src.orb_radius
+		knife_scale = p_src.knife_scale
+		style = p_src.style
+		orbs = p_src.orbs
+		weapon = p_src.weapon
+
+	func paint(p_host: Node2D) -> Dictionary:
+		# 登记方已释放 = 出图前这一格撤销（回空字典会被判成 bad_paint、同键进冷却——下一局同键的力场取不到格）
+		if src == null or not is_instance_valid(src):
+			return {"cancel": true}
+		var painter: OrbitField = cache.get(p_host.get_instance_id())
+		if painter == null or not is_instance_valid(painter):
+			painter = OrbitField.new()
+			p_host.add_child(painter)
+			cache[p_host.get_instance_id()] = painter
+		painter.orbit_radius = orbit_radius
+		painter.leash_radius = leash_radius
+		painter.orb_radius = orb_radius
+		painter.knife_scale = knife_scale
+		painter.style = style
+		painter.orbs = orbs
+		painter.weapon = weapon
+		painter._paint_seg = seg
+		painter._paint_part = part
+		painter._paint_punch = 1.0 if part == FP_FLASH else 0.0
+		return {"node": painter, "box": painter.field_part_box(part)}
+
+
+func _is_wolf_style() -> bool:
+	return style != &"sword" and style != &"axe" and style != &"bolt"
+
+
+func _bake_allowed() -> bool:
+	if field_bake_override == 0:
+		return false
+	if field_bake_override == 1:
+		return true
+	return MeleeBake.bake_on()
+
+
+func field_part_box(p_part: int) -> Rect2:
+	# 部件在画笔局部系的内容包围盒（缩放 1）：环/虚线 = 第一象限；刀朝 +X、拖尾弧止于 +X
+	var ring_r := leash_radius if leash_radius > 0.0 else orbit_radius
+	var pad := 2.0
+	match p_part:
+		FP_RING:
+			var hw := orbit_radius * 0.05 + pad
+			return Rect2(-hw, -hw, ring_r + 2.0 * hw, ring_r + 2.0 * hw)
+		FP_DASH0, FP_DASH1, FP_DASH2, FP_DASH3:
+			var hw := 1.2 + pad
+			return Rect2(-hw, -hw, ring_r + 2.0 * hw, ring_r + 2.0 * hw)
+		FP_TRAIL:
+			var span := deg_to_rad(TRAIL_SPAN_DEG)
+			var hw := orb_radius * TRAIL_WIDTH_N * 0.5 + pad
+			return Rect2(orbit_radius * cos(span) - hw, -orbit_radius * sin(span) - hw,
+				orbit_radius * (1.0 - cos(span)) + 2.0 * hw,
+				orbit_radius * sin(span) + 2.0 * hw)
+		FP_KNIFE, FP_GHOST, FP_FLASH:
+			if _is_wolf_style():
+				var blade := wolf_blade_len(orb_radius, 0.0, knife_scale)
+				var hy := maxf(0.19 * blade, 1.6 * wolf_blade_w(orb_radius, knife_scale))
+				if p_part == FP_KNIFE and _holder_transcended():
+					hy = 0.32 * blade               # 质变月牙高光短弧横跨刃面
+				hy += pad
+				return Rect2(-0.70 * blade - pad, -hy, 1.32 * blade + 2.0 * pad, 2.0 * hy)
+			var r := orb_radius
+			return Rect2(-1.4 * r - pad, -1.4 * r - pad, 2.8 * r + 2.0 * pad, 2.8 * r + 2.0 * pad)
+	return Rect2(-32.0, -32.0, 64.0, 64.0)
+
+
+func _draw_field_part(p_part: int) -> void:
+	# 烘焙画笔：只画一个部件。实环按透明度 1 烘（脉冲走实例透明度）；虚线四格画同一份全环，各自只收第一象限
+	var ring_r := leash_radius if leash_radius > 0.0 else orbit_radius
+	var mint := PopPalette.SUCCESS
+	match p_part:
+		FP_RING:
+			draw_arc(Vector2.ZERO, ring_r, 0.0, PI * 0.5, _paint_seg,
+				Color(mint.r, mint.g, mint.b, 1.0), orbit_radius * 0.10, true)
+		FP_DASH0, FP_DASH1, FP_DASH2, FP_DASH3:
+			var seg_arc := TAU / float(_paint_seg)
+			for i in range(_paint_seg):
+				if i % 2 == 0:
+					continue
+				var a0 := float(i) * seg_arc
+				draw_arc(Vector2.ZERO, ring_r, a0, a0 + seg_arc, 5,
+					Color(mint.r, mint.g, mint.b, 0.38), 2.4, true)
+		FP_TRAIL:
+			var tcol := _orb_tint(0)
+			draw_arc(Vector2.ZERO, orbit_radius, -deg_to_rad(TRAIL_SPAN_DEG), 0.0, _paint_seg,
+				Color(tcol.r, tcol.g, tcol.b, TRAIL_ALPHA), orb_radius * TRAIL_WIDTH_N, true)
+		FP_KNIFE:
+			if _is_wolf_style():
+				_draw_wolf_knife(0, Vector2.ZERO, Vector2.RIGHT)
+			else:
+				_draw_orb_shape(style, Vector2.ZERO, Vector2.RIGHT, Vector2(0.0, 1.0), 0.0, 0)
+		FP_GHOST:
+			var gbody := wolf_blade_poly(Vector2.ZERO, Vector2.RIGHT,
+				wolf_blade_len(orb_radius, 0.0, knife_scale), wolf_blade_w(orb_radius, knife_scale))
+			var gcol := _wolf_body_color()
+			draw_polygon(gbody, PackedColorArray([Color(gcol.r, gcol.g, gcol.b, GHOST_BODY_ALPHA)]))
+			var oc := PopPalette.OUTLINE
+			draw_polyline(gbody, Color(oc.r, oc.g, oc.b, 0.5), 1.4, true)
+		FP_FLASH:
+			var fl_blade := wolf_blade_len(orb_radius, _paint_punch, knife_scale)
+			var fl_body := wolf_blade_poly(Vector2.ZERO, Vector2.RIGHT, fl_blade,
+				wolf_blade_w(orb_radius, knife_scale))
+			var fl_w := wolf_blade_w(orb_radius, knife_scale)
+			draw_line(fl_body[0], fl_body[4] + Vector2(0.0, fl_w * 1.3), Color.WHITE, 3.0, true)
+			draw_line(fl_body[0], fl_body[4] - Vector2(0.0, fl_w * 1.3), Color.WHITE, 3.0, true)
+		FP_DOT, FP_DOT_FULL:
+			if _charge_tex == null:
+				_charge_tex = TextureFactory.soft_dot(64)
+			var col := Color(1.0, 0.42, 0.36, 1.0) if p_part == FP_DOT_FULL \
+				else Color(mint.r, mint.g, mint.b, 1.0)
+			draw_texture_rect(_charge_tex, Rect2(-32.0, -32.0, 64.0, 64.0), false, col)
+
+
+func _bake_base() -> String:
+	# 力场烘焙键公共段：参与取图的全部状态（段数随降载档位变，也在键里；刀数不进键——
+	# 没有一格的内容随刀数变，升刀数不重烘）
+	return "F|%s|%.2f|%.2f|%.2f|%.3f|%d|%d|%d|%08x|%d|%d|%d" % [style, orbit_radius,
+		leash_radius, orb_radius, knife_scale, ring_segment_count(), path_dash_count(),
+		trail_segment_count(), MeleeBake.tint8(_orb_tint(0)).to_rgba32(),
+		1 if _holder_transcended() else 0, 1 if _crystal_active() else 0, _fx_quality()]
+
+
+func _bake_keys(p_base: String) -> PackedStringArray:
+	var keys := PackedStringArray()
+	keys.resize(FP_COUNT)
+	keys[FP_RING] = p_base + "#ring"
+	for q in range(4):
+		keys[FP_DASH0 + q] = p_base + "#dash%d" % q
+	var orbit := leash_radius <= 0.0
+	if orbit:
+		keys[FP_TRAIL] = p_base + "#trail"
+		keys[FP_DOT] = p_base + "#dot"
+		keys[FP_DOT_FULL] = p_base + "#dotf"
+	if style != &"bolt":
+		keys[FP_KNIFE] = p_base + "#knife"
+		if _is_wolf_style():
+			keys[FP_FLASH] = p_base + "#flash"
+			if orbit and ghost_gate(_fx_quality()):
+				keys[FP_GHOST] = p_base + "#ghost"
+	return keys
+
+
+func _request_keys(p_base: String) -> void:
+	var keys := _bake_keys(p_base)
+	for i in range(FP_COUNT):
+		if keys[i] == "" or MeleeBake.is_ready(keys[i]):
+			continue
+		var painter := FieldPainter.new()
+		painter.part = i
+		painter.take(self)
+		painter.seg = ring_segment_count() if i == FP_RING else (
+			path_dash_count() if i < FP_TRAIL else trail_segment_count())
+		var cells: Array = CELL_RING if i < FP_TRAIL else (CELL_TRAIL if i == FP_TRAIL \
+			else (CELL_KNIFE if i < FP_DOT else CELL_DOT))
+		MeleeBake.request_tile(keys[i], Callable(painter, &"paint"), cells,
+			1.0 / 64.0 if i >= FP_DOT else 1.0)
+
+
+func _ensure_layer() -> void:
+	if _layer != null and is_instance_valid(_layer):
+		return
+	_layer = MeleeLayer.new()
+	_layer.name = "FieldLayer"
+	add_child(_layer)
+	move_child(_layer, 0)                      # 排在辉光贴片之前——刀体仍压在辉光下（原节点序）
+	_layer.setup(FL_COUNT, &"field")
+	_static_dirty = true
+
+
+func _bake_rebind() -> void:
+	# 按当前状态定图集格集合（spawn 重铺 / 降载档位变了 / 键就绪后补绑）。键未就绪时沿用
+	# 旧集合（半径或段数短滞后），没有旧集合才回落即时绘制并计 fallback_hits。
+	var on := _bake_allowed() and style != &"bolt"
+	if not on:
+		if _baked_on:
+			_clear_layer_instances()
+			queue_redraw()
+		_baked_on = false
+		MeleeBake.pack_release(_baked_set)
+		_baked_set = null
+		return
+	var base := _bake_base()
+	var pk := "P|" + base
+	var set = MeleeBake.pack_cached(pk)
+	if set == null:
+		_request_keys(base)
+		set = MeleeBake.pack_acquire(pk, _bake_keys(base))
+		if set == null:
+			set = _baked_set
+			if set != null and not set.alive:
+				set = null
+			if set == null:
+				if _baked_on:
+					_clear_layer_instances()
+					queue_redraw()
+				_baked_on = false
+				MeleeBake.fallback_hit()
+				return
+	if set != _baked_set:
+		MeleeBake.pack_release(_baked_set)
+		_baked_set = set
+		MeleeBake.pack_hold(set)
+		_static_dirty = true
+		_ensure_layer()
+	if not _baked_on:
+		_baked_on = true
+		_static_dirty = true                 # 离开期间没人写虚线象限
+		if _layer != null and is_instance_valid(_layer):
+			_layer.visible = true
+		queue_redraw()
+
+
+func _clear_layer_instances() -> void:
+	# 离开烘焙路径必须清：否则最后一拍姿态冻结在屏上，与即时绘制叠画
+	if _layer == null or not is_instance_valid(_layer):
+		return
+	for i in range(FL_COUNT):
+		_layer.write(i, Vector2.ZERO, 0.0, 1.0, -1, 0.0)
+	_baked_orbs = 0
+	_baked_trails = 0
+	_baked_dots = 0
+	_layer.visible = false
+
+
+func _bake_tick(p_delta: float) -> void:
+	# tick 收尾：即时路径照旧重绘；烘焙路径实例每步写（刀身不能慢于旧手机即时路径的
+	# 30Hz 重绘，否则与每步更新的辉光点错开），15Hz 节拍只留换集合 / 蓄力点 / 数值标注
+	if not _baked_on:
+		_request_redraw()
+	if _baked_on:
+		_pose_write()
+	_baked_t += p_delta
+	if _baked_t < BAKED_TICK_S:
+		return
+	_baked_t = 0.0
+	_baked_ctr += 1
+	if not _bake_allowed() or not _baked_on or _baked_set == null \
+			or not _baked_set.alive or "P|" + _bake_base() != _baked_set.key:
+		_bake_rebind()                             # 回退开关运行期拨动也在此拍生效
+	if not _baked_on:
+		return
+	_baked_charge_refresh()
+	if _baked_ctr % 3 == 0:
+		_baked_label_refresh()
+
+
+func _pose_write() -> void:
+	# 只写动着的实例：实环透明度、拖尾弧、刀身、残影、白闪。降载档位 3 不画拖尾弧
+	# （残影门与即时路径同源 = 特效档 ghost_gate，不随降载档位加码）
+	if _baked_set == null or not _baked_set.alive:
+		_bake_rebind()                             # 图集搬移把在用格丢了：立即换集合，别让实例指着已回收的格
+		if not _baked_on:
+			return
+	if _layer == null or not is_instance_valid(_layer):
+		return
+	var tiles: PackedInt32Array = _baked_set.tiles
+	var trim := PerfGovernor.visual_trim_on()
+	var pulse := 0.5 + 0.5 * sin(angle * 2.0)
+	for q in range(4):
+		_layer.write(FL_RING + q, Vector2.ZERO, float(q) * PI * 0.5, 1.0, tiles[FP_RING],
+			0.05 + 0.04 * pulse)
+	if _static_dirty:
+		_static_dirty = false
+		for q in range(4):
+			_layer.write(FL_DASH + q, Vector2.ZERO, 0.0, 1.0, tiles[FP_DASH0 + q], 1.0)
+	var orbit := leash_radius <= 0.0
+	var wolf := _is_wolf_style()
+	var n := mini(orbs, VISUAL_ENTITY_KNIVES)
+	for i in range(n):
+		if wolf:
+			var wpos := _knife_pos[i] if i < _knife_pos.size() else _orbit_slot(i)
+			var wface := _knife_face[i] if i < _knife_face.size() \
+				else wpos.angle() + PI * 0.5
+			var punch := float(_orb_punch[i]) if i < _orb_punch.size() else 0.0
+			var ks := (1.05 + 0.22 * punch) / 1.05
+			_layer.write(FL_KNIFE + i, wpos, wface, ks, tiles[FP_KNIFE], 1.0)
+			if punch > 0.01 and tiles[FP_FLASH] >= 0:
+				_layer.write(FL_FLASH + i, wpos, wface, ks * 1.05 / 1.27, tiles[FP_FLASH], punch)
+			else:
+				_layer.write(FL_FLASH + i, wpos, 0.0, 1.0, -1, 0.0)
+			if orbit and tiles[FP_GHOST] >= 0:
+				var gphase := angle + TAU * float(i) / float(orbs) - deg_to_rad(GHOST_LAG_DEG)
+				var gpos := Vector2.from_angle(gphase) * orbit_radius
+				_layer.write(FL_GHOST + i, gpos, gphase + PI * 0.5, 1.0, tiles[FP_GHOST], 1.0)
+			else:
+				_layer.write(FL_GHOST + i, wpos, 0.0, 1.0, -1, 0.0)
+		else:
+			# 剑/斧不画残影和白闪，但狼形态期间写过——形态换掉后须清，否则冻在屏上
+			_layer.write(FL_KNIFE + i, _orb_position(i, Vector2.ZERO),
+				angle + TAU * float(i) / float(orbs), 1.0, tiles[FP_KNIFE], 1.0)
+			_layer.write(FL_GHOST + i, Vector2.ZERO, 0.0, 1.0, -1, 0.0)
+			_layer.write(FL_FLASH + i, Vector2.ZERO, 0.0, 1.0, -1, 0.0)
+	for i in range(n, _baked_orbs):
+		_layer.write(FL_KNIFE + i, Vector2.ZERO, 0.0, 1.0, -1, 0.0)
+		_layer.write(FL_GHOST + i, Vector2.ZERO, 0.0, 1.0, -1, 0.0)
+		_layer.write(FL_FLASH + i, Vector2.ZERO, 0.0, 1.0, -1, 0.0)
+	_baked_orbs = n
+	var tn := 0
+	if orbit and tiles[FP_TRAIL] >= 0 and not trim:
+		if orbs >= 1 and orbs <= 6 and ghost_gate(_fx_quality()):
+			tn = orbs
+			for bi in range(orbs):
+				_layer.write(FL_TRAIL + bi, Vector2.ZERO,
+					angle + TAU * float(bi) / float(orbs), 1.0, tiles[FP_TRAIL], 1.0)
+		else:
+			tn = 1
+			_layer.write(FL_TRAIL, Vector2.ZERO, angle, 1.0, tiles[FP_TRAIL], 0.6)
+	for i in range(tn, _baked_trails):
+		_layer.write(FL_TRAIL + i, Vector2.ZERO, 0.0, 1.0, -1, 0.0)
+	_baked_trails = tn
+
+
+func _baked_charge_refresh() -> void:
+	# 蓄力指示点：与即时路径同一查询，结果写实例（W8 环绕模式专属）
+	_charge_rects.clear()
+	_charge_cols.clear()
+	if leash_radius <= 0.0 and weapon != null and is_instance_valid(weapon) \
+			and weapon.enemy_grid != null:
+		var reach := orbit_radius + orb_radius
+		for t in weapon.enemy_grid.query_circle(_last_center, reach):
+			if t == null or bool(t.get("dead")):
+				continue
+			var ch := charge_of(t)
+			if ch <= 0:
+				continue
+			var hr: Variant = t.get("hitbox_r")
+			var lp := to_local((t as Node2D).global_position) \
+				+ Vector2(0.0, (-float(hr) if hr != null else -12.0) - 10.0)
+			var full := ch >= int(round(charge_max))
+			var col := Color(1.0, 0.42, 0.36, 0.95) if full \
+				else Color(PopPalette.SUCCESS.r, PopPalette.SUCCESS.g, PopPalette.SUCCESS.b,
+					0.5 + 0.42 * float(ch) / maxf(charge_max, 1.0))
+			var r := CHARGE_DOT_R + CHARGE_DOT_GROW * float(ch)
+			_charge_rects.append(Rect2(lp - Vector2(r, r), Vector2(r, r) * 2.0))
+			_charge_cols.append(col)
+	var tiles: PackedInt32Array = _baked_set.tiles
+	var n := mini(_charge_rects.size(), FL_COUNT - FL_DOT)
+	for j in range(n):
+		var col := _charge_cols[j]
+		var rect := _charge_rects[j]
+		_layer.write(FL_DOT + j, rect.get_center(), 0.0, rect.size.x,
+			tiles[FP_DOT_FULL if col.r > 0.9 else FP_DOT], col.a)
+	for j in range(n, _baked_dots):
+		_layer.write(FL_DOT + j, Vector2.ZERO, 0.0, 1.0, -1, 0.0)
+	_baked_dots = n
+
+
+func _baked_label_refresh() -> void:
+	var text := ""
+	var atk := 0.0
+	if weapon != null and is_instance_valid(weapon):
+		atk = float(weapon.build_panel_snapshot().get("base_atk", 0.0))
+	if leash_radius > 0.0:
+		text = "追击 ×%d · %.0f/斩" % [orbs, atk]
+	else:
+		text = "环绕 ×%d · %.0f/击 · 引爆 %d×@%d" % [orbs, atk,
+			int(round(detonate_mult)), int(round(detonate_radius))]
+	if text != _label_atk_text:
+		_label_atk_text = text
+		queue_redraw()
+
+
+func _draw_baked_node() -> void:
+	# 烘焙路径本节点只剩底圆 + 数值标注；只在标注换新时重绘
+	var mint := PopPalette.SUCCESS
+	var ring_r := orbit_radius
+	var ring_a_faint := 0.07
+	if leash_radius > 0.0:
+		ring_r = leash_radius
+		ring_a_faint = 0.045
+	draw_circle(Vector2.ZERO, ring_r, Color(mint.r, mint.g, mint.b, ring_a_faint))
+	draw_string(ThemeDB.fallback_font, Vector2(-60.0, orbit_radius + 22.0), _label_atk_text,
+		HORIZONTAL_ALIGNMENT_CENTER, 160.0, 13, Color(mint.r, mint.g, mint.b, 0.85))
+
+
+func immediate_command_count() -> int:
+	# 即时绘制下一次重绘的绘制命令条数（commands_per_step 的回落折算；估算值）
+	var n := 3 + (path_dash_count() + 1) / 2             # 底圆 + 实环 + 数值标注 + 虚线
+	if leash_radius <= 0.0:
+		if not PerfGovernor.visual_trim_on():
+			n += orbs if (orbs >= 1 and orbs <= 6 and ghost_gate(_fx_quality())) else 1
+		n += mini(_charge_rects.size(), 64)
+	for i in range(orbs):
+		if orbs > VISUAL_ENTITY_KNIVES and i >= VISUAL_ENTITY_KNIVES:
+			break
+		match style:
+			&"sword":
+				n += 3
+			&"axe":
+				n += 6
+			&"bolt":
+				n += 8
+			_:
+				n += 13
+	return n
+
+
+func _exit_tree() -> void:
+	# 再入树时 _ready 不重跑：这里按「未烘焙」收尾，15Hz 节拍会重新绑集合
+	if _baked_on:
+		_clear_layer_instances()
+		_baked_on = false
+	MeleeBake.pack_release(_baked_set)
+	_baked_set = null
+
+
+func _draw_orb_shape(p_style: String, p_pos: Vector2, p_dir: Vector2, p_tan: Vector2,
+		p_phase: float, p_i: int) -> void:
+	# 单把剑/斧/闪电的即时绘制式（_draw_styled_orbs 与烘焙画笔共用；画笔位 p_pos = 原点、p_dir = +X）
+	match p_style:
+		&"sword":
+			var tip := p_pos + p_dir * orb_radius * 1.35
+			var base_c := p_pos - p_dir * orb_radius * 0.55
+			var perp := p_tan * orb_radius * 0.30
+			draw_colored_polygon(PackedVector2Array([
+				tip, base_c + perp, base_c - perp]),
+				Color(PopPalette.PLAYER.r, PopPalette.PLAYER.g, PopPalette.PLAYER.b, 0.95))
+			draw_line(base_c - perp * 1.5, base_c + perp * 1.5,
+				PopPalette.XP, 2.6, true)             # 护手
+			draw_line(p_pos - p_dir * orb_radius * 0.5, p_pos - p_dir * orb_radius * 1.05,
+				PopPalette.OUTLINE, 3.2, true)        # 剑柄
+		&"axe":
+			# R34 斧形态重做（用户反馈「斧头也太儿戏了」）：厚重双手战斧——
+			# 深色长柄贯穿 + 双层宽刃（外弧金橙主刃 + 内层亮黄高光刃）+ 背部配重锤头
+			var handle_a := p_pos - p_dir * orb_radius * 1.05
+			var handle_b := p_pos + p_dir * orb_radius * 0.55
+			draw_line(handle_a, handle_b, PopPalette.OUTLINE, 5.2, true)   # 长柄
+			draw_circle(handle_a, orb_radius * 0.22,
+				Color(PopPalette.XP.r, PopPalette.XP.g, PopPalette.XP.b, 0.9))  # 柄尾缠头
+			# 配重锤头（柄背侧——厚重感来源）
+			var back := p_pos - p_dir * orb_radius * 0.28
+			draw_circle(back, orb_radius * 0.34,
+				Color(PopPalette.OUTLINE.r, PopPalette.OUTLINE.g, PopPalette.OUTLINE.b, 0.95))
+			# 主刃：外弧楔（金橙）
+			var head_c := p_pos + p_dir * orb_radius * 0.30
+			var wedge := PackedVector2Array([
+				head_c + p_tan * orb_radius * 1.05 + p_dir * orb_radius * 0.30,
+				head_c + p_tan * orb_radius * 0.62 - p_dir * orb_radius * 0.34,
+				head_c - p_tan * orb_radius * 0.06 - p_dir * orb_radius * 0.20,
+			])
+			draw_colored_polygon(wedge, PopPalette.XP)
+			# 高光内刃（亮黄小楔——开锋读感）
+			var edge := PackedVector2Array([
+				head_c + p_tan * orb_radius * 0.95 + p_dir * orb_radius * 0.26,
+				head_c + p_tan * orb_radius * 0.55 - p_dir * orb_radius * 0.28,
+				head_c - p_tan * orb_radius * 0.02 - p_dir * orb_radius * 0.16,
+			])
+			draw_colored_polygon(edge, Color(1.0, 0.92, 0.55, 0.95))
+			# 刃口弧线（外缘白线——锋利轮廓）
+			draw_arc(head_c + p_dir * orb_radius * 0.12, orb_radius * 0.95,
+				p_phase - PI * 0.52, p_phase + PI * 0.30, 12,
+				Color(1.0, 1.0, 1.0, 0.85), 2.6, true)
+		&"bolt":
+			# R34 闪电形态重做（用户反馈「闪电的紫色球怎么还在」）：紫球是 bolt
+			# 画法末端的小圆点（r3.2 球心标记）——废除。现 = 纯电弧：高频颤动
+			# 折线主干 + 分叉副枝 + 端点火花星（无任何球状元素）
+			var flicker := 0.7 + 0.3 * sin(_anim_t * 26.0 + float(p_i) * 2.3)
+			var col := Color(PopPalette.SHOCK.r, PopPalette.SHOCK.g,
+				PopPalette.SHOCK.b, clampf(flicker, 0.0, 1.0))
+			var origin := p_pos - p_dir * orb_radius * 0.9
+			var joints: Array[Vector2] = [origin]
+			for seg in range(4):
+				var seg_dir := p_tan.rotated(0.9 if seg % 2 == 0 else -0.9)
+				joints.append(origin + seg_dir * orb_radius * (0.5 + 0.32 * float(seg)))
+			draw_polyline(PackedVector2Array(joints), col, 3.4, true)
+			# 分叉副枝（中段节点 → 切向斜出短线）
+			var branch_from: Vector2 = joints[2]
+			draw_line(branch_from, branch_from + p_tan.rotated(1.5) * orb_radius * 0.5,
+				Color(col.r, col.g, col.b, col.a * 0.7), 2.2, true)
+			draw_line(branch_from, branch_from + p_tan.rotated(-1.7) * orb_radius * 0.4,
+				Color(col.r, col.g, col.b, col.a * 0.6), 2.0, true)
+			# 端点火花星（四向短线——放电读感，替代原球心圆点）
+			var tip_j: Vector2 = joints[-1]
+			for k in range(4):
+				var spark_dir := Vector2.from_angle(TAU * float(k) / 4.0 + _anim_t * 6.0)
+				draw_line(tip_j, tip_j + spark_dir * orb_radius * 0.26,
+					Color(1.0, 1.0, 1.0, col.a), 1.8, true)
+
+
 func _init() -> void:
 	# 引爆幂等键分流 uid（实例级一次；同帧「接触伤 + 引爆」双结算不同键——L5 幂等护栏
 	# 不会把引爆当成接触伤的重复结算丢弃）
@@ -217,6 +766,7 @@ func spawn(p_params: Dictionary) -> void:
 	_build_visuals()
 	_sync_orb_visibility()
 	queue_redraw()
+	_bake_rebind()                              # R301：按重铺后的参数定图集格集合
 
 
 func _sync_knife_arrays() -> void:
@@ -298,7 +848,7 @@ func tick(p_game_delta: float, p_center: Vector2) -> void:
 		# 蓄能/脉冲/引爆为 W8 环绕模式独占，W9 零波及）
 		_tick_chase(p_game_delta, p_center)
 		_update_orb_sprites(p_game_delta)
-		_request_redraw()
+		_bake_tick(p_game_delta)
 		return
 	# W8 环绕模式（口径不变）：刀位 = 轨道槽 + 逐球周期接触蓄能判定
 	_sync_knife_arrays()
@@ -311,13 +861,13 @@ func tick(p_game_delta: float, p_center: Vector2) -> void:
 		_knife_face[i] = _knife_pos[i].angle() + PI * 0.5
 	if weapon == null or weapon.enemy_grid == null:
 		_update_orb_sprites(p_game_delta)
-		_request_redraw()
+		_bake_tick(p_game_delta)
 		return
 	for i in range(orbs):
 		var orb_pos := _orb_position(i, p_center)
 		_judge_orb(i, orb_pos, p_center)
 	_update_orb_sprites(p_game_delta)
-	_request_redraw()
+	_bake_tick(p_game_delta)
 
 
 func _request_redraw() -> void:
@@ -373,6 +923,8 @@ func _block_bullets_near(p_orb_pos: Vector2) -> void:
 		chance = 1.0 - (1.0 - chance) * (1.0 - chance)
 	if chance <= 0.0:
 		return
+	if ArcSlash.bullet_empty_early_out and GameConfig.is_mobile() and enemy_bullet_grid.is_empty():
+		return                                 # 空弹场必零候选，省掉整条圆查询
 	# R297：查询半径消费钳后视觉 scale（挡弹域随视觉收敛——刀画多大就挡多大；
 	# 数值轴 knife_scale 本体不钳，判定/蓄能/引爆零动）
 	var bullets := enemy_bullet_grid.query_circle(p_orb_pos,
@@ -912,73 +1464,9 @@ func _draw_styled_orbs() -> void:
 		var dir := Vector2.from_angle(phase)              # 径向外指
 		var tan := Vector2(-dir.y, dir.x)                 # 切向（运动方向）
 		match style:
-			&"sword":
-				var tip := pos + dir * orb_radius * 1.35
-				var base_c := pos - dir * orb_radius * 0.55
-				var perp := tan * orb_radius * 0.30
-				draw_colored_polygon(PackedVector2Array([
-					tip, base_c + perp, base_c - perp]),
-					Color(PopPalette.PLAYER.r, PopPalette.PLAYER.g, PopPalette.PLAYER.b, 0.95))
-				draw_line(base_c - perp * 1.5, base_c + perp * 1.5,
-					PopPalette.XP, 2.6, true)             # 护手
-				draw_line(pos - dir * orb_radius * 0.5, pos - dir * orb_radius * 1.05,
-					PopPalette.OUTLINE, 3.2, true)        # 剑柄
-			&"axe":
-				# R34 斧形态重做（用户反馈「斧头也太儿戏了」）：厚重双手战斧——
-				# 深色长柄贯穿 + 双层宽刃（外弧金橙主刃 + 内层亮黄高光刃）+ 背部配重锤头
-				var handle_a := pos - dir * orb_radius * 1.05
-				var handle_b := pos + dir * orb_radius * 0.55
-				draw_line(handle_a, handle_b, PopPalette.OUTLINE, 5.2, true)   # 长柄
-				draw_circle(handle_a, orb_radius * 0.22,
-					Color(PopPalette.XP.r, PopPalette.XP.g, PopPalette.XP.b, 0.9))  # 柄尾缠头
-				# 配重锤头（柄背侧——厚重感来源）
-				var back := pos - dir * orb_radius * 0.28
-				draw_circle(back, orb_radius * 0.34,
-					Color(PopPalette.OUTLINE.r, PopPalette.OUTLINE.g, PopPalette.OUTLINE.b, 0.95))
-				# 主刃：外弧楔（金橙）
-				var head_c := pos + dir * orb_radius * 0.30
-				var wedge := PackedVector2Array([
-					head_c + tan * orb_radius * 1.05 + dir * orb_radius * 0.30,
-					head_c + tan * orb_radius * 0.62 - dir * orb_radius * 0.34,
-					head_c - tan * orb_radius * 0.06 - dir * orb_radius * 0.20,
-				])
-				draw_colored_polygon(wedge, PopPalette.XP)
-				# 高光内刃（亮黄小楔——开锋读感）
-				var edge := PackedVector2Array([
-					head_c + tan * orb_radius * 0.95 + dir * orb_radius * 0.26,
-					head_c + tan * orb_radius * 0.55 - dir * orb_radius * 0.28,
-					head_c - tan * orb_radius * 0.02 - dir * orb_radius * 0.16,
-				])
-				draw_colored_polygon(edge, Color(1.0, 0.92, 0.55, 0.95))
-				# 刃口弧线（外缘白线——锋利轮廓）
-				draw_arc(head_c + dir * orb_radius * 0.12, orb_radius * 0.95,
-					phase - PI * 0.52, phase + PI * 0.30, 12,
-					Color(1.0, 1.0, 1.0, 0.85), 2.6, true)
-			&"bolt":
-				# R34 闪电形态重做（用户反馈「闪电的紫色球怎么还在」）：紫球是 bolt
-				# 画法末端的小圆点（r3.2 球心标记）——废除。现 = 纯电弧：高频颤动
-				# 折线主干 + 分叉副枝 + 端点火花星（无任何球状元素）
-				var flicker := 0.7 + 0.3 * sin(_anim_t * 26.0 + float(i) * 2.3)
-				var col := Color(PopPalette.SHOCK.r, PopPalette.SHOCK.g,
-					PopPalette.SHOCK.b, clampf(flicker, 0.0, 1.0))
-				var origin := pos - dir * orb_radius * 0.9
-				var joints: Array[Vector2] = [origin]
-				for seg in range(4):
-					var seg_dir := tan.rotated(0.9 if seg % 2 == 0 else -0.9)
-					joints.append(origin + seg_dir * orb_radius * (0.5 + 0.32 * float(seg)))
-				draw_polyline(PackedVector2Array(joints), col, 3.4, true)
-				# 分叉副枝（中段节点 → 切向斜出短线）
-				var branch_from: Vector2 = joints[2]
-				draw_line(branch_from, branch_from + tan.rotated(1.5) * orb_radius * 0.5,
-					Color(col.r, col.g, col.b, col.a * 0.7), 2.2, true)
-				draw_line(branch_from, branch_from + tan.rotated(-1.7) * orb_radius * 0.4,
-					Color(col.r, col.g, col.b, col.a * 0.6), 2.0, true)
-				# 端点火花星（四向短线——放电读感，替代原球心圆点）
-				var tip_j: Vector2 = joints[-1]
-				for k in range(4):
-					var spark_dir := Vector2.from_angle(TAU * float(k) / 4.0 + _anim_t * 6.0)
-					draw_line(tip_j, tip_j + spark_dir * orb_radius * 0.26,
-						Color(1.0, 1.0, 1.0, col.a), 1.8, true)
+			&"sword", &"axe", &"bolt":
+				# R301：剑/斧/闪电分支搬 _draw_orb_shape（烘焙画笔朝 +X 复用同一份绘制式）
+				_draw_orb_shape(style, pos, dir, tan, phase, i)
 			_:
 				# R243 §2.4 orb 默认 = 狼头弯刀（近战·天狼刀，替换 R32 环绕飞刀）：
 				# 刀身沿运动方向（公转切向），刀根狼首护手剪影，蓝主填充 + 白獠牙高光。
@@ -1063,7 +1551,8 @@ func _draw_wolf_knife(p_index: int, p_pos: Vector2, p_motion: Vector2) -> void:
 	# _request_redraw）质变置位下一帧自动切换，零额外接线。
 	var motion := p_motion
 	var side := Vector2(-motion.y, motion.x)      # 刃口法向（-side = 挥动前进侧 = 刃口）
-	var punch := float(_orb_punch[p_index]) if p_index < _orb_punch.size() else 0.0
+	var punch := _paint_punch if _paint_punch >= 0.0 \
+		else (float(_orb_punch[p_index]) if p_index < _orb_punch.size() else 0.0)
 	# R268 V1-A1/A2：刀参数改静态单源（wolf_blade_len/wolf_blade_w——地板 34→50 成长
 	# 穿透 + 宽 3.4→5.2；punch/knife_scale 乘链保持）
 	var blade := wolf_blade_len(orb_radius, punch, knife_scale)
@@ -1176,7 +1665,7 @@ func _fx_quality() -> int:
 	# R267 视觉刀：特效质量档（arc_slash._fx_quality 同式镜像——钳 [0,2] + mobile
 	# 降 1 档；Meta 单一真源）。水晶路径降档矩阵（§2.5-4）的档位读口。
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		q = mini(q, 1)
 	return q
 
@@ -1283,6 +1772,10 @@ func _reset_state() -> void:
 func _draw() -> void:
 	# R271 P4：绘µs wrap（自绘件 _draw 计时入 &"draw" 桶——只加计不改行为；
 	# 原体迁 _draw_r271，早退 return 由委托面兜底不漏收口）
+	if _paint_part >= 0:
+		_draw_field_part(_paint_part)           # R301 烘焙画笔：只画一个部件
+		return
+	draw_calls += 1
 	DebugStats.bucket_begin(&"draw")
 	_draw_r271()
 	DebugStats.bucket_end(&"draw")
@@ -1294,6 +1787,9 @@ func _draw_r271() -> void:
 	# R65 追击模式：环示 = 活动范围（leash_radius，更淡——「刀能跑多远」）；
 	# 环绕模式口径不变（轨道环 = orbit_radius）
 	if not visible:
+		return
+	if _baked_on:
+		_draw_baked_node()                       # R301：其余部件在宿主绘制节点
 		return
 	var mint := PopPalette.SUCCESS
 	var ring_r := orbit_radius
@@ -1320,7 +1816,8 @@ func _draw_r271() -> void:
 	# R268 评审修①④(a)：档位门——fx_quality==0 回落单段（1 draw_arc=改前同量，
 	# 最弱机/渲ms 满帽机不加逐刀未降档增量），档 1/2 逐刀弧；门复用 ghost_gate
 	# 同族语义（与 V1-C 残影门同判据，arc_slash.gd:512 档0 砍半先例同源））
-	if leash_radius <= 0.0:
+	# 降载档位 3 不画拖尾弧（与烘焙路径 _pose_write 同门）
+	if leash_radius <= 0.0 and not PerfGovernor.visual_trim_on():
 		var trail_span := deg_to_rad(TRAIL_SPAN_DEG)
 		var tcol := _orb_tint(0)
 		if orbs >= 1 and orbs <= 6 and ghost_gate(_fx_quality()):

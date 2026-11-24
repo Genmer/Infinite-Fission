@@ -19,6 +19,7 @@ const FLAG_KIND_DART := 2
 const FLAG_KIND_VOLATILE := 4
 
 static var instance: EnemySimFacade = null    # GameLoop boot/测试登记（null=无门面→关臂）
+static var native_inline_override: int = -1    # R301 B-T3 测试注入口：-1 自动（开）/ 0 关 / 1 开
 
 var _native_on: bool = false
 var _core: RefCounted = null                  # FissionSimCore（ClassDB 动态实例化——零编译期依赖）
@@ -73,6 +74,11 @@ static func has_facade() -> bool:
 	return instance != null and instance.native_on()
 
 
+static func _inline_on() -> bool:
+	# 全量原生槽就地消费：-1 自动=开 / 0 关 / 1 开（无档位条件——桌面同开）
+	return native_inline_override != 0
+
+
 # ── ⑤ 敌桥（GameLoop PLAYING 帧消费；关态由 GameLoop 直走原循环不进本口） ─────────
 func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 	# 单遍合并：active 扫描（diff 登记+扫描戳）+ 全量槽 sf 收集（零字典——戳判离场）
@@ -95,12 +101,7 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 		elif en.sim_full:
 			full_slots.append(en.sim_slot)
 			sfs.append(en.elemental.get_speed_factor() if en.elemental != null else 1.0)
-	var j := _order.size() - 1
-	while j >= 0:
-		var en := _order[j]
-		if en.sim_seen != ctr or not is_instance_valid(en):
-			_unregister(en)
-		j -= 1
+	_prune_order(ctr)
 	var player: Node2D = p_gl.player
 	var pv := player != null and is_instance_valid(player) and player.is_inside_tree()
 	var sanct := 0.0
@@ -116,11 +117,22 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 		float(player.hitbox_radius) if pv else 0.0)
 	_cache_step_output(out)
 	# ⑤ 反向循环（与 GDScript 原循环同构——全量槽 tick 双臂走核消费支，混合槽走原 tick）
+	# R301 B-T3：全量原生槽不进 Enemy.tick——表现段/闪白渐显/核出批消费就地做
+	# （逐项次序同 tick 核消费支）；玩家引用整段解析一次（原每敌一次 _player()）
+	var inline := has_facade() and _inline_on()
+	var pnode: Node2D = null
 	var eidx := p_gl.spawner.active.size() - 1
 	while eidx >= 0:
 		var enemy := p_gl.spawner.active[eidx] as Enemy
 		if is_instance_valid(enemy):
-			enemy.tick(p_gd)
+			if inline and enemy.sim_full and not enemy.dead:
+				if pnode == null:
+					pnode = enemy._player()
+				enemy._tick_presentation(p_gd)
+				enemy._tick_fade_flash(p_gd)
+				_consume_row(enemy, pnode if is_instance_valid(pnode) else null)
+			else:
+				enemy.tick(p_gd)
 		eidx -= 1
 	_sync_hybrid()
 
@@ -138,12 +150,7 @@ func _sync_slots(p_gl: GameLoop) -> void:
 		en.sim_seen = ctr
 		if en.sim_slot < 0:
 			_register(en)
-	var i := _order.size() - 1
-	while i >= 0:
-		var en := _order[i]
-		if en.sim_seen != ctr or not is_instance_valid(en):
-			_unregister(en)
-		i -= 1
+	_prune_order(ctr)
 
 
 func _register(p_en: Enemy) -> void:
@@ -172,17 +179,46 @@ func _register(p_en: Enemy) -> void:
 
 func _unregister(p_en: Enemy) -> void:
 	if p_en.sim_slot >= 0 and _core != null:
-		_core.unregister_slot(p_en.sim_slot)
-		_slot_enemy.erase(p_en.sim_slot)
-		_pending_contact.erase(p_en.sim_slot)
-		_pending_events.erase(p_en.sim_slot)
-		_teleported_frame.erase(p_en.sim_slot)
+		_forget_slot(p_en.sim_slot)
 		if not p_en.sim_full:
 			_hybrid_n -= 1
 		p_en.sim_slot = -1
 	p_en.sim_full = false
 	p_en.sim_row = -1
 	_order.erase(p_en)
+
+
+func _forget_slot(p_slot: int) -> void:
+	if _core != null:
+		_core.unregister_slot(p_slot)
+	_slot_enemy.erase(p_slot)
+	_pending_contact.erase(p_slot)
+	_pending_events.erase(p_slot)
+	_teleported_frame.erase(p_slot)
+
+
+func _prune_order(p_ctr: int) -> void:
+	# 在册表 diff（戳判离场）。已释放的实例读不了字段：先摘出 _order，再注销 _slot_enemy 里已释放值
+	# 对应的槽——槽留着核里就是幽灵槽，_order 与核行号的平行序也会错位
+	var freed := false
+	var j := _order.size() - 1
+	while j >= 0:
+		var en: Variant = _order[j]
+		if not is_instance_valid(en):
+			_order.remove_at(j)
+			freed = true
+		elif en.sim_seen != p_ctr:
+			_unregister(en)
+		j -= 1
+	if not freed:
+		return
+	for slot in _slot_enemy.keys():
+		if not is_instance_valid(_slot_enemy[slot]):
+			_forget_slot(int(slot))
+	_hybrid_n = 0                           # 释放的实例读不到 sim_full，按现存表重数
+	for e in _order:
+		if not e.sim_full:
+			_hybrid_n += 1
 
 
 # 池归还即注销口（enemy._reset_state 调用——slot 生命周期收口，不等下一帧 active diff）
@@ -263,6 +299,10 @@ func _sync_hybrid() -> void:
 
 # ── 核出批消费（enemy.tick 全量槽支调用——写位/计时批 + 事件/接触按敌结算） ───────
 func consume_step_output(p_en: Enemy, p_player: Node2D) -> void:
+	_consume_row(p_en, p_player)
+
+
+func _consume_row(p_en: Enemy, p_player: Node2D) -> void:
 	# 脏位协议（sim_core.cpp _wb_active 同源冻结）：未置位组跳过——典型敌帧只有 pos 一写。
 	var slot := p_en.sim_slot
 	if slot < 0 or not _bridge_on:

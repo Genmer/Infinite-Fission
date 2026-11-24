@@ -536,7 +536,7 @@ static func live_fx_quality() -> int:
 		var meta: Node = ml.root.get_node_or_null("Meta")
 		if meta != null and meta.has_method("settings"):
 			q = clampi(int(meta.call("settings", "fx_quality")), 0, 2)
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		q = mini(q, 1)
 	return q
 

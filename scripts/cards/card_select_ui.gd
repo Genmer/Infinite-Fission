@@ -87,7 +87,7 @@ static func _card_split_hide_tail() -> bool:
 	# _process 续建。桌面缝保同步廉价读（卡面名色/圆点显隐等既有测试口径）零破坏。
 	if card_split_override == -3:
 		return true
-	return OS.has_feature("mobile")
+	return GameConfig.is_mobile()
 
 
 func _ready() -> void:

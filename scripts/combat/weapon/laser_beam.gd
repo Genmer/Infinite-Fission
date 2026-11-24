@@ -33,6 +33,16 @@ extends Node2D
 
 const SCORCH_LAYER_INTERVAL := 0.25            # 叠层节拍（1 层/0.25s，架构 §2.8.3）
 const POPUP_HZ := 15.0                         # 跳字节流上限（AC-04.2）
+# R301 B-T1 光束缓存（仅手机 ∧ 降载档位≥1 生效；beam_cache_override 0=原路径）
+const TGT_RESELECT_STEPS := 6                   # 目标缓存重选周期（物理步）
+const LINE_END_SKIP_PX := 2.0                   # 束端位移阈（局部 px），低于不重写 Line2D
+const LINE_WIDTH_SKIP_REL := 0.05               # 束宽相对变化阈，低于不重写 Line2D
+const ORIGIN_SKIP_PX := 2.0                     # 副束原点 position 写阈（px）——只省表现写，判定恒读精确原点
+static var beam_cache_override: int = -1        # -1=自动（手机 ∧ 降载档位≥1）/ 0=关 / 1=开
+static var tgt_scans: int = 0                   # _find_target 网格扫描次数（测试观测口）
+static var line_writes: int = 0                 # _sync_line 实写次数（测试观测口）
+static var _cache_fs: int = -1
+static var _cache_val: bool = false
 
 # ── 目标侧灼焦单池（W4 裁定 2026-09-25：束私有池 → target_uid 全局单例）──
 # 多束共照同目标：叠层计时共享（合并速率恒 = 单束口径，不随束数翻倍）；层乘算
@@ -88,6 +98,15 @@ var _time_alive: float = 0.0
 var _live: bool = false
 var _line: Line2D = null                      # 外层蓝束（粗，方向 C：蓝白渐变观感）
 var _core: Line2D = null                      # 内层白芯（细亮，圆头端帽）
+var _tgt: Node2D = null                       # 目标缓存节点（_find_target 降载路径）
+var _tgt_left: int = 0                        # 距下次重选的步数
+var _line_end := Vector2.ZERO                 # 上次实写的局部束端 / 束宽
+var _line_w := 0.0
+var _line_ok := false
+var _focus_dirty := false                    # 聚焦视觉本拍改过束宽 → 跳拍时要把本拍束宽写回
+var _origin := Vector2.ZERO                   # 精确原点（判定口径——射线/寻的/折射起点读它）
+var _origin_ok := false
+var _pos_origin := Vector2.ZERO               # 节点 position 当前值（set_origin_cached 写阈对照）
 
 
 # ── 灼焦目标侧单池静态 API（W5 组/W4 测试共用面） ─────────────────
@@ -219,6 +238,10 @@ func spawn(p_params: Dictionary) -> void:
 		_aim_dir = Vector2.UP
 	if p_params.has("position"):
 		position = p_params["position"]
+		# 折射子束等不经 set_origin* 的束类在此对齐判定原点（读回值 = float32 口径同 HEAD）
+		_origin = position
+		_pos_origin = position
+		_origin_ok = true
 	popup_throttle.clear()
 	_hit_exclusions.clear()
 	var exclusions: Variant = p_params.get("exclusions", [])
@@ -309,6 +332,34 @@ func tick(p_game_delta: float) -> void:
 func set_origin(p_origin: Vector2) -> void:
 	# 光束跟随（用户反馈「激光不跟随主角」：武器每帧更新原点）
 	position = p_origin
+	_origin = position                           # 读回值对齐 HEAD 的 float32 判定口径
+	_pos_origin = position
+	_origin_ok = true
+
+
+static func cache_on() -> bool:
+	if beam_cache_override == 0:
+		return false
+	if beam_cache_override > 0:
+		return true
+	var fs := int(Engine.get_physics_frames())   # 每物理步只解析一次
+	if fs != _cache_fs:
+		_cache_fs = fs
+		_cache_val = GameConfig.is_mobile() and PerfGovernor.weapon_lod_on()
+	return _cache_val
+
+
+func set_origin_cached(p_origin: Vector2) -> void:
+	# 副束原点同步：判定口径恒精确（_origin），位移阈只省 position 写——射线若读节点位置
+	# 会把 ≤ORIGIN_SKIP_PX 滞后带进命中判定（评审 B：贴边命中翻转、折射分叉数变化）
+	var skip := cache_on() and _origin_ok \
+		and _pos_origin.distance_squared_to(p_origin) < ORIGIN_SKIP_PX * ORIGIN_SKIP_PX
+	_origin = p_origin
+	_origin_ok = true
+	if not skip:
+		position = p_origin
+		_origin = position                       # 读回值对齐 HEAD 的 float32 判定口径
+		_pos_origin = position
 
 func set_aim(p_dir: Vector2) -> void:
 	# 主束指向（武器每帧刷新——目标策略：最近/最前；FAN 副束固定角同通道）
@@ -334,7 +385,7 @@ func request_refract(p_count: int) -> void:
 		DebugStats.count(&"laser_refract_rejected")
 		EventBus.emit_chain_fused(depth + 1, &"laser_refract")
 		return
-	weapon._on_beam_refracted(global_position, self, p_count)
+	weapon._on_beam_refracted(_origin, self, p_count)
 
 
 func _recycle() -> void:
@@ -386,6 +437,13 @@ func _reset_state() -> void:
 	_tick_left = 0.0
 	_time_alive = 0.0
 	_aim_dir = Vector2.UP
+	_tgt = null                                # 缓存随归还失效（池件换目标复用）
+	_tgt_left = 0
+	_line_ok = false
+	_origin_ok = false
+	_origin = Vector2.ZERO                       # 防御：漏初始化时表现为「圆心在原点」而非上一条束残留位
+	_pos_origin = Vector2.ZERO
+	_focus_dirty = false
 	weapon = null
 	damage_pipeline = null
 	enemy_grid = null
@@ -404,7 +462,7 @@ func _resolve_aim() -> Vector2:
 		if target == null:
 			_recycle()
 			return _aim_dir
-		var dir := ((target as Node2D).global_position - global_position).normalized()
+		var dir := ((target as Node2D).global_position - _origin).normalized()
 		if dir != Vector2.ZERO:
 			_aim_dir = dir
 	return _aim_dir
@@ -412,15 +470,35 @@ func _resolve_aim() -> Vector2:
 
 func _find_target() -> Node2D:
 	# target_uid 解析（网格全域扫描；死亡/失踪 → null → 回收）
+	if cache_on() and _tgt != null:
+		_tgt_left -= 1
+		if _tgt_left > 0 and _tgt_valid(_tgt):
+			return _tgt                            # 缓存命中免网格查询；失效/到期同拍重选
+	return _scan_target()
+
+
+func _tgt_valid(p_node: Node2D) -> bool:
+	# 与 _scan_target 判据同口径：uid 同、未死、仍在扫描圈内
+	return is_instance_valid(p_node) and p_node.is_inside_tree() \
+		and int(p_node.get("uid")) == target_uid and not bool(p_node.get("dead")) \
+		and _origin.distance_squared_to(p_node.global_position) <= beam_length * 2.0 * beam_length * 2.0
+
+
+func _scan_target() -> Node2D:
 	if enemy_grid == null:
 		return null
+	tgt_scans += 1
 	var candidates: Array[Node2D] = []
-	candidates.append_array(enemy_grid.query_circle(global_position, beam_length * 2.0))
+	candidates.append_array(enemy_grid.query_circle(_origin, beam_length * 2.0))
 	for cand in candidates:
 		if int(cand.get("uid")) == target_uid:
 			if bool(cand.get("dead")):
+				_tgt = null
 				return null
+			_tgt = cand
+			_tgt_left = TGT_RESELECT_STEPS
 			return cand
+	_tgt = null
 	return null
 
 
@@ -445,12 +523,12 @@ func _hits_along_ray(p_dir: Vector2, p_budget: int) -> Array[Node2D]:
 	if enemy_grid == null or p_budget <= 0:
 		return _ray_hits
 	_ray_candidates.clear()
-	_ray_candidates.append_array(enemy_grid.query_circle(global_position, beam_length))
+	_ray_candidates.append_array(enemy_grid.query_circle(_origin, beam_length))
 	var half_w := beam_width * 0.5
 	for cand in _ray_candidates:
 		if bool(cand.get("dead")):
 			continue
-		var rel := (cand as Node2D).global_position - global_position
+		var rel := (cand as Node2D).global_position - _origin
 		var t := rel.dot(p_dir)
 		if t < 0.0 or t > beam_length:
 			continue
@@ -502,6 +580,7 @@ func apply_focus_visual(p_focus_time: float) -> void:
 	_focus_visual = clampf(p_focus_time / 6.7, 0.0, 1.0)
 	if _line != null:
 		_line.width = beam_width * (1.0 + 0.5 * _focus_visual)
+		_focus_dirty = true
 	if _core != null:
 		_core.width = beam_width * 0.42 * (1.0 + 0.6 * _focus_visual)
 		_core.default_color = Color(1.0, 1.0, 1.0, 0.95).lerp(
@@ -624,14 +703,32 @@ func _sync_line(p_end: Vector2) -> void:
 	# 线段渲染（局部坐标：起点原点）；束宽轻微呼吸（方向 C：束流活力，零 shader）
 	if _line == null:
 		return
+	var lp := to_local(p_end)
+	var w := beam_width * (1.0 + 0.07 * sin(_time_alive * 26.0))
+	if cache_on() and (not _live or (_line_ok \
+			and lp.distance_squared_to(_line_end) < LINE_END_SKIP_PX * LINE_END_SKIP_PX \
+			and absf(w - _line_w) <= LINE_WIDTH_SKIP_REL * _line_w)):
+		# 束端/束宽都没走出阈值：线形保持上次写入；已回收的束不登记缓存
+		if _live and _focus_dirty:
+			_line.width = w                     # 聚焦视觉（武器每拍先写束宽）在逐拍全写下恒被本拍束宽盖掉——跳拍照旧
+			if _core != null:
+				_core.width = beam_width * 0.42 * (1.0 + 0.07 * sin(_time_alive * 26.0 + 1.2))
+			_line_w = w
+		_focus_dirty = false
+		return
+	_line_ok = true
+	_line_end = lp
+	_line_w = w
+	_focus_dirty = false
+	line_writes += 1
 	_line.clear_points()
 	_line.add_point(Vector2.ZERO)
-	_line.add_point(to_local(p_end))
-	_line.width = beam_width * (1.0 + 0.07 * sin(_time_alive * 26.0))
+	_line.add_point(lp)
+	_line.width = w
 	if _core != null:
 		_core.clear_points()
 		_core.add_point(Vector2.ZERO)
-		_core.add_point(to_local(p_end))
+		_core.add_point(lp)
 		_core.width = beam_width * 0.42 * (1.0 + 0.07 * sin(_time_alive * 26.0 + 1.2))
 
 

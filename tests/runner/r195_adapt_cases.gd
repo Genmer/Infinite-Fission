@@ -778,7 +778,7 @@ func _test_safe_area_contract() -> void:
 		"r=%.1f b=%.1f" % [right, bottom])
 	var helper_src := _read_source("res://scripts/ui/safe_area_helper.gd")
 	_check("safe④：helper 源级守卫（mobile + 全屏两模式）",
-		helper_src.contains("OS.has_feature(\"mobile\")")
+		helper_src.contains("GameConfig.is_mobile()")
 		and helper_src.contains("MODE_FULLSCREEN")
 		and helper_src.contains("MODE_EXCLUSIVE_FULLSCREEN"))
 	_check("safe⑤：helper 源级换算+钳零+延迟读+重读信号（affine_inverse/maxf/process_frame/"

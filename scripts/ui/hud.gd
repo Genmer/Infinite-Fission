@@ -77,6 +77,11 @@ enum TbState { HIDDEN, LOCKED, FADING }       # 小状态机：隐藏 → 锁定
 var _spawner: Node = null                     # EnemySpawner 宽类型（setup 注入；组兜底解析）
 var _agg: Dictionary = {}                     # uid → 本帧合格伤害和（回调侧 O(1) 累加）
 var _agg_frame: int = 0                       # 最近聚合帧号（damage_resolved 记录；观测用）
+# R301 B-T6：同 uid 连续命中免一次字典查（记上一命中的 uid 与其累计值；_agg 清空处同步失效）
+static var agg_single_lookup: bool = true     # 回滚开关（false=每次 get+set，改前行为）
+var _agg_last_uid: int = 0
+var _agg_last_val: float = 0.0
+var _agg_last_valid: bool = false
 var _tb_cand_buf: Array[int] = []             # R188⑤：帧结算候选缓冲（原每帧 Array[int]+
                                               # assign(_agg.keys()) 双分配——成员原地重建）
 var _tb_hp_q: int = -1                        # R188⑥：HP 文本量化缓存 hp 档（-1=未建）
@@ -420,7 +425,7 @@ func tick(p_raw_delta: float) -> void:
 				_show_toast(GameConst.TUTORIAL_MOVE_BATTLE, MOVE_HINT_TIME)
 	# R207：悬停说明卡=光标特性，触屏设备无 hover——mobile 整段跳过（vc14 真机
 	# UI 段持续 10-20ms 之一刀；桌面行为不变）
-	if not OS.has_feature("mobile"):
+	if not GameConfig.is_mobile():
 		_tick_hover()
 	_tb_tick(p_raw_delta)   # R186 TargetBar（帧结算 + 每帧读血，并入 ⑧ UI 阶段既有调用）
 	_flush_stats_tick(p_raw_delta)   # R188-perf 帧末同帧 flush + R212 刀2 模态态节流门
@@ -432,7 +437,7 @@ func _flush_stats_tick(p_raw_delta: float) -> void:
 	# 选卡期先同步一次），其后 0.25s 一档；xp_gained 风暴期 _stats_dirty 持真，
 	# 中间帧跳过的是重复全量排版（displayed 值到档即同步，中间值本就不可见）。
 	var throttled: bool = flush_throttle_override == 1 \
-		or (flush_throttle_override < 0 and OS.has_feature("mobile") \
+		or (flush_throttle_override < 0 and GameConfig.is_mobile() \
 			and (_state_cur == GameConst.GameStatus.LEVEL_UP
 				or _state_cur == GameConst.GameStatus.PAUSED))
 	if not throttled:
@@ -1113,7 +1118,7 @@ var _dmg_pending: Array[DamageResult] = []   # 关门帧暂存队列（开门帧
 func _dmg_half_freq() -> bool:
 	if dmg_half_freq_override >= 0:
 		return dmg_half_freq_override == 1
-	return OS.has_feature("mobile")
+	return GameConfig.is_mobile()
 
 
 func _on_damage_resolved(p_result: DamageResult) -> void:
@@ -1142,7 +1147,13 @@ func _apply_damage_result(p_result: DamageResult) -> void:
 	match p_result.popup_style:
 		GameConst.PopupStyle.NORMAL, GameConst.PopupStyle.CRIT, GameConst.PopupStyle.REACTION:
 			var uid := int(p_result.target_uid)
-			_agg[uid] = float(_agg.get(uid, 0.0)) + float(p_result.final_value)
+			if agg_single_lookup and _agg_last_valid and uid == _agg_last_uid:
+				_agg_last_val += float(p_result.final_value)
+			else:
+				_agg_last_val = float(_agg.get(uid, 0.0)) + float(p_result.final_value)
+				_agg_last_uid = uid
+				_agg_last_valid = true
+			_agg[uid] = _agg_last_val
 			_agg_frame = int(p_result.frame_stamp)
 		_:
 			pass
@@ -2188,6 +2199,7 @@ func _tb_settle(_p_dt: float) -> void:
 			if primary != null:
 				_tb_takeover(primary)          # 白闪/淡出收尾期内合格提案打断 → 直接接管
 	_agg.clear()
+	_agg_last_valid = false
 
 
 func _tb_first_qualified(p_candidates: Array[int]) -> Node2D:
@@ -2308,6 +2320,7 @@ func _tb_hard_reset() -> void:
 	# MENU/GAME_OVER 清场（同 boss_bar.gd:121-127 口径）：聚合/让位旗/冻结态一并清
 	_tb_hide_bar()
 	_agg.clear()
+	_agg_last_valid = false
 	_tb_boss_on_field = false
 	_tb_boss_node = null
 	_tb_frozen = false

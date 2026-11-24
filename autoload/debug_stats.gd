@@ -66,6 +66,7 @@ func _ready() -> void:
 	# 纯计数不改行为；node_removed 对 queue_free 亦触发〔free 时节点出树同发信号〕）
 	get_tree().node_added.connect(_on_diag_node_added)
 	get_tree().node_removed.connect(_on_diag_node_removed)
+	RenderingServer.frame_pre_draw.connect(_on_diag_frame_pre_draw)   # R301：绘分 帧界
 
 
 func _on_diag_node_added(p_node: Node) -> void:
@@ -76,11 +77,173 @@ func _on_diag_node_added(p_node: Node) -> void:
 	if s != null and not s.resource_path.is_empty():
 		key = s.resource_path.get_file()
 	_diag_added_hist[key] = int(_diag_added_hist.get(key, 0)) + 1
+	if _diag_keys_on:
+		_diag_added_win[key] = int(_diag_added_win.get(key, 0)) + 1
+	if _diag_keys_on and p_node is CanvasItem:
+		_diag_draw_pending.append(p_node)
 
 
 func _on_diag_node_removed(_p_node: Node) -> void:
 	# R271 P3：摘N 计数（直方图只记加侧——释放类归因走 释N/加N 对照）
 	_diag_node_removed += 1
+
+
+# ── R301 行尾诊断键：加首 / 绘分（回退开关 diag_r301_keys；刀窗/砍/跳活 源在 GameLoop.diag_counts）─────
+static var diag_r301_keys: bool = true
+var _diag_added_win: Dictionary = {}          # 当秒新增节点类名直方图（加首 源，随秒窗复位）
+static var _diag_draw_acc: PackedInt64Array = PackedInt64Array()   # 脚本名下标 → 当秒 draw 跨度累计 µs
+static var _diag_draw_names: Array[String] = []                   # 下标 → 脚本名
+static var _diag_draw_idx: Dictionary = {}                        # 脚本路径 → 下标
+static var _diag_draw_open_us: int = -1                          # 在飞跨度起点 = 最近一次 draw 信号时戳（-1 = 无）
+static var _diag_draw_open_idx: int = -1                         # 在飞跨度归属的脚本名下标
+var _diag_refresh_last: int = -1             # 排N 差分基线（-1 = 下次拉取立基线返 0）
+var _diag_draw_pending: Array = []           # 待接 draw 信号的新节点：入树回调只入队，连接挪到帧界（不占生成拍的物理步时间）
+var _diag_meta: Node = null                  # Meta 节点缓存（帧界接入时读 diag_log，不做路径查找）
+const DIAG_KEYS_REFRESH_MS := 250            # 入树回调缓存布尔的刷新节流
+var _diag_keys_on: bool = true               # 入树回调用的缓存布尔 = diag_r301_keys ∧ diag_log 开（初值按两者默认开）
+var _diag_keys_ms: int = -1                  # 缓存布尔上次刷新时刻（-1 = 下一帧即刷）
+var _diag_draw_nodes: Array = []             # 已接 draw 信号的 [节点, 脚本名下标]（缓存布尔变假时统一断开）
+
+
+func _diag_log_on() -> bool:
+	# autoload 序 DebugStats(3) 早于 Meta(4)：node_added 可能早于 Meta 注册——取不到按关
+	if _diag_meta == null or not is_instance_valid(_diag_meta):
+		_diag_meta = get_node_or_null("/root/Meta")
+	return _diag_meta != null and bool(_diag_meta.call("settings", "diag_log"))
+
+
+func diag_keys_refresh() -> void:
+	# 缓存布尔刷新（_process 节流调用）。变假：已接的 draw 信号统一断开；变真：已在树里的
+	# 自绘节点补接（入树回调只管之后新入树的）
+	var on := diag_r301_keys and _diag_log_on()
+	if on == _diag_keys_on or not is_inside_tree():
+		return
+	_diag_keys_on = on
+	if not on:
+		for pair: Array in _diag_draw_nodes:
+			if is_instance_valid(pair[0]):
+				(pair[0] as CanvasItem).draw.disconnect(_on_diag_draw.bind(int(pair[1])))
+		_diag_draw_nodes.clear()
+		_diag_draw_pending.clear()
+		return
+	var stack: Array = [get_tree().root]
+	while not stack.is_empty():
+		var nd: Node = stack.pop_back()
+		if nd != self and nd is CanvasItem:
+			_diag_connect_draw(nd)
+		for c in nd.get_children():
+			stack.append(c)
+
+
+func _diag_draw_compact() -> void:
+	# 已释放的节点出已接表（长局只增不减会把表撑大）
+	var dead := 0
+	for pair: Array in _diag_draw_nodes:
+		if not is_instance_valid(pair[0]):
+			dead += 1
+	if dead == 0:
+		return
+	var live: Array = []
+	for pair: Array in _diag_draw_nodes:
+		if is_instance_valid(pair[0]):
+			live.append(pair)
+	_diag_draw_nodes = live
+
+
+func _diag_connect_draw(p_node: Node) -> void:
+	var scr: Script = p_node.get_script()
+	if scr == null or not p_node.has_method("_draw"):
+		return
+	# 脚本路径为空（内嵌类/匿名脚本，只出现在测试）时按引擎类名归并
+	var path := scr.resource_path
+	var key := path if not path.is_empty() else p_node.get_class()
+	if not _diag_draw_idx.has(key):
+		_diag_draw_idx[key] = _diag_draw_names.size()
+		_diag_draw_names.append(key.get_file().get_basename())
+		_diag_draw_acc.append(0)
+	var idx := int(_diag_draw_idx[key])
+	var cb := _on_diag_draw.bind(idx)
+	if not (p_node as CanvasItem).draw.is_connected(cb):
+		(p_node as CanvasItem).draw.connect(cb)
+		_diag_draw_nodes.append([p_node, idx])
+
+
+func _diag_connect_draw_pending() -> void:
+	# 帧界统一接入：入树回调里每个节点只入队，筛自绘节点、读 diag_log、连信号都在这里一次做完
+	if _diag_draw_pending.is_empty():
+		return
+	var pending: Array = _diag_draw_pending
+	_diag_draw_pending = []
+	if not _diag_log_on():
+		return
+	for n in pending:
+		if is_instance_valid(n):
+			_diag_connect_draw(n)
+
+
+func _on_diag_draw(p_idx: int) -> void:
+	# draw 信号在该节点 _draw() 之前发——本信号到下一信号的跨度就是本节点的 _draw 耗时。
+	var now := Time.get_ticks_usec()
+	if _diag_draw_open_us >= 0 and _diag_draw_open_idx >= 0:
+		_diag_draw_acc[_diag_draw_open_idx] += maxi(now - _diag_draw_open_us, 0)
+	_diag_draw_open_us = now
+	_diag_draw_open_idx = p_idx
+
+
+func _on_diag_frame_pre_draw() -> void:
+	# 帧界：本帧晚于 DebugStats._process 入树的自绘节点赶在本帧绘制前接上；
+	# 每帧最后一个自绘节点的 _draw 没有终点信号——丢弃（不能拖到下一帧帧首，否则混入整帧渲染）
+	_diag_connect_draw_pending()
+	_diag_draw_open_us = -1
+	_diag_draw_open_idx = -1
+
+
+static func diag_draw_inject(p_name: String, p_us: int) -> void:
+	# 测试注入口：按脚本名直接累加（headless 无渲染、draw 信号不触发）
+	var i := _diag_draw_names.find(p_name)
+	if i < 0:
+		i = _diag_draw_names.size()
+		_diag_draw_names.append(p_name)
+		_diag_draw_acc.append(0)
+	_diag_draw_acc[i] += maxi(p_us, 0)
+
+
+func _diag_draw_top3() -> String:
+	var order: Array[int] = []
+	for i in range(_diag_draw_names.size()):
+		if _diag_draw_acc[i] > 0:
+			order.append(i)
+	if order.is_empty():
+		return "绘分-:0"
+	order.sort_custom(func(a: int, b: int) -> bool:
+		if _diag_draw_acc[a] != _diag_draw_acc[b]:
+			return _diag_draw_acc[a] > _diag_draw_acc[b]
+		return _diag_draw_names[a] < _diag_draw_names[b])
+	var out := "绘分"
+	for k in range(mini(3, order.size())):
+		if k > 0:
+			out += "/"
+		out += "%s:%d" % [_diag_draw_names[order[k]], _diag_draw_acc[order[k]]]
+	return out
+
+
+func _diag_added_top() -> String:
+	var best := "-"
+	var best_n := 0
+	for k in _diag_added_win:
+		var n := int(_diag_added_win[k])
+		if n > best_n or (n == best_n and n > 0 and String(k) < best):
+			best = String(k)
+			best_n = n
+	return "加首%s%d" % [best, best_n]
+
+
+func _diag_refresh_calls_delta() -> int:
+	# 排N：跳字标签重排调用秒差分（拉取立基线、首拉返 0、钳负——帽N 同款）
+	var cur := int(DamagePopup.refresh_label_calls)
+	var d := 0 if _diag_refresh_last < 0 else maxi(cur - _diag_refresh_last, 0)
+	_diag_refresh_last = cur
+	return d
 
 
 func _on_state_changed_diag_window(_p_state: int) -> void:
@@ -91,6 +254,16 @@ func _on_state_changed_diag_window(_p_state: int) -> void:
 
 func _process(delta: float) -> void:
 	# 采样通道（§0.2：_process 仅用于纯表现/DebugStats 采样）
+	# 绘分在飞跨度作废：物理步冲刷里最后一个自绘节点到 _process 之后冲刷里第一个之间夹着
+	# 整段 _process，记到前者名下是错记
+	_diag_draw_open_us = -1
+	_diag_draw_open_idx = -1
+	# 入树回调缓存布尔节流刷新（每节点入树只读一个布尔，不读设置）
+	var now_ms := Time.get_ticks_msec()
+	if _diag_keys_ms < 0 or now_ms - _diag_keys_ms >= DIAG_KEYS_REFRESH_MS:
+		_diag_keys_ms = now_ms
+		diag_keys_refresh()
+	_diag_connect_draw_pending()              # R301：本帧新增的自绘节点在本帧绘制前接上 draw 信号
 	_push_frame_time(delta)
 	_frame_count += 1
 	# R271 P5：渲帧N 计数 + 渲峰ms 峰值（渲ms 同窗——渲峰ms ≥ 渲ms 恒成立，p5 断言面）
@@ -239,6 +412,9 @@ var _diag_node_added: int = 0                  # 加N 当窗计数（实例态�
 var _diag_node_removed: int = 0                # 摘N 当窗计数
 static var _diag_added_hist: Dictionary = {}   # 加N 类名直方图（会话累计——diag_export 头部
                                                # top-8 dump，不进行键；按键字符串排序）
+static var _diag_frame_busy_us: int = 0        # R301 当帧步冲刷耗时累计（步µs 之和 + 延µs；调速器信号，不受 diag_log 门）
+static var _diag_frame_busy_pf: int = -1       # 上次累计时的渲染帧号（变更 = 新帧 → 先清零）
+static var frame_busy_override_us: int = -1    # R301 测试注入口（≥ 0 读口直返）
 
 
 static func bucket_begin(p_key: StringName) -> void:
@@ -281,9 +457,15 @@ func diag_flush_sentinel(p_enqueued_us: int, p_tag: StringName = &"flush") -> vo
 	var d := maxi(Time.get_ticks_usec() - p_enqueued_us, 0)
 	_diag_bucket_us[p_tag] = int(_diag_bucket_us.get(p_tag, 0)) + d
 	if p_tag == &"flush":
+		if _diag_draw_open_us >= 0 and _diag_draw_open_idx >= 0:
+			# 本步冲刷里最后一个自绘节点到此收口——同一渲染帧跑两步时，不收会吞掉下一步整段脚本时间
+			_diag_draw_acc[_diag_draw_open_idx] += maxi(Time.get_ticks_usec() - _diag_draw_open_us, 0)
+			_diag_draw_open_us = -1
+			_diag_draw_open_idx = -1
 		if d > _diag_flush_peak_us:
 			_diag_flush_peak_us = d
 		_diag_gap_mark_us = Time.get_ticks_usec()
+		_diag_frame_busy_us += d            # R301：主哨兵延迟计入当帧步冲刷耗时
 
 
 static func diag_step_begin() -> void:
@@ -291,18 +473,31 @@ static func diag_step_begin() -> void:
 	# 执行→本入口（引擎物理服步/帧间其余工作；首步无前值计 0——消费即清防多哨兵重复
 	# 推界）；步µs 基线开。零分配纯标量——只加计时不改行为。
 	var now := Time.get_ticks_usec()
+	_diag_draw_open_us = -1                     # 没走到主哨兵就进了下一步：上一步冲刷的尾巴不跨步
+	_diag_draw_open_idx = -1
 	if _diag_gap_mark_us >= 0:
 		_diag_gap_us += maxi(now - _diag_gap_mark_us, 0)
 		_diag_gap_mark_us = -1
 	_diag_step_open_us = now
+	var _pf := Engine.get_process_frames()  # R301：新渲染帧才清零——_process 读到的是刚结束那一帧
+	if _pf != _diag_frame_busy_pf:
+		_diag_frame_busy_pf = _pf
+		_diag_frame_busy_us = 0
 
 
 static func diag_step_end() -> void:
 	# R271 P1：物理步出口（game_loop._physics_process 段序尾、主哨兵入队前调）。
 	if _diag_step_open_us < 0:
 		return
-	_diag_step_us += maxi(Time.get_ticks_usec() - _diag_step_open_us, 0)
+	var _d := maxi(Time.get_ticks_usec() - _diag_step_open_us, 0)
+	_diag_step_us += _d
+	_diag_frame_busy_us += _d              # R301：步µs 计入当帧步冲刷耗时
 	_diag_step_open_us = -1
+
+
+static func frame_busy_us() -> int:
+	# R301 调速器信号读口：上一渲染帧的步冲刷耗时（步µs 之和 + 主哨兵延迟），_process 期读。
+	return frame_busy_override_us if frame_busy_override_us >= 0 else _diag_frame_busy_us
 
 
 func diag_flush_sentinel_early(p_enqueued_us: int) -> void:
@@ -398,6 +593,9 @@ func _diag_reset_window_acc() -> void:
 	_diag_proc_peak_ms = 0.0
 	_diag_node_added = 0
 	_diag_node_removed = 0
+	_diag_added_win.clear()                # R301：加首 当秒直方图
+	_diag_draw_compact()
+	_diag_draw_acc.fill(0)                 # R301：绘分 当秒累计
 
 
 func diag_push_calib(p_line: String) -> void:
@@ -735,6 +933,16 @@ func _diag_format_line(p_gl: Node, p_now_ms: int) -> String:
 		# headless 无渲染 → 恒 0 无意义，数值判读只在真机行。
 		parts.append("drawcalls%d" % int(Performance.get_monitor(
 			Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)))
+		if diag_r301_keys:
+			# R301 八键（追加在 drawcalls 之后、尖峰段之前——行尾新段先例，既有子串逐位保持）。
+			# 载=降载档位 / 刀窗=开窗弧斩实体数（本体+僚机副本） / 砍=W9 本体贴身可砍刀数 /
+			# 跳字N=起字秒差分 / 跳活=活跃跳字数 / 排N=跳字标签重排秒差分 / 绘分=脚本 _draw 逐类当秒前三 /
+			# 加首=当秒新增节点最多的脚本名。刀窗/砍/跳活 源在 GameLoop.diag_counts（每 6 物理步采样环）。
+			parts.append("载%d 刀窗%d 砍%d 跳字N%d 跳活%d 排N%d %s %s" % [
+				PerfGovernor.load_tier(),
+				int(counts.get(&"r301_slash_win", 0)), int(counts.get(&"r301_engaged", 0)),
+				_diag_dispatch_delta(&"popup_spawn"), int(counts.get(&"r301_popups", 0)),
+				_diag_refresh_calls_delta(), _diag_draw_top3(), _diag_added_top()])
 		if p_gl.has_method("diag_reset_stage_win_sums"):
 			p_gl.call("diag_reset_stage_win_sums")
 		# R206 秒内尖峰：stage_probe_us 逐帧重建看不见 1Hz 采样间隙的单帧尖峰（真机
@@ -837,7 +1045,7 @@ func _relinearize_diag(p_cap: int) -> void:
 func diag_export() -> Dictionary:
 	# 导出入口（主菜单按钮调用）：{path, text}；文件名带版本（用户点名防老数据混流）。
 	var ver := version_string()
-	var header := "=== Infinite Fission 真机诊断日志 ===\n版本: %s | Godot %s\n设备: %s | 窗口 %s | 屏 %s\n渲染: %s (mobile覆写 %s) | stretch %s | physics %dHz | 追赶帽 %d\n采样 1Hz × %d 行环形 | 导出于会话 %s\n口径声明（R220）：段序=十六段（开=card_open 开窗级联 / 消=card_drain 溢出批消化——原卡键拆分）；模N=物理帧差分×1000÷实际采样墙钟窗，跨窗行（墙钟窗>1.5s，如选卡退出后首采）模值带 * 供判读剔除（vc26 模157-363 伪读数口径修正）；弹段探针每帧清零（diag 1Hz 读单帧末值）而 fps=Engine 平滑值——两者窗口错位，弹段读数与同帧 fps 不可直接互除对账；damage_resolved 派发时点=⑧ UI 段前统一保序批化（R220 刀11——跳字当帧起跳口径）；尾段读法（R220 修轮补）：结N=本秒伤害结算数差分（每命中µs 定标口=弹段ms×1000÷结N）/ 自N=自导池在场数（弹N 不含自导）/ 调N=调速器档 1低-3高（PerfGovernor）/ 变N=真采样驱动累计档变数（>0 才出现）；顺/冲/弃（R223 刀R）=结算预算顺延数/冲刷真结算数/诚实丢弃数（秒差分——深载 tier1-3 生效〔二cv#8 帧率：tier3 并档 tier2 同帽，原 tier≤2 恒缺席〕，判读口径：结N≈帽×模N 为预期稳态而非失效（R233 修2 口径更正：原「帽(48/96)×帧率」未含 30Hz 档——现 60Hz 档帽 48/96×模60〔96 档含 tier3〕、30Hz 档帽 96/192×模30），弃N 持续高=真实伤害卸载形态需回报）；模N 分段预期（R233 修2 补）：中载段恒 30=满频，深载 overrun 段 8-14=设计内降级形态（见 R233 设计决策1b，非 30Hz 刀失效）；位图R/翻N（R226）=跳字字形图集就绪 0/1（位图0=mobile 跳字 Label 回退态，dc 读数按旧路径解读）/满载装饰门翻转秒差分（>2/s=滞回震荡需回报）；补N（R227）=新局入口位图补烤毫秒一次性读数（>0=菜单停留不足由开局兜底执行，激活路径归因键）；裁N（R229）=弹池静载阀门一次性裁闲读数（>0=三重门 mobile∧帧率优先∧tier≤2 已触发裁闲，与 o 键对拍即定标 o 是否计隐藏静载；触发后下一采样行 >0 之后恒 0）；快N（R231）=玩家弹快路径活弹数（当秒末帧直读）；结µs（R232 T1b）=结算轴（resolve+冲刷）当秒每结算均值 µs（分子=结算段累计差分、分母=结N 同真源独立基线差分——R233 T0 修复：与结N 键同帧同窗各自拉取，修前复用结N 共享基线曾致读数=每秒累计 µs 需手动÷结N；真机单结 µs 直读键，vc37 判读与结算预算标定输入；反应通道与弹侧 ctx 构建/词条预聚合不在窗内）；插µs（R233 T1）=渲染帧插值写入每帧均值 µs（分子=渲染帧插值写入累计差分、分母=渲染帧数差分同窗均值——决策7 诊断先于行为刀，插值层 R233 T6 实施前恒 0=关态基线，实施后深载判据 ≤500µs/帧）；插模拟µs（R233 修轮）=模拟侧插值两遍历（帧入口恢复+帧末快照）当秒累计 µs（秒差分总量口径非每帧均值——快照 T7 无条件保鲜，谓词关/headless 态=快照遍历实际成本直读，恢复遍历同谓词零执行不计）；派deferredN/派dropN（R233 修轮）=派发帽超帽顺延数/过期窗前缀丢弃数秒差分（派发帽 60Hz 档 48/步、30Hz 档 96/步；两键独立差分基线——vc38 AC-2 派发条款与 DISPATCH 192 触发判据的真机取证口）；物步µsN（R235 搭车③/R237 修账）=物理相残差当窗每物理活跃渲染帧均值 µs（=Performance.TIME_PHYSICS_PROCESS 末步语义−同末步 GameLoop 段和，钳负——原「段和×步数」减项与末步监视器口径错配系 R237 桌面 A/B 四臂实证伪影已修；语义=引擎物理步+物理块 message_queue flush 执行的延迟调用〔⑧popup/敌死亡链 DeathPop/Telegraph/桶place/queue_free/⑦b fx——段探针量发射不量执行〕+其他节点物理相成本；R237 A/B 已排除物理空间 broadphase/配对/信号大头——大值嫌疑=延迟冲刷桶；多步帧早步不计=保守低估；headless 有值无意义；R244 修B：减项另含 entry 键（帧入口 glue 出残差）——与 vc53 前读数不可直接对拍，且 MENU 态预热已迁渲染轴〔修A〕菜单行读数自此≈0；R245 起物理侧仅 PLAYING 态采样：M/D/B 行物步µs 恒 0（=无样本，非读数），与 R244 前菜单行读数不可对拍；跨态伪影根除；R268 起 物步µs/他/余 三读数减项含 popup 段（popup tick 在物理帧内执行归我方段和——历史真机行与 R268 前不可对拍））；派µsN（R235 搭车③）=⑧段前派发段 dispatch_resolved_frame 末帧直读 µs（R235 前混入 UI 段——现独立分键，UI 段读数不含派发；探针关=0；R268 P1 起 mobile 升格反应大字排版并入 R212 tick 限批——显形滞后 ≤6 帧（60Hz 0.1s，顿帧期按帽累计；脏龄 ≥0.25s 超龄强制臂保底不饿死））；渲msN.N（R235 搭车③渲染轴）=当窗渲染帧耗时均值 ms（_process delta 累计÷帧数——自选均值口径；深载 fps≤16.6ms 预算线后帧率上限由渲染轴支配，R243 终点对账硬判据；headless 无 vsync/渲染 → 有值无意义）；挡N（R238）=格挡力场成功格挡秒差分（差分基线复用 _diag_dispatch_last 通用通道）；死µsN/警µsN/桶µsN/延µsN（R269 B 轨）=死亡链演出件（DeathPop/PoisonSplash pop/_release）/Telegraph 三件套创建挂树配置/贴图桶 place-unplace/物理相末哨兵冲刷窗的当秒累计 µs（秒窗桶——只加计时不改行为，与段和口径无双计非减项；延µs=我方物理步返回→message_queue 冲刷执行的延迟工作量上限对照键：延µs≈物步µs→延迟冲刷桶坐实，延µs≈0 而物步µs 大→引擎物理步嫌疑）；释N（R269）=演出/警示件 queue_free 秒差分（释放成本以计数做相关归因）；敌弹N（R269）=team-1 敌弹活口当秒末直读（快N 同款非差分）；拒N（R269）=保帧模式敌弹帽（320）拒绝秒差分（拒N 持续高=帽过紧回调信号）；促N（R269）=保帧模式状态键 0 关/1 开85%%/2 开75%%（boost_diag_state 单源——「模式没生效」报障预防）；校准行（R235 搭车④）=Phase0 六臂微基准（A 属性轴/B SoA 数组/C RefCounted/D local/E 逐弹方法/F 批处理）真机读数一次性行——菜单停留门后自动跑，臂Nµs/帧+比A/B+比E/F=真机数据化系数（每帧一迭代缓存冷口径，桌面紧循环档不外推）；R271 键（行尾追加在 促N 之后）：步µs/隙µs/延早µs/延渲µs/延峰µs=步闭环四分账+三哨兵（步µs=步入口→出口累计、隙µs=主哨兵执行→下一步入口=引擎物理服步/帧间其余工作、延早µs=步入口哨兵〔=整步+冲刷窗，延早−延≈步µs 自洽锚〕、延渲µs=_process 尾哨兵〔idle 相冲刷窗〕、延峰µs=当窗单次主哨兵延迟峰值——多步帧行四分账仅参考、判读以三哨兵为准）；加N/摘N=SceneTree node_added/node_removed 秒计数（池周转/演出件全量观测面）；绘µs=自绘件 _draw() 当窗累计（wrap 清单见 R271 verdict 表）；渲帧N=_process 调用秒计数；呈帧N=get_frames_drawn 秒差分（呈现帧率铁证——渲帧N≈60 且 呈帧N≈fps → 节拍解耦坐实，渲ms=节拍周期；headless 无呈现=同源自洽型，数值判读只在真机行）；渲峰ms=_process delta 当窗峰值（尖峰硬线 ≤36ms）；R286 键（行尾追加在 渲峰ms 之后）：命µs/提µs/灭µs/回µs/ipµs=R285 四分键+ip 桶当秒累计（探针关门内计时——命/提 关态自然 0；ipµs 生产谓词关〔插值层关〕恒 0=预期非故障勿当失效；提µs 与 R232 结µs 每结算均值口径不同源、灭µs 与 R269 死µs 死亡演出件键不同源）；段和µs/弹段µs/网段µs/敌段µs=十六段+entry+dispatch 秒窗累计和与 grid_projectile/grid_rebuild/enemy 三段分键（单帧末值口径的窗口和补全；步µs−段和µs=步内未探针暗区直读【R286 修轮边界披露：①仅连续 P 行可判读——步µs 无状态门全态累计而段和仅 PLAYING 累计，选卡/暂停跨态行（L 行、模带* 补采行）暗区虚高不判读；②段和丢状态迁移边界步表——PLAYING→升级/暂停迁移的最后一个完整步与 card_open 开窗级联段不入账（结构性低估非暗区）；③子集键 移/火 不入段和（玩段内含——与余/物步µs 减项口径对齐）】；弹段µs=④ 弹 tick+冲刷全段、含查询；非 PLAYING 态窗不累计读数 0）；R287 键（行尾追加在 敌段µs 之后）：跳段µs/玩段µs/特段µs/UI段µs/他段µs/派段µs=popup/player/fx/ui/other/dispatch 六段秒窗分键（与 R286 三分键同表同点累计——vc86 定谳深载〔敌90〕弹+敌+网仅占步 30-42%%、其余 58-70%% 散在未分窗段且尖峰归因 45/47 指向跳，六键=深载主刀瞄准面；跳段µs=popup 跳字管线、玩段µs=player 含移/火子键、UI段µs=ui 非跳字部分、派段µs=dispatch 结算派发〔与 派µs 单帧末值口径不同源此为窗和〕；R287 空场早退刀后清场/弹重窗 命µs≈0=刀生效预期态非故障（与 vc86 前空场读数 96-134k 不可对拍）；六键边界口径同段和µs（仅连续 P 行可判读/丢状态迁移边界步表/L→P 跨窗首帧一帧归属不判读）；非 PLAYING 态窗不累计读数 0）；R288（构筑快照+刀B）：构筑快照=导出前置段（开局/重开/续档/选卡回P/溢出批结清五点刷新——难度/波次/促态/祝福〔每日局打当日 bless 词缀，大厅记忆不参与〕/遗物〔relic_handler 真源〕/全武器槽等级与词条层数；每次刷新同时向玩法事件环推一行 [构筑] 波N 槽…紧凑构筑史〔[ev] 墙钟时间轴——快照只留最新态，死谷时刻可对读构筑演变〕；vc87 玩段µs 死谷爆发归因口）；刀B=boost 门内逐跳字关（on_damage_resolved 入口聚合进秒窗直返——簇采样/合并/升格/起字全跳；促态 跳段µs 坍缩至 ≈0-2k=刀生效预期态非故障（与 vc87 促态读数不可对拍）；W8 引爆大字/超导文字标签独立入口保留；聚合秒伤 Label 1Hz 屏顶落值——仅视口内结算入聚合、零伤 3 窗静默隐藏、冻结模态〔选卡/暂停〕隐藏让位、GAME_OVER/MENU 复位）；R289（A/B/C 深载三刀）：深N=深载滞回闩 0/1（boost 门内、战斗态 fps<34 持续 2s 置位 / >45 持续 4s 且已驻留≥10s 才清位〔防撤档后 fps 反弹的 6s 极限环〕；delta 钳 0.1s〔后台恢复巨 delta 不触发〕；选卡/暂停冻结、菜单/结算清位——A/B/C 共用单谓词）；武1µs..武9µs/副武µs=逐武器族秒窗和（W1..W9 与僚机/镜面/护航舰副本桶；W10..W13 亦落副武桶——Player 四组调度分键，与 玩段µs/火 子键对读回答「哪把武器吃了火段」）；武跳N=武器块隔帧跳步秒差分（深载时节流生效自证；执行步 dt×2——冷却按两个逻辑子拍逐拍复刻关态递推（与 60Hz 同减法顺序/同浮点残差；第 1 子拍命中时拍尾补开并立即补跑第 2 子拍相位），长跑射速与 60Hz 路径一致（单发 ≤1 拍抖动、无系统性快慢）；蓄能闸/词条计时按 dt 守恒；W8 接触/蓄能判定为 30Hz 几何采样、挡弹概率按 1−(1−p)² 折算；W9 挥砍窗判定频次减半；W11/W12 每拍消弹帽与 W13 概率消弹未折算——目标构筑外，进构筑需补）；R290 修轮（vc89 判读保帧三刀）：死区（34..45）不清低帧累计〔原双侧清零使 fps 边界抖动期置位长期不可达——vc89 0:16-0:23 连续 8s fps 9-23 却深0〕；清位加负载门〔fps>45 持续 4s ∧ 驻留≥10s ∧ 场地安静〔敌活跃<30 ∧ 玩家弹活口<100〕才清——vc89 0:46 空场窗误清致 0:47-0:59 满载 13s 裸奔〕；深载档再压一档（敌帽 60→40）；弹拒N=深载玩家弹帽（120）拒绝秒差分（B 生效自证；按弹丸/执行拍计，整轮容量预检拒绝计 1 次）；三刀=A 武器隔帧节流 / B 敌帽 90→60（R290→40）+玩家弹 200（R290→120）/ C 用户档 85 时深载自动 75%% 应急档（仅 state==PLAYING——选卡/暂停回用户档，防 540 逻辑宽裁切卡牌/暂停详情；促键 2=应用态真值〔选卡/暂停回 85 时报 1〕（已由 R291 撤销——促键现恒=用户档）；深载解除回用户档）；滞回最小驻留 10s、单帧 delta 钳 0.1s；深载 40 帽下 Boss 优先入队（仅深载；boost 关仍追加队尾，队列高水位 600 时仍按既有规则拒收）；玩家弹帽整轮预检不足则整轮跳（不写 CD、due 保留），单发武器在剩余容量≤16 时停火让位多丸武器整轮齐射；深载跳步不重置每步 32 发配额——有效生成预算减半（潜在口径，目标构筑未触线）；boost 关侧三刀恒不触（关态逐位不变）；R291（UI 定格+峰值刀，vc89 二次判读 2026-10-23）：C 深载自动降档整刀删除——促键 2=仅用户手选 75，战斗中画布恒用户档（UI/血条永不为深载缩放；真机实证促2 期 fps 仍 19-24=降档不买帧，瓶颈在物理侧）；深载新增四刀：副武四分频（副本/镜面/护航舰组每 4 物理步 1 执行拍、dt×4 子拍内联开火复刻守恒〔QA-R291-D1 修轮：拍尾单开火会把高射速副武钳到 15/s——子拍内联后快武器单拍多开火、与关态逐步同减法链；lod_beats 通用化主组 2 逐位不变〕——副武µs 深载坍缩=执行频次再折半）、W9 命中帽减半（挥斩窗 max_targets 深载 ×0.5——命中管线为事件率税 dt 折算省不掉；DPS 披露：按扇内候选溢出程度 0~50%%——被帽截断目标不入 _struck 同窗后续拍仍可命中（候选≤帽半时零损失零节省））、W9 消弹查询半频（概率 1−(1−p)² 折算；W9 nullify 恒 1.0 折算不变纯省查询——有效性≈R289 已载态）、弹道拖尾重绘深载门×2（1/30→1/15s 累计——绘µs 深载坍缩）；镜面内件 W8/W13 挡弹帽×2/平方折算仍按 2 拍口径——4 拍执行拍下等效吞吐欠补偿（防守向、需 W5 镜面∧W8/W13 源∧深载三条件叠加的窄路径，披露 R291-M1）；四刀 boost 关侧恒不触（关态逐位不变·R291 承）；R293 刀C（帧率帽解锁核实+合批自证键）：drawcallsN=Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME 末帧直读（监视器口径=引擎上一完成帧，零累计器——追加在 弹拒N 之后、尖峰段之前，行尾新段先例，既有子串逐位保持）——渲染合批刀生效的真机自证键：与行首 dc（RenderingServer TOTAL_DRAW_CALLS_IN_FRAME 通道）同底计数双 API 通道对读（R293 规格原名 RENDER_2D_DRAW_CALLS_IN_FRAME 系 Godot 3 枚举、4.3 已删——本工程纯 2D 故 total≡2D 口径等价；两读数相等即通道自洽锚），本批合批刀落地后同构筑读数显著下降=批真生效；headless 无渲染恒 0 无意义，数值判读只在真机行。帧率上限行（fps_cap）：60/90/120/不限（0=无帽）循环、存 Meta 设置、默认 60 不变——R293 核实 R194 既有接线原样满足（mobile 门内 Engine.max_fps 启动读取〔Meta._ready→_apply_fps_cap〕+切档即时生效〔settings_changed→重应用〕+MENU 态 60 帽/离菜单恢复用户档〔R262e〕；桌面/headless 恒 0 不被改=关侧承重墙口径；大厅+暂停卡双入口同一 SettingsPanel）；90/120 档体验披露（R293 修轮 1→R299 第二批已实施）：fps_cap 解锁 Engine.max_fps 帽；90Hz 固定步长档 opt-in——仅 mobile ∧ 屏刷新 ≥90 ∧ fps_cap∈{不限(0), 90..144} 生效（默认装机 fps_cap=60 → 60 档=开箱现状逐位全等；60Hz 屏或 fps_cap=60 恒 60 档零慢动作）；升向不热切（调高 fps_cap 需重启升 90 档）、降向热切即时（settings_changed→_apply_fps_cap 调 GameLoop.sim_refresh_profile() 重算守卫+失效档位缓存→物理频率按 sim_hz_target() 重应用，禁直写 Engine 绕过档位缓存——alpha 分母/帽表/吸收帽/半频谓词五联动同源跟随无错档）；插值门=sim_interp_effective（90 档开、30 档沿现状开、60 档关）——ipµs 60 档关态恒 0=预期非故障（R286 口径不变）；60Hz 屏+vsync 下 fps 读数无变化仍为已知口径非失效（关侧承重墙不动）\n" % [
+	var header := "=== Infinite Fission 真机诊断日志 ===\n版本: %s | Godot %s\n设备: %s | 窗口 %s | 屏 %s\n渲染: %s (mobile覆写 %s) | stretch %s | physics %dHz | 追赶帽 %d\n采样 1Hz × %d 行环形 | 导出于会话 %s\n口径声明（R220）：段序=十六段（开=card_open 开窗级联 / 消=card_drain 溢出批消化——原卡键拆分）；模N=物理帧差分×1000÷实际采样墙钟窗，跨窗行（墙钟窗>1.5s，如选卡退出后首采）模值带 * 供判读剔除（vc26 模157-363 伪读数口径修正）；弹段探针每帧清零（diag 1Hz 读单帧末值）而 fps=Engine 平滑值——两者窗口错位，弹段读数与同帧 fps 不可直接互除对账；damage_resolved 派发时点=⑧ UI 段前统一保序批化（R220 刀11——跳字当帧起跳口径）；尾段读法（R220 修轮补）：结N=本秒伤害结算数差分（每命中µs 定标口=弹段ms×1000÷结N）/ 自N=自导池在场数（弹N 不含自导）/ 调N=调速器档 1低-3高（PerfGovernor）/ 变N=真采样驱动累计档变数（>0 才出现）；顺/冲/弃（R223 刀R）=结算预算顺延数/冲刷真结算数/诚实丢弃数（秒差分——深载 tier1-3 生效〔二cv#8 帧率：tier3 并档 tier2 同帽，原 tier≤2 恒缺席〕，判读口径：结N≈帽×模N 为预期稳态而非失效（R233 修2 口径更正：原「帽(48/96)×帧率」未含 30Hz 档——现 60Hz 档帽 48/96×模60〔96 档含 tier3〕、30Hz 档帽 96/192×模30），弃N 持续高=真实伤害卸载形态需回报）；模N 分段预期（R233 修2 补）：中载段恒 30=满频，深载 overrun 段 8-14=设计内降级形态（见 R233 设计决策1b，非 30Hz 刀失效）；位图R/翻N（R226）=跳字字形图集就绪 0/1（位图0=mobile 跳字 Label 回退态，dc 读数按旧路径解读）/满载装饰门翻转秒差分（>2/s=滞回震荡需回报）；补N（R227）=新局入口位图补烤毫秒一次性读数（>0=菜单停留不足由开局兜底执行，激活路径归因键）；裁N（R229）=弹池静载阀门一次性裁闲读数（>0=三重门 mobile∧帧率优先∧tier≤2 已触发裁闲，与 o 键对拍即定标 o 是否计隐藏静载；触发后下一采样行 >0 之后恒 0）；快N（R231）=玩家弹快路径活弹数（当秒末帧直读）；结µs（R232 T1b）=结算轴（resolve+冲刷）当秒每结算均值 µs（分子=结算段累计差分、分母=结N 同真源独立基线差分——R233 T0 修复：与结N 键同帧同窗各自拉取，修前复用结N 共享基线曾致读数=每秒累计 µs 需手动÷结N；真机单结 µs 直读键，vc37 判读与结算预算标定输入；反应通道与弹侧 ctx 构建/词条预聚合不在窗内）；插µs（R233 T1）=渲染帧插值写入每帧均值 µs（分子=渲染帧插值写入累计差分、分母=渲染帧数差分同窗均值——决策7 诊断先于行为刀，插值层 R233 T6 实施前恒 0=关态基线，实施后深载判据 ≤500µs/帧）；插模拟µs（R233 修轮）=模拟侧插值两遍历（帧入口恢复+帧末快照）当秒累计 µs（秒差分总量口径非每帧均值——快照 T7 无条件保鲜，谓词关/headless 态=快照遍历实际成本直读，恢复遍历同谓词零执行不计）；派deferredN/派dropN（R233 修轮）=派发帽超帽顺延数/过期窗前缀丢弃数秒差分（派发帽 60Hz 档 48/步、30Hz 档 96/步；两键独立差分基线——vc38 AC-2 派发条款与 DISPATCH 192 触发判据的真机取证口）；物步µsN（R235 搭车③/R237 修账）=物理相残差当窗每物理活跃渲染帧均值 µs（=Performance.TIME_PHYSICS_PROCESS 末步语义−同末步 GameLoop 段和，钳负——原「段和×步数」减项与末步监视器口径错配系 R237 桌面 A/B 四臂实证伪影已修；语义=引擎物理步+物理块 message_queue flush 执行的延迟调用〔⑧popup/敌死亡链 DeathPop/Telegraph/桶place/queue_free/⑦b fx——段探针量发射不量执行〕+其他节点物理相成本；R237 A/B 已排除物理空间 broadphase/配对/信号大头——大值嫌疑=延迟冲刷桶；多步帧早步不计=保守低估；headless 有值无意义；R244 修B：减项另含 entry 键（帧入口 glue 出残差）——与 vc53 前读数不可直接对拍，且 MENU 态预热已迁渲染轴〔修A〕菜单行读数自此≈0；R245 起物理侧仅 PLAYING 态采样：M/D/B 行物步µs 恒 0（=无样本，非读数），与 R244 前菜单行读数不可对拍；跨态伪影根除；R268 起 物步µs/他/余 三读数减项含 popup 段（popup tick 在物理帧内执行归我方段和——历史真机行与 R268 前不可对拍））；派µsN（R235 搭车③）=⑧段前派发段 dispatch_resolved_frame 末帧直读 µs（R235 前混入 UI 段——现独立分键，UI 段读数不含派发；探针关=0；R268 P1 起 mobile 升格反应大字排版并入 R212 tick 限批——显形滞后 ≤6 帧（60Hz 0.1s，顿帧期按帽累计；脏龄 ≥0.25s 超龄强制臂保底不饿死））；渲msN.N（R235 搭车③渲染轴）=当窗渲染帧耗时均值 ms（_process delta 累计÷帧数——自选均值口径；深载 fps≤16.6ms 预算线后帧率上限由渲染轴支配，R243 终点对账硬判据；headless 无 vsync/渲染 → 有值无意义）；挡N（R238）=格挡力场成功格挡秒差分（差分基线复用 _diag_dispatch_last 通用通道）；死µsN/警µsN/桶µsN/延µsN（R269 B 轨）=死亡链演出件（DeathPop/PoisonSplash pop/_release）/Telegraph 三件套创建挂树配置/贴图桶 place-unplace/物理相末哨兵冲刷窗的当秒累计 µs（秒窗桶——只加计时不改行为，与段和口径无双计非减项；延µs=我方物理步返回→message_queue 冲刷执行的延迟工作量上限对照键：延µs≈物步µs→延迟冲刷桶坐实，延µs≈0 而物步µs 大→引擎物理步嫌疑）；释N（R269）=演出/警示件 queue_free 秒差分（释放成本以计数做相关归因）；敌弹N（R269）=team-1 敌弹活口当秒末直读（快N 同款非差分）；拒N（R269）=保帧模式敌弹帽（320）拒绝秒差分（拒N 持续高=帽过紧回调信号）；促N（R269）=保帧模式状态键 0 关/1 开85%%/2 开75%%（boost_diag_state 单源——「模式没生效」报障预防）；校准行（R235 搭车④）=Phase0 六臂微基准（A 属性轴/B SoA 数组/C RefCounted/D local/E 逐弹方法/F 批处理）真机读数一次性行——菜单停留门后自动跑，臂Nµs/帧+比A/B+比E/F=真机数据化系数（每帧一迭代缓存冷口径，桌面紧循环档不外推）；R271 键（行尾追加在 促N 之后）：步µs/隙µs/延早µs/延渲µs/延峰µs=步闭环四分账+三哨兵（步µs=步入口→出口累计、隙µs=主哨兵执行→下一步入口=引擎物理服步/帧间其余工作、延早µs=步入口哨兵〔=整步+冲刷窗，延早−延≈步µs 自洽锚〕、延渲µs=_process 尾哨兵〔idle 相冲刷窗〕、延峰µs=当窗单次主哨兵延迟峰值——多步帧行四分账仅参考、判读以三哨兵为准）；加N/摘N=SceneTree node_added/node_removed 秒计数（池周转/演出件全量观测面）；绘µs=自绘件 _draw() 当窗累计（wrap 清单见 R271 verdict 表）；渲帧N=_process 调用秒计数；呈帧N=get_frames_drawn 秒差分（呈现帧率铁证——渲帧N≈60 且 呈帧N≈fps → 节拍解耦坐实，渲ms=节拍周期；headless 无呈现=同源自洽型，数值判读只在真机行）；渲峰ms=_process delta 当窗峰值（尖峰硬线 ≤36ms）；R286 键（行尾追加在 渲峰ms 之后）：命µs/提µs/灭µs/回µs/ipµs=R285 四分键+ip 桶当秒累计（探针关门内计时——命/提 关态自然 0；ipµs 生产谓词关〔插值层关〕恒 0=预期非故障勿当失效；提µs 与 R232 结µs 每结算均值口径不同源、灭µs 与 R269 死µs 死亡演出件键不同源）；段和µs/弹段µs/网段µs/敌段µs=十六段+entry+dispatch 秒窗累计和与 grid_projectile/grid_rebuild/enemy 三段分键（单帧末值口径的窗口和补全；步µs−段和µs=步内未探针暗区直读【R286 修轮边界披露：①仅连续 P 行可判读——步µs 无状态门全态累计而段和仅 PLAYING 累计，选卡/暂停跨态行（L 行、模带* 补采行）暗区虚高不判读；②段和丢状态迁移边界步表——PLAYING→升级/暂停迁移的最后一个完整步与 card_open 开窗级联段不入账（结构性低估非暗区）；③子集键 移/火 不入段和（玩段内含——与余/物步µs 减项口径对齐）】；弹段µs=④ 弹 tick+冲刷全段、含查询；非 PLAYING 态窗不累计读数 0）；R287 键（行尾追加在 敌段µs 之后）：跳段µs/玩段µs/特段µs/UI段µs/他段µs/派段µs=popup/player/fx/ui/other/dispatch 六段秒窗分键（与 R286 三分键同表同点累计——vc86 定谳深载〔敌90〕弹+敌+网仅占步 30-42%%、其余 58-70%% 散在未分窗段且尖峰归因 45/47 指向跳，六键=深载主刀瞄准面；跳段µs=popup 跳字管线、玩段µs=player 含移/火子键、UI段µs=ui 非跳字部分、派段µs=dispatch 结算派发〔与 派µs 单帧末值口径不同源此为窗和〕；R287 空场早退刀后清场/弹重窗 命µs≈0=刀生效预期态非故障（与 vc86 前空场读数 96-134k 不可对拍）；六键边界口径同段和µs（仅连续 P 行可判读/丢状态迁移边界步表/L→P 跨窗首帧一帧归属不判读）；非 PLAYING 态窗不累计读数 0）；R288（构筑快照+刀B）：构筑快照=导出前置段（开局/重开/续档/选卡回P/溢出批结清五点刷新——难度/波次/促态/祝福〔每日局打当日 bless 词缀，大厅记忆不参与〕/遗物〔relic_handler 真源〕/全武器槽等级与词条层数；每次刷新同时向玩法事件环推一行 [构筑] 波N 槽…紧凑构筑史〔[ev] 墙钟时间轴——快照只留最新态，死谷时刻可对读构筑演变〕；vc87 玩段µs 死谷爆发归因口）；刀B=boost 门内逐跳字关（on_damage_resolved 入口聚合进秒窗直返——簇采样/合并/升格/起字全跳；促态 跳段µs 坍缩至 ≈0-2k=刀生效预期态非故障（与 vc87 促态读数不可对拍）；W8 引爆大字/超导文字标签独立入口保留；聚合秒伤 Label 1Hz 屏顶落值——仅视口内结算入聚合、零伤 3 窗静默隐藏、冻结模态〔选卡/暂停〕隐藏让位、GAME_OVER/MENU 复位）；R289（A/B/C 深载三刀）：深N=深载滞回闩 0/1（boost 门内、战斗态 fps<34 持续 2s 置位 / >45 持续 4s 且已驻留≥10s 才清位〔防撤档后 fps 反弹的 6s 极限环〕；delta 钳 0.1s〔后台恢复巨 delta 不触发〕；选卡/暂停冻结、菜单/结算清位——A/B/C 共用单谓词）；武1µs..武9µs/副武µs=逐武器族秒窗和（W1..W9 与僚机/镜面/护航舰副本桶；W10..W13 亦落副武桶——Player 四组调度分键，与 玩段µs/火 子键对读回答「哪把武器吃了火段」）；武跳N=武器块隔帧跳步秒差分（深载时节流生效自证；执行步 dt×2——冷却按两个逻辑子拍逐拍复刻关态递推（与 60Hz 同减法顺序/同浮点残差；第 1 子拍命中时拍尾补开并立即补跑第 2 子拍相位），长跑射速与 60Hz 路径一致（单发 ≤1 拍抖动、无系统性快慢）；蓄能闸/词条计时按 dt 守恒；W8 接触/蓄能判定为 30Hz 几何采样、挡弹概率按 1−(1−p)² 折算；W9 挥砍窗判定频次减半；W11/W12 每拍消弹帽与 W13 概率消弹未折算——目标构筑外，进构筑需补）；R290 修轮（vc89 判读保帧三刀）：死区（34..45）不清低帧累计〔原双侧清零使 fps 边界抖动期置位长期不可达——vc89 0:16-0:23 连续 8s fps 9-23 却深0〕；清位加负载门〔fps>45 持续 4s ∧ 驻留≥10s ∧ 场地安静〔敌活跃<30 ∧ 玩家弹活口<100〕才清——vc89 0:46 空场窗误清致 0:47-0:59 满载 13s 裸奔〕；深载档再压一档（敌帽 60→40）；弹拒N=深载玩家弹帽（120）拒绝秒差分（B 生效自证；按弹丸/执行拍计，整轮容量预检拒绝计 1 次）；三刀=A 武器隔帧节流 / B 敌帽 90→60（R290→40）+玩家弹 200（R290→120）/ C 用户档 85 时深载自动 75%% 应急档（仅 state==PLAYING——选卡/暂停回用户档，防 540 逻辑宽裁切卡牌/暂停详情；促键 2=应用态真值〔选卡/暂停回 85 时报 1〕（已由 R291 撤销——促键现恒=用户档）；深载解除回用户档）；滞回最小驻留 10s、单帧 delta 钳 0.1s；深载 40 帽下 Boss 优先入队（仅深载；boost 关仍追加队尾，队列高水位 600 时仍按既有规则拒收）；玩家弹帽整轮预检不足则整轮跳（不写 CD、due 保留），单发武器在剩余容量≤16 时停火让位多丸武器整轮齐射；深载跳步不重置每步 32 发配额——有效生成预算减半（潜在口径，目标构筑未触线）；boost 关侧三刀恒不触（关态逐位不变）；R291（UI 定格+峰值刀，vc89 二次判读 2026-10-23）：C 深载自动降档整刀删除——促键 2=仅用户手选 75，战斗中画布恒用户档（UI/血条永不为深载缩放；真机实证促2 期 fps 仍 19-24=降档不买帧，瓶颈在物理侧）；深载新增四刀：副武四分频（副本/镜面/护航舰组每 4 物理步 1 执行拍、dt×4 子拍内联开火复刻守恒〔QA-R291-D1 修轮：拍尾单开火会把高射速副武钳到 15/s——子拍内联后快武器单拍多开火、与关态逐步同减法链；lod_beats 通用化主组 2 逐位不变〕——副武µs 深载坍缩=执行频次再折半）、W9 命中帽减半（挥斩窗 max_targets 深载 ×0.5——命中管线为事件率税 dt 折算省不掉；DPS 披露：按扇内候选溢出程度 0~50%%——被帽截断目标不入 _struck 同窗后续拍仍可命中（候选≤帽半时零损失零节省））、W9 消弹查询半频（概率 1−(1−p)² 折算；W9 nullify 恒 1.0 折算不变纯省查询——有效性≈R289 已载态）、弹道拖尾重绘深载门×2（1/30→1/15s 累计——绘µs 深载坍缩）；镜面内件 W8/W13 挡弹帽×2/平方折算仍按 2 拍口径——4 拍执行拍下等效吞吐欠补偿（防守向、需 W5 镜面∧W8/W13 源∧深载三条件叠加的窄路径，披露 R291-M1）；四刀 boost 关侧恒不触（关态逐位不变·R291 承）；R293 刀C（帧率帽解锁核实+合批自证键）：drawcallsN=Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME 末帧直读（监视器口径=引擎上一完成帧，零累计器——追加在 弹拒N 之后、尖峰段之前，行尾新段先例，既有子串逐位保持）——渲染合批刀生效的真机自证键：与行首 dc（RenderingServer TOTAL_DRAW_CALLS_IN_FRAME 通道）同底计数双 API 通道对读（R293 规格原名 RENDER_2D_DRAW_CALLS_IN_FRAME 系 Godot 3 枚举、4.3 已删——本工程纯 2D 故 total≡2D 口径等价；两读数相等即通道自洽锚），本批合批刀落地后同构筑读数显著下降=批真生效；headless 无渲染恒 0 无意义，数值判读只在真机行。帧率上限行（fps_cap）：60/90/120/不限（0=无帽）循环、存 Meta 设置、默认 60 不变——R293 核实 R194 既有接线原样满足（mobile 门内 Engine.max_fps 启动读取〔Meta._ready→_apply_fps_cap〕+切档即时生效〔settings_changed→重应用〕+MENU 态 60 帽/离菜单恢复用户档〔R262e〕；桌面/headless 恒 0 不被改=关侧承重墙口径；大厅+暂停卡双入口同一 SettingsPanel）；90/120 档体验披露（R293 修轮 1→R299 第二批已实施）：fps_cap 解锁 Engine.max_fps 帽；90Hz 固定步长档 opt-in——仅 mobile ∧ 屏刷新 ≥90 ∧ fps_cap∈{不限(0), 90..144} 生效（默认装机 fps_cap=60 → 60 档=开箱现状逐位全等；60Hz 屏或 fps_cap=60 恒 60 档零慢动作）；升向不热切（调高 fps_cap 需重启升 90 档）、降向热切即时（settings_changed→_apply_fps_cap 调 GameLoop.sim_refresh_profile() 重算守卫+失效档位缓存→物理频率按 sim_hz_target() 重应用，禁直写 Engine 绕过档位缓存——alpha 分母/帽表/吸收帽/半频谓词五联动同源跟随无错档）；插值门=sim_interp_effective（90 档开、30 档沿现状开、60 档关）——ipµs 60 档关态恒 0=预期非故障（R286 口径不变）；60Hz 屏+vsync 下 fps 读数无变化仍为已知口径非失效（关侧承重墙不动）；R301 行尾八键（追加在 drawcalls 之后、尖峰段之前）：载N=降载档位 0 无降载 / 1 主武器隔步+僚机副本四分频 / 2 深载集合+敌人表现 1/2 / 3 隐藏残影（仅手机分级调速器写入；测试注入口生效期取注入值）；刀窗N=开窗弧斩实体数（本体与僚机副本的弧斩池及子斩链里 window_left > 0 的实体，每 6 物理步采样、最近 10 次采样均值）；砍N=W9 本体贴身可砍刀数（最近 10 次采样的最大值，只读、不触发开火）；跳字N=当秒起字数（popup_spawn 计数器秒差分）；跳活N=活跃跳字数（最近 10 次采样均值）；排N=跳字标签重排调用秒差分（DamagePopup.refresh_label_calls）；绘分=脚本 _draw 逐类当秒累计微秒前三（脚本名:微秒，无数据为 绘分-:0；draw 信号在该节点 _draw 之前发出，本信号到下一信号的跨度即该节点 _draw 耗时；物理步冲刷里最后一个自绘节点到主哨兵收口；_process 之后冲刷里最后一个自绘节点没有终点信号、同步入树节点的第一次 _draw（信号接上前已画）、跨 _process 的跨度，均不计；仅 diag_log 开时连接 draw 信号，关即断开、重开补接）；加首=当秒新增节点最多的脚本名与数量（无数据为 加首-0）\n" % [
 		ver,
 		str(Engine.get_version_info().get("string", "?")),
 		OS.get_name(),

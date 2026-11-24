@@ -42,8 +42,10 @@ const DIRTY_TARGET := 32
 const ARM_SLOW := 0
 const ARM_EFAST := 1
 const ARM_PFAST := 2
+const PRUNE_SWEEP_STEPS := 30              # _prune_slots 兜底全扫周期（步）
 
 static var instance: ProjSimFacade = null    # 惰性建（spawn/桥首调；关态恒 null 或零核对象）
+static var batch_oneloop_override: int = -1  # 测试注入口（-1=注册与分桶合一遍 / 0=原三遍路径）
 
 var _native_on := false
 var _core: RefCounted = null                 # FissionProjCore（ClassDB 动态实例化——零编译期依赖）
@@ -65,6 +67,8 @@ var _bs_nodes: Array[ProjectileBase] = []     # 与 _bs 平行的节点行（con
 var _bp := PackedVector2Array()
 var _bv := PackedVector2Array()
 var _bt := PackedInt32Array()
+var _stale_buf: Array = []                   # _prune_slots 失效槽缓冲（零每扫分配）
+var _prune_sweep_left: int = 0               # 兜底全扫倒计时（步）
 
 
 func _init() -> void:
@@ -130,9 +134,95 @@ func tick_pools(p_gl: GameLoop, p_gd: float) -> void:
 func _tick_one_native(p_gl: GameLoop, p_pool: ProjectilePool, p_gd: float,
 		p_pfast_pool: bool, p_player: Node2D, p_player_r: float) -> void:
 	# 分区判据/驱动序与 game_loop._tick_one_pool 同构（三缓冲 + 组内倒序；快N 计数同步）。
-	# 生产主路径=批驱（整池一次 drive_batch——出批 SoA 平行数组，逐弹解释税归零）；
-	# 混合态（本池存在资格外/容量顶弹与核弹混排）或短路注入态回落逐弹交错臂
-	# （_drive_one——与关态 GDScript 原臂逐位同序混排）。
+	# R301 B-T4：注册扫描与分桶合为一遍、批缓冲改方法倒序填（原 lambda 三调）；批槽序仍
+	# = 三缓冲各自倒序串接，命中对序不变。回滚：batch_oneloop_override=0。
+	if batch_oneloop_override == 0:
+		_tick_one_native_legacy(p_gl, p_pool, p_gd, p_pfast_pool, p_player, p_player_r)
+		return
+	var actives := p_pool.active_projectiles()
+	_slow_buf.clear()
+	_fast_buf.clear()
+	_pfast_buf.clear()
+	var mixed := false
+	var enemy_fast := GameLoop.ENEMY_BULLET_FAST_PATH
+	var player_fast := GameLoop.PLAYER_BULLET_FAST_PATH and p_pfast_pool
+	for proj in actives:
+		var pb := proj as ProjectileBase
+		if pb == null:
+			_slow_buf.append(proj)
+			continue
+		var slot := pb.sim_slot
+		if slot >= 0 and not pb._live:
+			_drop_slot(pb, slot)              # 在册却已不活——等同步首清扫（否则本步应已摘槽）
+			slot = -1
+		if slot < 0:
+			if pb._live:
+				_register(pb)
+			if pb.sim_slot < 0:
+				mixed = true
+		if enemy_fast and pb.team == 1 and pb._fast_path:
+			_fast_buf.append(proj)
+		elif player_fast and pb.team == 0 and pb._pfast:
+			_pfast_buf.append(proj)
+		else:
+			_slow_buf.append(proj)
+	if p_pfast_pool:
+		p_gl._pfast_live = _pfast_buf.size()
+	if mixed or ProjectileBase.shortcircuit_tick:
+		# 逐弹交错臂（短路计数/GDScript 原臂保序混排——语义=关态逐字）
+		var collect := GameLoop.grid_hit_frame
+		var idx := _slow_buf.size() - 1
+		while idx >= 0:
+			_drive_one(_slow_buf[idx], ARM_SLOW, p_gd, p_player, p_player_r, collect)
+			idx -= 1
+		idx = _fast_buf.size() - 1
+		while idx >= 0:
+			_drive_one(_fast_buf[idx], ARM_EFAST, p_gd, p_player, p_player_r, collect)
+			idx -= 1
+		idx = _pfast_buf.size() - 1
+		while idx >= 0:
+			_drive_one(_pfast_buf[idx], ARM_PFAST, p_gd, p_player, p_player_r, collect)
+			idx -= 1
+		return
+	# ── 批驱：三缓冲倒序串接（=关态驱动序）；预步（E-03 清/_boom_icd 清扫）随行进 ──
+	_bs.clear()
+	_bs_nodes.clear()
+	_bp.clear()
+	_bv.clear()
+	_bt.clear()
+	_fill_arm(_slow_buf, p_gd)
+	_fill_arm(_fast_buf, p_gd)
+	_fill_arm(_pfast_buf, p_gd)
+	if _bs.is_empty():
+		return
+	_core.push_states(_bs, _bp, _bv, _bt)    # 冲刷期外写回推（反弹盾折返/回旋轻弹开）
+	_drive_batch_timed(p_gd, p_player)
+
+
+func _fill_arm(p_buf: Array[Node2D], p_gd: float) -> void:
+	# 批缓冲按本缓冲倒序追加（槽/节点/位/速/队四路平行）；预步随行（E-03 清/_boom_icd 清扫）
+	var j := p_buf.size() - 1
+	while j >= 0:
+		var node := p_buf[j]
+		if is_instance_valid(node):
+			var pb := node as ProjectileBase
+			if pb.sim_slot >= 0 and pb._live:
+				_bs.append(pb.sim_slot)
+				_bs_nodes.append(pb)
+				if not pb.hits_this_frame.is_empty():
+					pb.hits_this_frame.clear()
+				if pb._boomerang and not pb._boom_icd.is_empty():
+					_boom_icd_sweep(pb, p_gd)
+				_bp.append(pb.global_position)
+				_bv.append(pb.velocity)
+				_bt.append(pb.team)
+		j -= 1
+
+
+func _tick_one_native_legacy(p_gl: GameLoop, p_pool: ProjectilePool, p_gd: float,
+		p_pfast_pool: bool, p_player: Node2D, p_player_r: float) -> void:
+	# 原三遍路径（batch_oneloop_override=0 回滚臂）——R301 B-T4 改前原样，勿与主路径同步改
+	# （仅 B-T11 的 命µs 桶随主路径补：两臂都走 _drive_batch_timed）
 	var actives := p_pool.active_projectiles()
 	_slow_buf.clear()
 	_fast_buf.clear()
@@ -143,8 +233,7 @@ func _tick_one_native(p_gl: GameLoop, p_pool: ProjectilePool, p_gd: float,
 		if pb0 == null:
 			continue
 		if pb0.sim_slot < 0 and pb0._live:
-			_register(pb0)             # 门中途翻开/容量顶腾位的补登记（当前态交接——
-			                                # spawn 期登记外的兜底；资格外每 tick 空过）
+			_register(pb0)
 		if pb0.sim_slot < 0:
 			mixed = true
 	if GameLoop.ENEMY_BULLET_FAST_PATH or GameLoop.PLAYER_BULLET_FAST_PATH:
@@ -206,8 +295,19 @@ func _tick_one_native(p_gl: GameLoop, p_pool: ProjectilePool, p_gd: float,
 	if _bs.is_empty():
 		return
 	_core.push_states(_bs, _bp, _bv, _bt)    # 冲刷期外写回推（反弹盾折返/回旋轻弹开）
+	_drive_batch_timed(p_gd, p_player)
+
+
+func _drive_batch_timed(p_gd: float, p_player: Node2D) -> void:
+	# R301 B-T11：批驱臂的收集段（核内查询+窄相+命中对入账）与逐弹路径同记 &"hit_collect" 桶。
+	# 只在网格命中帧计时——逐弹路径也只在收集帧进桶，否则位移等非收集耗时会记进 命µs
+	var timed: bool = GameLoop.prof_buckets_frame and GameLoop.grid_hit_frame
+	if timed:
+		DebugStats.bucket_begin(&"hit_collect")
 	var out: Dictionary = _core.drive_batch(_bs, p_gd)
 	_consume_batch(out, p_gd, GameLoop.grid_hit_frame, p_player)
+	if timed:
+		DebugStats.bucket_end(&"hit_collect")
 
 
 func _drive_one(p_node: Node2D, p_arm: int, p_gd: float, p_player: Node2D,
@@ -516,10 +616,15 @@ static func note_release(p_pb: ProjectileBase) -> void:
 	if f == null:
 		return
 	if p_pb.sim_slot >= 0:
-		f._slot_proj.erase(p_pb.sim_slot)
-		f._order.erase(p_pb)                # 保序删除（与核 slot_order 同款 O(n) 移位语义）
-		if f._core != null:
-			f._core.unregister_slot(p_pb.sim_slot)
+		f._drop_slot(p_pb, p_pb.sim_slot)
+
+
+func _drop_slot(p_pb: ProjectileBase, p_slot: int) -> void:
+	_slot_proj.erase(p_slot)
+	_order.erase(p_pb)                        # 保序删除（与核 slot_order 同款 O(n) 移位语义）
+	if _core != null:
+		_core.unregister_slot(p_slot)
+	if p_pb != null and is_instance_valid(p_pb):
 		p_pb.sim_slot = -1
 
 
@@ -585,26 +690,29 @@ func _register(p_pb: ProjectileBase) -> void:
 
 
 func _prune_slots() -> void:
+	# 兜底清扫：正常回收经 note_release 同步摘槽，这里只兜带外失效（在册弹节点被直接
+	# free——池拆场/测试直放）。R301 B-T4 起不再每步全扫，每 PRUNE_SWEEP_STEPS 步一次；
+	# 「在册却已不活」由 _tick_one_native 扫描时当场摘槽（与原步首清扫同步）。
+	_prune_sweep_left -= 1
+	if _prune_sweep_left > 0 and batch_oneloop_override != 0:
+		return
+	_prune_sweep_left = PRUNE_SWEEP_STEPS
 	if _slot_proj.is_empty():
 		return
-	var stale: Array = []
+	_stale_buf.clear()
 	for slot in _slot_proj:
-		var pb: ProjectileBase = _slot_proj[slot]
+		var pb: Variant = _slot_proj[slot]    # 可能是已释放实例：落进类型化变量会报错，先判释放
 		if not is_instance_valid(pb) or not pb._live:
-			stale.append(slot)
-	for slot in stale:
-		var pb2: ProjectileBase = _slot_proj.get(slot, null)
-		_slot_proj.erase(slot)
-		_order.erase(pb2)
-		_core.unregister_slot(int(slot))
-		if pb2 != null and is_instance_valid(pb2):
-			pb2.sim_slot = -1
+			_stale_buf.append(slot)
+	for slot in _stale_buf:
+		var raw: Variant = _slot_proj.get(slot)
+		_drop_slot(raw if is_instance_valid(raw) else null, int(slot))
 
 
 func _drain_slots() -> void:
 	for slot in _slot_proj.keys():
-		var pb: ProjectileBase = _slot_proj[slot]
-		if pb != null and is_instance_valid(pb):
+		var pb: Variant = _slot_proj[slot]
+		if is_instance_valid(pb):
 			pb.sim_slot = -1
 		_core.unregister_slot(int(slot))
 	_slot_proj.clear()

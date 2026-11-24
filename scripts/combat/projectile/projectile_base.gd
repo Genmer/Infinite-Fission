@@ -1445,7 +1445,7 @@ func _trail_redraw_due(p_game_delta: float) -> bool:
 	# R268 性能刀 P3①：mobile 拖尾重绘半频门——dt 化计时门（累计 ≥1/30s 才置脏重绘，
 	# 非帧奇偶——掉帧不减半语义，R206 mobile 跳字隔帧 tick 同族先例）；桌面/非 mobile
 	# 恒真（现状逐帧零变化）。headless 无 mobile 特征位 → trail_halffreq_override 注入。
-	var halffreq := OS.has_feature("mobile")
+	var halffreq := GameConfig.is_mobile()
 	if trail_halffreq_override == 0:
 		return true
 	if trail_halffreq_override == 1:
@@ -1469,7 +1469,7 @@ func _proj_fx_quality() -> int:
 	# R268 性能刀 P3②：特效质量档读口（arc_slash.gd:577 / orbit_field.gd:1025 同口径
 	# 镜像——Meta 单源钳 [0,2] + mobile 降档帽 1）
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		q = mini(q, 1)
 	return q
 

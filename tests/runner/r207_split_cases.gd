@@ -104,8 +104,8 @@ func _test_3_hover_gate() -> void:
 	var src: String = FileAccess.get_file_as_string("res://scripts/ui/hud.gd")
 	# R220 同步注：仓内文件行尾为 CRLF（全仓一致），锚点断言对 \r\n/\n 双容错——
 	# 单 LF 模式在 CRLF 读入下恒 false（存量环境红，非行为回归）
-	var gate_lf := 'if not OS.has_feature("mobile"):\n\t\t_tick_hover()'
-	var gate_crlf := 'if not OS.has_feature("mobile"):\r\n\t\t_tick_hover()'
+	var gate_lf := 'if not GameConfig.is_mobile():\n\t\t_tick_hover()'
+	var gate_crlf := 'if not GameConfig.is_mobile():\r\n\t\t_tick_hover()'
 	_check("hover 调用裹 mobile 否定门", src.contains(gate_lf) or src.contains(gate_crlf),
 		"缺门结构")
 

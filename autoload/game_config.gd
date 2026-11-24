@@ -128,6 +128,16 @@ func advance_frame() -> void:
 		frame_stamp = 0
 
 
+static var mobile_override: int = -1      # 平台门注入口：-1 真值 / 0 强制桌面 / 1 强制手机
+
+
+static func is_mobile() -> bool:
+	# 全工程唯一的手机平台读口——电脑上强制走手机代码路径，复现真机负载靠它
+	if mobile_override >= 0:
+		return mobile_override == 1
+	return OS.has_feature("mobile")
+
+
 func is_fatal() -> bool:
 	# true → GameLoop 拒绝进入 MENU，展示错误清单
 	return not fatal_errors.is_empty()

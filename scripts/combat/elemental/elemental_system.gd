@@ -83,6 +83,9 @@ var _hosts: Array[Node2D] = []                 # 已挂载状态容器的敌人�
 # duplicate 逐位一致：体内级联死亡 → spawner.unregister_host 的 _hosts.erase 不影响
 # 本轮快照，每宿主恰处理一次（已亡者由 dead/elemental 双闸跳过——行为不变）。
 var _hosts_iter: Array[Node2D] = []
+# R301 B-T7：宿主读取开关。true=Enemy 宿主走类型化直读（dead/elemental 成员、
+# is_elem_immune 直调）；false=host.get/has_method/call 反射（改前行为）。非 Enemy 宿主两臂同反射。
+static var typed_host_read: bool = true
 
 var _reaction_mults: Dictionary = {}           # source_uid -> mult（ELE_REACTION_VOID ×1.8 聚合）
 var _uid_dot: int = 0                          # DOT 结算幂等键 source_uid（分流）
@@ -232,9 +235,18 @@ func apply_attach(p_enemy: Node2D, p_element: int, p_value: float,
 		p_info: Dictionary = {}) -> void:
 	# 附着入口（§4.4 ⑤）：immune_mask 检查在状态触发位；满槽 → 状态/连锁调度。
 	# R22 P1：元素伤害免疫怪拒绝附着（点燃火怪不燃/冰弹不附冰怪）
-	if p_enemy != null and is_instance_valid(p_enemy) 			and p_enemy.has_method(&"is_elem_immune") 			and bool(p_enemy.call(&"is_elem_immune", p_element)):
-		return
-	var state: Variant = p_enemy.get("elemental") if p_enemy != null else null
+	var state: Variant = null
+	if typed_host_read and p_enemy is Enemy:
+		var en := p_enemy as Enemy
+		if en.is_elem_immune(p_element):
+			return
+		state = en.elemental
+	else:
+		if p_enemy != null and is_instance_valid(p_enemy) \
+				and p_enemy.has_method(&"is_elem_immune") \
+				and bool(p_enemy.call(&"is_elem_immune", p_element)):
+			return
+		state = p_enemy.get("elemental") if p_enemy != null else null
 	if not (state is ElementalState):
 		return
 	var snapshot := float(p_info.get("snapshot", 0.0))
@@ -261,12 +273,15 @@ func tick(p_game_delta: float) -> void:
 	_hosts_iter.append_array(_hosts)             # R202 ⑦：复用缓冲快照（倒序索引遍历）
 	for i in range(_hosts_iter.size() - 1, -1, -1):
 		var host := _hosts_iter[i]
-		if host == null or bool(host.get("dead")):
+		var st: ElementalState = null
+		if typed_host_read and host is Enemy:
+			var en := host as Enemy
+			if not en.dead:
+				st = en.elemental
+		elif host != null and not bool(host.get("dead")) and host.get("elemental") is ElementalState:
+			st = host.get("elemental") as ElementalState
+		if st == null:
 			continue
-		var state: Variant = host.get("elemental")
-		if not (state is ElementalState):
-			continue
-		var st := state as ElementalState
 		st.tick(p_game_delta, lambdas)
 		_dot_tick(host, st)
 		if st.consume_bloom_expired():
@@ -288,12 +303,15 @@ func detect_reactions() -> void:
 	_hosts_iter.append_array(_hosts)             # R202 ⑦：复用缓冲快照（倒序索引遍历）
 	for i in range(_hosts_iter.size() - 1, -1, -1):
 		var host := _hosts_iter[i]
-		if host == null or bool(host.get("dead")):
+		var st: ElementalState = null
+		if typed_host_read and host is Enemy:
+			var en := host as Enemy
+			if not en.dead:
+				st = en.elemental
+		elif host != null and not bool(host.get("dead")) and host.get("elemental") is ElementalState:
+			st = host.get("elemental") as ElementalState
+		if st == null:
 			continue
-		var state: Variant = host.get("elemental")
-		if not (state is ElementalState):
-			continue
-		var st := state as ElementalState
 		var mask := 0
 		for j in range(1, st.gauges.size()):
 			if st.gauges[j] > 0.0:

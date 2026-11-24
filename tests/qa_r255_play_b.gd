@@ -19,6 +19,10 @@ var _el_prev := 0.0
 
 var _card_opens := 0
 var _card_was_open := false
+var _choice_box: Dictionary = {"n": 0}    # choice_made 发射次数（lambda 捕获是拷贝，须经容器累加）
+var _choice_seen := 0                     # 上次处理选卡窗时已看到的发射次数
+var _choice_cb := Callable()
+var _auto_bk := -1                       # 进探针前的挂机自动选择开关（-1 未备份）
 var _over := false
 var _wave_shot := {}
 var _records_bk: Dictionary = {}
@@ -43,6 +47,9 @@ func run(p_tree: SceneTree) -> void:
 		return
 	_menu = _gl.menu_screen
 	_records_bk = Meta.map_records.duplicate(true)
+	# 挂机自动选择强制关（内存直改不落盘，收尾还原）：探针自己点每一张卡，不吃测试档里的开关状态
+	_auto_bk = 1 if bool(Meta.settings("auto_select_on")) else 0
+	Meta._settings["auto_select_on"] = false
 	_blessing_bk = Meta.blessing_trait()
 
 	# ── 构造「上一关（寒霜冰原）困难已通」内存形态（不落盘）──
@@ -112,6 +119,9 @@ func run(p_tree: SceneTree) -> void:
 
 	# ── 步骤5：真实打 1-2 波 + 死亡/超时结算 ──
 	var wave_prev := 0
+	# 连升排队会同帧「关了再开」（is_open 没有 false 沿）——按 choice_made 发射次数认新窗
+	_choice_cb = func(_c: Array) -> void: _choice_box["n"] += 1
+	_gl.card_select_ui.choice_made.connect(_choice_cb)
 	while not _over:
 		await p_tree.process_frame
 		var st: int = _gl.state
@@ -130,11 +140,15 @@ func run(p_tree: SceneTree) -> void:
 			_wave_shot[2] = true
 			await _shot("困难魔域·战斗中 wave%d" % w)
 		if st == GameConst.GameStatus.LEVEL_UP:
+			_confirm_sublime()                 # 红卡大屏开着就真实点「确认」
 			var card_open: bool = _gl.card_select_ui.is_open
-			if card_open and not _card_was_open:
+			var choice_n: int = int(_choice_box["n"])
+			if card_open and (not _card_was_open or choice_n != _choice_seen):
 				_card_was_open = true
+				_choice_seen = choice_n
 				_card_opens += 1
-				await _shot("困难局选卡#%d" % _card_opens)   # 之后交给 auto_select_on
+				await _shot("困难局选卡#%d" % _card_opens)
+				_pick_card()
 			elif not card_open:
 				_card_was_open = false
 		if st == GameConst.GameStatus.GAME_OVER:
@@ -236,6 +250,37 @@ func _find_row_go_button(p_idx: String) -> Button:
 	return null
 
 
+func _confirm_sublime() -> void:
+	# R245 红卡大屏：选到红卡时不直通 PLAYING，先弹确认卡等玩家点「确认」；
+	# 挂机自动选择关着时没人点，探针会停到被杀
+	var sui = _gl.sublime_confirm_ui
+	if sui == null or not sui.is_open():
+		return
+	var cbtn: Button = _find_btn(sui, "SublimeConfirmButton")
+	if cbtn != null:
+		print("[B] 红卡大屏确认 → 点「确认」")
+		cbtn.pressed.emit()
+
+
+func _pick_card() -> void:
+	# 每个选卡窗都手动点稀有度最高的一张；不依赖挂机自动选择（测试档里该开关可能是关的）
+	var cands: Array = _gl.current_candidates
+	var btns: Array = _gl.card_select_ui.get("_buttons")
+	var best_i := -1
+	var best_r := -1
+	for i in range(cands.size()):
+		var c: Dictionary = cands[i]
+		if c.is_empty():
+			continue
+		var r := int(c.get("rarity", 0))
+		if r > best_r:
+			best_r = r
+			best_i = i
+	if best_i >= 0 and best_i < btns.size():
+		print("[B] 选卡#%d 手动点卡面[%d/%d]（r%d）" % [_card_opens, best_i + 1, cands.size(), best_r])
+		(btns[best_i] as Button).pressed.emit()
+
+
 func _find_btn(p_node: Node, p_name: String) -> Button:
 	if p_node is Button and p_node.name == p_name:
 		return p_node
@@ -256,6 +301,11 @@ func _shot(p_tag: String) -> void:
 
 
 func _restore_meta(p_had_key: bool) -> void:
+	if _auto_bk >= 0:
+		Meta._settings["auto_select_on"] = _auto_bk == 1
+		_auto_bk = -1
+	if _choice_cb.is_valid() and _gl != null and is_instance_valid(_gl.card_select_ui):
+		_gl.card_select_ui.choice_made.disconnect(_choice_cb)
 	# 真档保护：records 还原（构造键按备份回滚）+ 祝福记忆还原
 	Meta.map_records.clear()
 	for k in _records_bk:

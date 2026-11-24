@@ -71,6 +71,8 @@ func setup(p_deps: Dictionary) -> void:
 func reset_run() -> void:
 	# 重开清零（GameLoop._reset_run_state 调用；owned 清空 = 遗物每场重新获取）
 	owned.clear()
+	_effect_idx.clear()
+	_effect_idx_n = 0
 	xp_mult_factor = 1.0
 	extra_deal_cards = 0
 	curse_last_card = false
@@ -190,8 +192,226 @@ func elite_dmg_bonus(p_target: Node2D) -> float:
 	return float(data.params.get("mult", 1.0)) - 1.0
 
 
+# R301 B-T6c：命中时点乘区注入按预先建好的清单逐项算贡献（省去每次命中的持有表重查与逐项去重）。
+# owned 是公开数组、测试会直写：条数或逐件实例变了就重建清单；建成后原位改效果号/参数不跟踪（注册表件不改）。
+static var hit_plan: bool = true                # 回滚开关（false=每次直查，改前行为）
+const HIT_ELITE := 0
+const HIT_FRENZY := 1
+const HIT_TAP := 2
+const HIT_GLASS := 3
+const HIT_MOMENTUM := 4
+const HIT_GREED := 5
+const HIT_FAULTLESS := 6
+const HIT_VANGUARD := 7
+const HIT_CRIMSON := 8
+const HIT_WINDOW := 9
+const HIT_FOCUS := 10
+const HIT_TITHE := 11
+const HIT_RESONANT := 12
+const HIT_FX: Array[StringName] = [
+	&"REL_EF_ELITE_DMG", &"REL_EF_KILL_FRENZY", &"REL_EF_DOUBLE_TAP", &"REL_EF_GLASS",
+	&"REL_EF_BOUNCE_MOMENTUM", &"REL_EF_GREED_GOLD", &"REL_EF_FAULTLESS", &"REL_EF_VANGUARD",
+	&"REL_EF_CRIMSON_RUSH", &"REL_EF_ELITE_WINDOW", &"REL_EF_FOCUS_MARK", &"REL_EF_BLOOD_TITHE",
+	&"REL_EF_RESONANT",
+]
+const HIT_SEEN_MARK := -1                     # 「ctx 已有池名已记过」记号（池名不会是整数）
+var _hit_plan: Array[_HitEntry] = []          # 按注入顺序排好的持有项
+var _hit_plan_hash: int = 0                   # 清单对应的 owned 指纹（条数 + 逐件实例）
+
+
+class _HitEntry:
+	var kind: int = 0
+	var pool: StringName
+	var a: float = 0.0                          # 主参数：贡献 / 步长 / 血线阈值 / 概率 / 每层加成
+	var b: float = 0.0                          # 次参数：双重节拍贡献 / 贪婪步长 / 裂颅步长
+	var cap: int = 0                            # 层数或档数上限（精英项 = tag 掩码）
+	var min_c: float = 0.0                      # 入池门槛（直注项不设门槛）
+	var dedupe: bool = false                    # 入池前查 ctx 已有同名池
+	var pd: Dictionary = {}                     # 上次入池的池（贡献没变复用；入 ctx 后只读）
+
+	func pool_of(p_c: float) -> Dictionary:
+		if pd.is_empty() or float(pd["contrib"]) != p_c:
+			pd = {"pool_id": pool, "source_uid": 0, "contrib": p_c, "cap_pool": p_c, "priority": 0}
+		return pd
+
+
+func _hit_plan_rebuild() -> void:
+	_hit_plan.clear()
+	for fx: StringName in HIT_FX:
+		var data := _owned_effect(fx)
+		if data == null:
+			continue
+		var e := _hit_entry_make(fx, data)
+		if e != null:
+			_hit_plan.append(e)
+	_hit_plan_hash = owned.hash()                # 建完再记指纹：建项中途出错时不把残缺清单固化
+
+
+func _hit_entry_make(p_fx: StringName, p_data: RelicData) -> _HitEntry:
+	var p: Dictionary = p_data.params
+	var e := _HitEntry.new()
+	match p_fx:
+		&"REL_EF_ELITE_DMG":
+			var tag_list: Variant = p.get("tags", [])
+			if tag_list is Array:
+				for t in (tag_list as Array):
+					e.cap |= int(t)
+			e.a = float(p.get("mult", 1.0)) - 1.0
+			if e.cap == 0 or not (e.a > 0.0):    # NaN 不大于 0：与直查版的 `> 0.0` 门槛同判
+				return null                         # 恒不注入（无 tag 掩码 / 非加成）——不进清单
+			e.pool = StringName(String(p.get("pool", "elite_dmg")))
+			e.dedupe = true
+		&"REL_EF_KILL_FRENZY":
+			e.kind = HIT_FRENZY
+			e.pool = &"frenzy_dmg"
+			e.a = float(p.get("per_stack", 0.08))
+			if is_nan(e.a):
+				return null                         # 直查版门槛是 `> 0.0`：NaN 恒不过
+		&"REL_EF_DOUBLE_TAP":
+			e.kind = HIT_TAP
+			e.pool = &"double_tap"
+			e.a = float(p.get("chance", 0.15))
+			e.b = float(p.get("mult", 1.0))
+			e.min_c = -INF
+		&"REL_EF_GLASS":
+			e.kind = HIT_GLASS
+			e.pool = &"glass_dmg"
+			e.a = float(p.get("bonus", 0.4))
+			e.min_c = -INF
+		&"REL_EF_BOUNCE_MOMENTUM":
+			e.kind = HIT_MOMENTUM
+			e.pool = StringName(String(p.get("pool", "bounce_dmg")))
+			e.a = float(p.get("per_bounce_pct", 0.0))
+			e.cap = int(p.get("max_layers", 10))
+			if is_nan(e.a):
+				return null                         # 同狂热：NaN 恒不过 `> 0.0`
+			e.dedupe = true
+		&"REL_EF_GREED_GOLD":
+			e.kind = HIT_GREED
+			e.pool = StringName(String(p.get("pool", "greed_dmg")))
+			e.a = maxf(float(p.get("per_gold", 20.0)), 1.0)
+			e.b = float(p.get("step", 0.05))
+			e.cap = int(p.get("cap_steps", 10))
+		&"REL_EF_FAULTLESS":
+			e.kind = HIT_FAULTLESS
+			e.pool = StringName(String(p.get("pool", "faultless_dmg")))
+			e.a = float(p.get("step", 0.02))
+		&"REL_EF_VANGUARD":
+			e.kind = HIT_VANGUARD
+			e.pool = StringName(String(p.get("pool", "vanguard_dmg")))
+			e.a = maxf(float(p.get("mult", 2.0)) - 1.0, 0.0)
+		&"REL_EF_CRIMSON_RUSH":
+			e.kind = HIT_CRIMSON
+			e.pool = StringName(String(p.get("pool", "lowhp_dmg")))
+			e.a = float(p.get("pct", 0.5))
+			e.b = float(p.get("step", 0.30))
+		&"REL_EF_ELITE_WINDOW":
+			e.kind = HIT_WINDOW
+			e.pool = StringName(String(p.get("pool", "elite_window_dmg")))
+			e.a = float(p.get("step", 0.25))
+		&"REL_EF_FOCUS_MARK":
+			e.kind = HIT_FOCUS
+			e.pool = StringName(String(p.get("pool", "focus_dmg")))
+			e.a = float(p.get("step", 0.03))
+			e.cap = int(p.get("cap", 10))
+		&"REL_EF_BLOOD_TITHE":
+			e.kind = HIT_TITHE
+			e.pool = StringName(String(p.get("pool", "tithe_dmg")))
+			e.a = float(p.get("step", 0.15))
+		&"REL_EF_RESONANT":
+			e.kind = HIT_RESONANT
+			e.pool = StringName(String(p.get("pool", "resonant_dmg")))
+			e.a = float(p.get("step", 0.06))
+	if e.kind >= HIT_GREED:
+			e.dedupe = true                             # 无瑕及之后的项入池前都查 ctx 已有同名池
+	return e
+
+
 func inject_hit_mult_pools(p_ctx: DamageContext, p_target: Node2D) -> void:
 	# 命中时点独立乘区注入（WeaponBase/ProjectileBase ctx 构建期调用；A2 §1.8 独立乘区路径）
+	if p_ctx == null:
+		return
+	if not hit_plan:
+		_inject_hit_pools_scan(p_ctx, p_target)
+		return
+	if _hit_plan_hash != owned.hash():
+		_hit_plan_rebuild()
+	var t_valid: bool = p_target != null and is_instance_valid(p_target)
+	# GUILLOTINE uid 记忆：damage_resolved 载荷无 target 实体，命中时点捕获 uid → 引用
+	#（enemy_killed 池化归还后 is_instance_valid/uid 双校验自失效；容量护栏防回绕）
+	if p_target is Enemy and t_valid and not (p_target as Enemy).dead:
+		if _uid_target_refs.size() > 32:
+			_uid_target_refs.clear()
+		_uid_target_refs[int((p_target as Enemy).uid)] = p_target
+	var seen: Dictionary = {}                  # 本次调用已见的池名（头一项要去重时才记 ctx 已有的）
+	for e in _hit_plan:
+		var c := -INF                            # -INF = 本项不触发
+		match e.kind:
+			HIT_ELITE:
+				if t_valid and (int(p_target.get("tags")) & e.cap) != 0:
+					c = e.a
+			HIT_FRENZY:
+				if _frenzy_stacks > 0 and _frenzy_left > 0.0:
+					c = e.a * float(_frenzy_stacks)
+			HIT_TAP:
+				if rng.randf() < e.a:
+					c = e.b
+			HIT_GLASS:
+				c = e.a
+			HIT_MOMENTUM:
+				if p_ctx.bounce_count > 0:
+					c = e.a * float(mini(p_ctx.bounce_count, e.cap))
+			HIT_GREED:
+				if player != null and is_instance_valid(player):
+					c = e.b * float(mini(int(floor(float(player.get("gold")) / e.a)), e.cap))
+			HIT_FAULTLESS:
+				if _faultless_stacks > 0:
+					c = e.a * float(_faultless_stacks)
+			HIT_VANGUARD:
+				if t_valid:
+					var v_max: float = p_target.get("max_hp")
+					if v_max > 0.0 and float(p_target.get("hp")) >= v_max:
+						c = e.a
+			HIT_CRIMSON:
+				if p_ctx.player_hp_pct > 0.0 and p_ctx.player_hp_pct < e.a:
+					c = e.b
+			HIT_WINDOW:
+				if _elite_window_left > 0.0:
+					c = e.a
+			HIT_FOCUS:
+				if t_valid:
+					var iid := p_target.get_instance_id()
+					if _mark_target_iid == iid:
+						_mark_steps = mini(_mark_steps + 1, e.cap)
+					else:
+						_mark_target_iid = iid
+						_mark_steps = 1
+					c = e.a * float(_mark_steps)
+			HIT_TITHE:
+				if _tithe_paid_wave:
+					c = e.a
+			HIT_RESONANT:
+				if _resonant_stacks > 0 and _resonant_left > 0.0:
+					c = e.a * float(_resonant_stacks)
+		if c <= e.min_c:
+			continue
+		if e.dedupe:
+			if not seen.has(HIT_SEEN_MARK):
+				_hit_seen_build(p_ctx, seen)
+			if seen.has(e.pool):
+				continue
+		seen[e.pool] = true
+		p_ctx.mult_pools.append(e.pool_of(c))
+
+
+func _hit_seen_build(p_ctx: DamageContext, p_seen: Dictionary) -> void:
+	p_seen[HIT_SEEN_MARK] = true
+	for pool in p_ctx.mult_pools:
+		p_seen[pool.get("pool_id", "")] = true
+
+
+func _inject_hit_pools_scan(p_ctx: DamageContext, p_target: Node2D) -> void:
+	# 命中时点独立乘区注入的逐项直查版（回滚开关 hit_plan=false 时走）
 	if p_ctx == null:
 		return
 	var elite_data := _owned_effect(&"REL_EF_ELITE_DMG")
@@ -358,7 +578,38 @@ func _weapon_by_uid(p_uid: int) -> WeaponBase:
 	return null
 
 
+# R301 B-T6b：_owned_effect 由线性扫改索引（命中链每次构建 ctx 要查十余次）。owned 是公开数组、
+# 测试会直写：条数或命中项对不上就重扫。
+static var effect_idx: bool = true                # 回滚开关（false=线性扫，改前行为）
+var _effect_idx: Dictionary = {}                  # effect_id → [owned 下标, RelicData]（首个为准）
+var _effect_idx_n: int = 0                        # 索引已覆盖的 owned 条数
+
+
 func _owned_effect(p_effect_id: StringName) -> RelicData:
+	if not effect_idx:
+		return _owned_effect_scan(p_effect_id)
+	if _effect_idx_n != owned.size():
+		if owned.size() < _effect_idx_n:
+			_effect_idx.clear()
+			_effect_idx_n = 0
+		while _effect_idx_n < owned.size():
+			var added: RelicData = owned[_effect_idx_n]
+			if not _effect_idx.has(added.effect_id):
+				_effect_idx[added.effect_id] = [_effect_idx_n, added]
+			_effect_idx_n += 1
+	var hit: Variant = _effect_idx.get(p_effect_id)
+	if hit == null:
+		return null
+	var e: Array = hit
+	var data: RelicData = e[1]
+	if owned[int(e[0])] != data or data.effect_id != p_effect_id:
+		_effect_idx.clear()
+		_effect_idx_n = 0
+		return _owned_effect(p_effect_id)
+	return data
+
+
+func _owned_effect_scan(p_effect_id: StringName) -> RelicData:
 	for data in owned:
 		if data.effect_id == p_effect_id:
 			return data
@@ -646,7 +897,7 @@ var _dmg_pending: Array[DamageResult] = []   # 关门帧暂存队列（开门帧
 func _dmg_half_freq() -> bool:
 	if dmg_half_freq_override >= 0:
 		return dmg_half_freq_override == 1
-	return OS.has_feature("mobile")
+	return GameConfig.is_mobile()
 
 
 func _on_damage_resolved(p_result: DamageResult) -> void:
@@ -667,13 +918,38 @@ func _on_damage_resolved(p_result: DamageResult) -> void:
 	_process_damage_resolved(p_result)
 
 
+# R301 B-T6：damage_resolved 三守卫缓存（_listens × owned 线性扫 → 三 bool）。owned 是公开
+# 数组（测试/存档读口可直写）——按 owned.size() 对账，不符即重算。
+static var dmg_guard_cache: bool = true        # 回滚开关（false=每次 _listens 直查，改前行为）
+var _dmg_listen_n: int = 0                     # 缓存建立时的 owned.size()
+var _l_crit_chain: bool = false                # = _listens(REL_EF_CRIT_CHAIN, damage_resolved)
+var _l_crit_lifesteal: bool = false            # = _listens(REL_EF_CRIT_LIFESTEAL, damage_resolved)
+var _l_guillotine: bool = false                # = _listens(REL_EF_GUILLOTINE, damage_resolved)
+
+
 func _process_damage_resolved(p_result: DamageResult) -> void:
 	# REL_CRIT_CHAIN 暴击重置冷却（15%）+ TROPHY/MOMENTUM 遥测（实际乘区在命中时点注入）
 	# R66：内部冷却 30s——触发成功后 30s 内不再掷骰（用户反馈「逆天」：高暴击多段
 	# 构筑下近乎连续重置角色技能/武器冷却）
 	if p_result == null:
 		return
-	if _listens(&"REL_EF_CRIT_CHAIN", &"damage_resolved") and p_result.is_crit:
+	var has_chain: bool
+	var has_lifesteal: bool
+	var has_guillotine: bool
+	if dmg_guard_cache:
+		if _dmg_listen_n != owned.size():
+			_dmg_listen_n = owned.size()
+			_l_crit_chain = _listens(&"REL_EF_CRIT_CHAIN", &"damage_resolved")
+			_l_crit_lifesteal = _listens(&"REL_EF_CRIT_LIFESTEAL", &"damage_resolved")
+			_l_guillotine = _listens(&"REL_EF_GUILLOTINE", &"damage_resolved")
+		has_chain = _l_crit_chain
+		has_lifesteal = _l_crit_lifesteal
+		has_guillotine = _l_guillotine
+	else:
+		has_chain = _listens(&"REL_EF_CRIT_CHAIN", &"damage_resolved")
+		has_lifesteal = _listens(&"REL_EF_CRIT_LIFESTEAL", &"damage_resolved")
+		has_guillotine = _listens(&"REL_EF_GUILLOTINE", &"damage_resolved")
+	if has_chain and p_result.is_crit:
 		var chance := float(_effect_param(&"REL_EF_CRIT_CHAIN", "chance", 0.15))
 		if _crit_chain_cd_left <= 0.0 and rng.randf() < chance:
 			# R15b（用户裁定）：暴击谐振的重置对象 = **角色技能冷却**（120s 大招——
@@ -692,7 +968,8 @@ func _process_damage_resolved(p_result: DamageResult) -> void:
 			DebugStats.count(&"relic_crit_chain")
 	# R72 汲血刻印：暴击回血（内冷——高暴击多段构筑不无限奶；R297 无敌链收紧
 	# 0.6→1.5s：≈3.3%/s→1.3%/s 回复速率）
-	if _listens(&"REL_EF_CRIT_LIFESTEAL", &"damage_resolved") and p_result.is_crit 			and _lifesteal_cd_left <= 0.0 and player != null and is_instance_valid(player):
+	if has_lifesteal and p_result.is_crit \
+			and _lifesteal_cd_left <= 0.0 and player != null and is_instance_valid(player):
 		_lifesteal_cd_left = float(_effect_param(&"REL_EF_CRIT_LIFESTEAL", "icd", 1.5))
 		var heal_pct := float(_effect_param(&"REL_EF_CRIT_LIFESTEAL", "heal_pct_max_hp", 0.02))
 		var mhp2: float = player.get("max_hp")
@@ -703,7 +980,7 @@ func _process_damage_resolved(p_result: DamageResult) -> void:
 		momentum_hits += 1
 	# R252 断头台协议：结算（落血）后查目标血线 < 阈值 → 处决（apply_damage 走死亡
 	# 管线唯一入口；已死/顺延占位结果短路；精英 12% / 首领 6% 双阈值）
-	if _listens(&"REL_EF_GUILLOTINE", &"damage_resolved") and not p_result.deferred_merge \
+	if has_guillotine and not p_result.deferred_merge \
 			and not p_result.killed and p_result.target_uid != 0:
 		var gtarget := _enemy_by_uid(p_result.target_uid)
 		if gtarget != null and ((gtarget as Enemy).is_boss() or (gtarget as Enemy).is_elite()):

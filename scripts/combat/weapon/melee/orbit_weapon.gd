@@ -64,8 +64,14 @@ const ORBIT_STYLE_BASE := {                   # 环绕形态主乘区基准（�
 # 二cx#2 W13 cleave 交战门外圈：有效半径 ×1.15（「范围内（或者范围外指定距离）」——
 # 敌头探进外圈即视为靠近，挥砍窗 0.34s 内走近敌自然入判定圈；只认圈外 = 永不空挥）
 const CLEAVE_ENGAGE_MULT := 1.15
+# R301：宿主绘制节点与烘焙缓存（不声明 class_name 的脚本——路径直引纪律）
+const MeleeBake := preload("res://scripts/render/melee_bake.gd")
+const MeleeLayer := preload("res://scripts/render/melee_batch_layer.gd")
+const BAKE_BODY_SLOTS := 16                   # 宿主绘制节点里的本体刀窗槽数（超出走即时绘制）
 
 var orbit_field: OrbitField = null            # 环绕力场实体（单武器常驻单例）
+var _melee_layer: Node2D = null               # R301 宿主绘制节点（挥斩窗实例）
+var _bake_hint = null                         # R301 同宿主任一在用图集格集合（新键未就绪时沿用）
 var arc_slash: ArcSlash = null                # 周期挥斩实体槽 0（兼容观测口；多刀 = _slash_pool）
 var _slash_pool: Array[ArcSlash] = []         # R65：多刀各自开弧的挥斩实例池
 var orbs_bonus: int = 0                       # 谐振轨道词条加成（MEC_ORBIT_LINK）
@@ -79,6 +85,14 @@ var _guard_buf: Array[Node2D] = []            # R294：警戒弧候选拷贝缓�
                                               # query_arc 内部共享缓冲不得裸持）
 # R243 §4.3 幻影斩计时队列（[{left: float, facing: float}]——轻量数组仿 _pulse_left）
 var _phantom_queue: Array[Dictionary] = []
+var _child_free: Array[ArcSlash] = []         # R301：每宿主子斩槽池空闲栈（ArcSlash._open_child_slash 取/回）
+var _child_made: int = 0                      # R301：本宿主已建子斩槽数（上限 ArcSlash.child_slot_max()）
+# R301 A-T7：级联共享候选（同心窗共用一次圆扫，ArcSlash._cascade_query 读写；_cascade_fresh 每拍入口清）
+var _cascade_cands: Array[Node2D] = []
+var _cascade_center: Vector2 = Vector2.INF
+var _cascade_radius: float = 0.0
+var _cascade_frame: int = -1
+var _cascade_fresh: bool = false
 
 
 func setup(p_data: WeaponData, p_player: Node2D, p_deps: Dictionary) -> void:
@@ -92,6 +106,20 @@ func setup(p_data: WeaponData, p_player: Node2D, p_deps: Dictionary) -> void:
 	_guard_left = 0.0                           # R243 cleave 警戒弧起表（首拍即检查）
 	_guard_facing = AIM_FALLBACK.angle()
 	_phantom_queue.clear()
+	# R301：每宿主子斩槽池随宿主重铺清空（在树池槽一并释放）
+	_child_free.clear()
+	_child_made = 0
+	_cascade_fresh = false
+	var pooled: Array[ArcSlash] = []
+	for c in get_children():
+		if c is ArcSlash and (c as ArcSlash)._pool_host == self:
+			pooled.append(c)
+	for c in pooled:
+		if is_instance_valid(c) and c.get_parent() == self:
+			remove_child(c)
+			c.free()
+	_bake_hint = null
+	_bake_sync()
 
 
 func has_target_now() -> bool:
@@ -188,6 +216,7 @@ func level_up() -> void:
 	# 升级后重铺力场（R19：angular_speed/orbit_radius/orb_r 逐级成长即时生效）
 	super.level_up()
 	refresh_orbit_field()
+	_bake_sync()
 
 
 func attach_trait(p_trait: TraitData) -> bool:
@@ -199,6 +228,8 @@ func attach_trait(p_trait: TraitData) -> bool:
 			or p_trait.params.has("knife_scale") or p_trait.id == &"MEC_ORBIT_LINK" \
 			or p_trait.pool_id == &"add_range"):
 		refresh_orbit_field()
+	if ok:
+		_bake_sync()
 	return ok
 
 
@@ -219,6 +250,7 @@ func _on_tick_post(p_game_delta: float) -> void:
 	# 常驻实体推进（力场公转/追击 AI + 挥斩窗口判定；宿主位置驱动）
 	# R65：W9 常驻刀体（无敌人也可见——环绕待机）；挥斩窗口自持中心（刀位），不再随宿主
 	# R243 §2.5-6：W13 cleave 待机期警戒弧（0.1s 节拍正面 90° 概率挡弹）+ 幻影斩计时
+	_cascade_fresh = false                        # R301 A-T7：上拍的共享候选作废
 	if _is_cleave_mode():
 		_tick_guard_arc(p_game_delta)
 		_tick_phantom_slashes(p_game_delta)
@@ -597,6 +629,7 @@ func _ensure_slash_instance() -> ArcSlash:
 	# R243 §7.2：spawn 参数集统一 _slash_spawn_params（质变重铺 _respawn_slash_pool 同源）。
 	var slash := ArcSlash.new()
 	slash.name = "ArcSlash%d" % _slash_pool.size()
+	slash._inst_slot = _slash_pool.size() if _slash_pool.size() < BAKE_BODY_SLOTS else -1
 	add_child(slash)
 	slash.weapon = self
 	slash.enemy_grid = enemy_grid
@@ -648,6 +681,35 @@ func _on_transcend() -> void:
 	# 6.5/半径 ×1.1 即时生效）；W9/W13 = 挥斩池槽重铺（弧角/击退/贴图差/回斩键）。
 	refresh_orbit_field()
 	_respawn_slash_pool()
+	_bake_sync()
+
+
+func melee_layer() -> Node2D:
+	# R301 宿主绘制节点（懒建；烘焙自动条件不成立时恒 null = 零成本）。z_index 与 ArcSlash 同层。
+	if _melee_layer == null or not is_instance_valid(_melee_layer):
+		if not MeleeBake.bake_on():
+			return null
+		var slots: int = BAKE_BODY_SLOTS + ArcSlash.child_slot_max()
+		_melee_layer = MeleeLayer.new()
+		_melee_layer.name = "MeleeLayer"
+		_melee_layer.z_index = 5
+		add_child(_melee_layer)
+		_melee_layer.setup(slots * ArcSlash.PART_COUNT, &"arc", slots)
+	return _melee_layer
+
+
+func _bake_sync() -> void:
+	# R301：按当前参数登记本宿主（含自身作为僚机副本时）会用的烘焙键——开战前/选卡停顿期烘好。
+	# 借一把不入树的探针刀算键（挥斩池可能还没建）。
+	if not MeleeBake.bake_on() or data == null:
+		return
+	melee_layer()
+	var probe := ArcSlash.new()
+	probe.weapon = self
+	probe.spawn(_slash_spawn_params())
+	probe.bake_register(effective_slash_radius())
+	probe.weapon = null
+	probe.free()
 
 
 func _slash_knockback_snapshot() -> float:

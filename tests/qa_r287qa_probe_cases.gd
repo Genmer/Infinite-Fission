@@ -29,7 +29,7 @@ const TAIL_PATTERN := "命µs(\\d+) 提µs(\\d+) 灭µs(\\d+) 回µs(\\d+) ipµs
 # R293 刀C 续迁：再并入行尾 drawcallsN 键（Performance.RENDER_TOTAL_DRAW_CALLS_IN_
 # FRAME 末帧直读——合批生效真机自证键；追加在 弹拒N 之后、尖峰段之前——同 qa_r228
 # 第 12 次迁移协议；headless 无渲染恒 0）
-const R289_PATTERN := "^ 武1µs(\\d+) 武2µs(\\d+) 武3µs(\\d+) 武4µs(\\d+) 武5µs(\\d+) 武6µs(\\d+) 武7µs(\\d+) 武8µs(\\d+) 武9µs(\\d+) 副武µs(\\d+) 深(\\d+) 武跳(\\d+) 弹拒(\\d+) drawcalls(\\d+)"
+const R289_PATTERN := "^ 武1µs(\\d+) 武2µs(\\d+) 武3µs(\\d+) 武4µs(\\d+) 武5µs(\\d+) 武6µs(\\d+) 武7µs(\\d+) 武8µs(\\d+) 武9µs(\\d+) 副武µs(\\d+) 深(\\d+) 武跳(\\d+) 弹拒(\\d+) drawcalls(\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?"
 
 var tree: SceneTree
 var _gl: GameLoop = null
@@ -42,6 +42,9 @@ var _settle_n: int = 0
 var _metric_connected: bool = false
 var _tail_re: RegEx
 var _r289_re: RegEx
+var _r301_re: RegEx
+# R301 续迁：行尾再并入包 C 八键段（载/刀窗/砍/跳字N/跳活/排N/绘分/加首——drawcalls 之后、尖峰之前）
+const R301_TAIL_PATTERN := "^ 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+"
 
 
 func run(p_tree: SceneTree) -> void:
@@ -56,6 +59,11 @@ func run(p_tree: SceneTree) -> void:
 	var cerr289 := _r289_re.compile(R289_PATTERN)
 	if cerr289 != OK:
 		print("FAIL | R289 续段正则编译失败：%s" % str(cerr289))
+		_fail += 1
+	_r301_re = RegEx.new()
+	var cerr301 := _r301_re.compile(R301_TAIL_PATTERN)
+	if cerr301 != OK:
+		print("FAIL | R301 续段正则编译失败：%s" % str(cerr301))
 		_fail += 1
 	_saved_settings = Meta._settings.duplicate()      # 入口快照（收尾还原——磁盘不留测试痕）
 	_boot()
@@ -236,7 +244,10 @@ func _f_line_format() -> void:
 	var rest_after289 := rest
 	if m289 != null:
 		rest_after289 = rest.substr(m289.get_end())
-	_check("F2 位序：十五键段起点在 渲峰ms 之后；段尾后仅允许 R289 十三键续段 + R293 drawcallsN + 尖峰 标记或行尾",
+	var m301 := _r301_re.search(rest_after289)     # R301 八键续段（可选）
+	if m301 != null and m301.get_start() == 0:
+		rest_after289 = rest_after289.substr(m301.get_end())
+	_check("F2 位序：十五键段起点在 渲峰ms 之后；段尾后仅允许 R289 十三键续段 + R293 drawcallsN + R301 八键续段 + 尖峰 标记或行尾",
 		i_peak >= 0 and m.get_start() > i_peak and m289 != null
 			and (rest_after289.is_empty() or rest_after289.begins_with(" 尖峰")),
 		"渲峰ms@%d 段起@%d 段后残='%s' 289残='%s'" % [i_peak, m.get_start(),

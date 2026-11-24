@@ -21,7 +21,7 @@ static func enabled(p_window: Window) -> bool:
 	# 守卫：mobile 平台或全屏窗口才读真值；其余（桌面窗口化/headless）恒零=无 inset
 	if p_window == null:
 		return false
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		return true
 	var mode := p_window.get_mode()
 	return mode == Window.MODE_FULLSCREEN or mode == Window.MODE_EXCLUSIVE_FULLSCREEN

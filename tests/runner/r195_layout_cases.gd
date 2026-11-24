@@ -752,7 +752,7 @@ func _test_safe_area_contract() -> void:
 	# ⑥ 源级 grep：helper 含守卫/换算/钳零/延迟读/重读信号（契约五件套在册）
 	var helper_src := _read_source("res://scripts/ui/safe_area_helper.gd")
 	_check("safe⑥：helper 源级守卫（mobile + 全屏模式）",
-		helper_src.contains("OS.has_feature(\"mobile\")")
+		helper_src.contains("GameConfig.is_mobile()")
 		and helper_src.contains("MODE_FULLSCREEN")
 		and helper_src.contains("MODE_EXCLUSIVE_FULLSCREEN"))
 	_check("safe⑦：helper 源级换算+钳零（affine_inverse × Rect2 + maxf）",

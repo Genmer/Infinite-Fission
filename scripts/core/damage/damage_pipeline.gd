@@ -532,7 +532,7 @@ var _bag_pool: Array[Dictionary] = []          # 袋对象池（冲刷/丢弃还
 static func _settle_cap_now() -> int:
 	# 预算帽解析（每帧一次于 begin_frame；resolve 逐命中直读——门参数会话内短窗稳定，
 	# 逐命中重读保证 tier 档变即时生效）。-3=无头测试的「模拟真机」哨兵：跳过
-	# OS.has_feature("mobile") 检查直入 tier 映射（tier_override 注入即生效）——
+	# GameConfig.is_mobile() 检查直入 tier 映射（tier_override 注入即生效）——
 	# 自动门真机语义与测试口径共用同一条映射分支。
 	if settle_budget_override >= 0:
 		return settle_budget_override
@@ -541,7 +541,7 @@ static func _settle_cap_now() -> int:
 	if settle_budget_override == -4:
 		return 0                            # R225 全弃档：预算恒 0（resolve 层已拦截
 		                                    # 全部提交，此处兜底——冲刷/帧末维护零扰动）
-	if settle_budget_override != -3 and not OS.has_feature("mobile"):
+	if settle_budget_override != -3 and not GameConfig.is_mobile():
 		return 0
 	if not PerfGovernor.frame_priority():
 		return 0

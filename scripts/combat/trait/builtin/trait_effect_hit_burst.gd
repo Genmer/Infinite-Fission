@@ -10,6 +10,24 @@ extends TraitEffect
 
 const BURST_RADIUS_DEFAULT := 80.0           # 迸裂半径缺省 px（.tres params.radius 可覆写）
 
+static var burst_dedupe_override: int = -1    # R301 A-T8 回退开关：-1 自动 / 0 关 / 1 开
+static var dropped_dupe: int = 0              # R301 A-T8 自证口：同帧同武器同目标被跳过的候选数
+static var _dedup_weapon: int = 0             # 去重集合归属：武器 uid 与帧号任一变化即清空
+static var _dedup_frame: int = 0
+static var _dedup_targets: Dictionary = {}
+static var burst_max_targets_override: int = -1   # R301 测量注入口：同武器同帧迸裂最多真结算几个目标；-1 = 不限（现行）
+static var _cap_weapon: int = 0                # 上限计数归属：武器 uid 与帧号任一变化即清零
+static var _cap_frame: int = 0
+static var _cap_settled: int = 0
+
+
+static func dedupe_on() -> bool:
+	if burst_dedupe_override == 0:
+		return false
+	if burst_dedupe_override == 1:
+		return true
+	return GameConfig.is_mobile() and PerfGovernor.weapon_lod_on()
+
 
 func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 	if p_ctx.event != GameConst.TraitEvent.ON_HIT:
@@ -37,24 +55,53 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 	var pipeline: RefCounted = p_ctx.weapon.damage_pipeline
 	if pipeline == null or not pipeline.has_method(&"resolve"):
 		return
+	var atk := maxf(p_ctx.damage_ctx.base_atk * ratio, 0.0)
+	# R301 A-T8：同帧同武器同目标的重复提交，管线幂等闸本来就折返——这里提前跳过，不建
+	# 结算上下文。只对真件管线开（桩管线未必有幂等闸）；base_atk 非有限值时管线先走入口
+	# 防御、到不了幂等闸，不去重。
+	var dedup := pipeline is DamagePipeline and is_finite(atk) and dedupe_on()
+	if dedup and (_dedup_weapon != p_ctx.weapon.uid or _dedup_frame != GameConfig.frame_stamp):
+		_dedup_weapon = p_ctx.weapon.uid
+		_dedup_frame = GameConfig.frame_stamp
+		_dedup_targets.clear()
+	# 上限按「同武器同帧」跨迸裂调用累计（一次命中可挂多道迸裂词条，按单次调用计数
+	# 会让总上限翻倍）；去重跳过的候选不算真结算、不占上限
+	if burst_max_targets_override >= 0 \
+			and (_cap_weapon != p_ctx.weapon.uid or _cap_frame != GameConfig.frame_stamp):
+		_cap_weapon = p_ctx.weapon.uid
+		_cap_frame = GameConfig.frame_stamp
+		_cap_settled = 0
+	var _cands: Array[Node2D] = grid.query_circle(pos, radius)
 	var settled := 0
-	for cand in grid.query_circle(pos, radius):
+	var skipped := 0
+	for cand in _cands:
 		if cand == null or cand == exclude or bool(cand.get("dead")):
 			continue
 		var hr: Variant = cand.get("hitbox_r")
 		var reach := radius + (float(hr) if hr != null else 0.0)
 		if (cand as Node2D).global_position.distance_to(pos) > reach:
 			continue
+		var uid := int(cand.get("uid"))
+		if dedup and _dedup_targets.has(uid):
+			skipped += 1
+			dropped_dupe += 1
+			(pipeline as DamagePipeline).count_stat("dropped_dupe")
+			continue
+		if burst_max_targets_override >= 0 and _cap_settled >= burst_max_targets_override:
+			break
 		var ctx := DamageContext.make()
 		ctx.source_uid = p_ctx.weapon.uid
 		ctx.target = cand
-		ctx.target_uid = int(cand.get("uid"))
+		ctx.target_uid = uid
 		ctx.frame_stamp = GameConfig.frame_stamp
-		ctx.base_atk = maxf(p_ctx.damage_ctx.base_atk * ratio, 0.0)
+		ctx.base_atk = atk
 		ctx.element = GameConst.Element.KIN
 		ctx.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
 		ctx.pos = (cand as Node2D).global_position
+		if dedup:
+			_dedup_targets[uid] = true
 		pipeline.call(&"resolve", ctx)        # 步骤 9b 内部落血（见头注释通道说明）
 		settled += 1
-	if settled > 0:
+		_cap_settled += 1
+	if settled + skipped > 0:
 		DebugStats.count(&"hit_burst_triggered")

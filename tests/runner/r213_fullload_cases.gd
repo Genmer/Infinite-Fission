@@ -107,7 +107,7 @@ func _test_1_gate_truth_and_override() -> void:
 	var enemy_src := src.get_as_text() if src != null else ""
 	src.close()
 	_check("真值门源级锚（mobile ∧ live_count ≥ 门限——headless 不可注入 mobile 特性）",
-		enemy_src.contains("OS.has_feature(\"mobile\") and live_count >= FULLLOAD_ENEMY_MIN"),
+		enemy_src.contains("GameConfig.is_mobile() and live_count >= FULLLOAD_ENEMY_MIN"),
 		"缺真值判据")
 	_check("评审#2 滞回结构在位（开 ≥80 / 关 <72 + 锁存态——防 79/80 震荡闪烁）",
 		enemy_src.contains("FULLLOAD_ENEMY_RELEASE") and enemy_src.contains("_fullload_latched")

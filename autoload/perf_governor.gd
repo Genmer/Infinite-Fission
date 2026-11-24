@@ -96,14 +96,27 @@ static func boost_diag_state() -> int:
 # 门×2（projectile_base）。boost 关 → deep_load 恒 false（关态/桌面/headless 逐位不变承重墙）。
 static var deep_override: int = -1            # 测试注入口（-1 真值 / 0 强关 / 1 强开）
 static var _deep_active: bool = false         # 滞回闩真值（GameLoop 唯一写点）
+static var load_tier_override: int = -1       # R301 测试注入口：-1 不钉 / 0..3 钉降载档位
+static var _load_tier: int = 0                # R301 分级调速器写入的降载档位（0 无 / 1 武器隔步 / 2 深载 / 3 隐藏残影）
+
+
+static func load_tier() -> int:
+	# R301 降载档位读口。调速器未接管时（_load_tier 恒 0）仍取既有深载闩，旧读口行为不变。
+	if not boost_mode():
+		return 0
+	if load_tier_override >= 0:
+		return load_tier_override
+	if deep_override >= 0:
+		return 2 if deep_override == 1 else 0
+	return maxi(_load_tier, 2 if _deep_active else 0)
+
+
+static func visual_trim_on() -> bool:
+	return load_tier() >= 3
 
 
 static func deep_load() -> bool:
-	if not boost_mode():
-		return false
-	if deep_override >= 0:
-		return deep_override == 1
-	return _deep_active
+	return load_tier() >= 2
 
 
 static func deep_active() -> bool:
@@ -115,8 +128,160 @@ static func set_deep_active(p_on: bool) -> void:
 
 
 static func weapon_lod_on() -> bool:
-	# R289 A：武器侧隔帧节流门（与 B/C 同源 deep_load——单谓词防半回退态）
-	return deep_load()
+	# R289 A：武器侧隔帧节流门（与 B/C 同源——单谓词防半回退态）；R301 起僚机副本四分频落在档位 1
+	return load_tier() >= 1
+
+
+# ── R301 分级调速器（仅手机；GameLoop._update_deep_load_at 战斗态喂入） ─────────
+# 升档要看两个信号：真机上步冲刷耗时与墙钟帧间隔都大；探针的忙等注入落在冲刷哨兵之后
+# （只进帧间隔），只看任何一个都会漏掉一侧。计时全按喂入的 dt（游戏时间）——僚机副本
+# 持续 10 s 是游戏时间，最小驻留同口径才能保证副本期内不来回切换。
+const LADDER_WINDOW_S := 0.25                 # 窗长（窗内取均值）
+const LADDER_CALM_W := 12                     # 降档条件连续窗数（3 s）
+const LADDER_DWELL_MIN_W := 32                # 最小驻留窗数（8 s）
+const LADDER_DWELL_MAX_W := 240               # 观察窗回退后翻倍的上限（60 s）
+const LADDER_OBSERVE_W := 4                   # 降档后观察窗（1 s）
+const LADDER_EPS_MS := 1.0e-6                 # 阈值比较容差（纳秒级——均值除法的舍入不让等号翻向）
+static var ladder_busy_up_ms: float = 12.0    # 升档：窗均步冲刷耗时 >
+static var ladder_gap_up_ms: float = 17.5     # 升档：窗均墙钟帧间隔 >
+static var ladder_busy_jump2_ms: float = 24.0  # 热连首窗 > → 至少到 2
+static var ladder_gap_jump2_ms: float = 35.0
+static var ladder_busy_jump3_ms: float = 40.0  # 热连首窗 > → 直接到 3
+static var ladder_gap_jump3_ms: float = 70.0
+static var ladder_busy_down1_ms: float = 8.5   # 降档 1 → 0：窗均步冲刷耗时 <
+static var ladder_busy_down2_ms: float = 7.0   # 降档 2 → 1：窗均步冲刷耗时 <（另加场地安静）
+static var ladder_gap_down_ms: float = 16.9   # 降档：窗均墙钟帧间隔 ≤
+static var ladder_override: int = -1          # -1 自动 / 0 关（手机回现行 fps 闩）
+static var load_tier_changes: int = 0         # 档变计数（notify_new_run 清位不计）
+static var _lad_win_t: float = 0.0
+static var _lad_win_n: int = 0
+static var _lad_busy_sum: float = 0.0
+static var _lad_gap_sum: float = 0.0
+static var _lad_gap_n: int = 0
+static var _lad_hot: bool = false             # 上一窗满足升档条件（首窗跳档只看热连的第一窗）
+static var _lad_dwell_w: int = 0
+static var _lad_dwell_need_w: int = LADDER_DWELL_MIN_W
+static var _lad_calm_w: int = 0
+static var _lad_observe_w: int = 0
+
+
+static func ladder_on() -> bool:
+	# 调速器是否接管手机分支（平台门唯一真源 GameConfig.is_mobile()；非手机恒走现行 fps 闩）
+	return ladder_override != 0 and GameConfig.is_mobile()
+
+
+static func ladder_feed(p_dt: float, p_busy_ms: float, p_interval_ms: float, p_quiet: bool) -> int:
+	# 帧间隔 < 0 = 无样本（只判步冲刷耗时；降档条件不成立）。注入口生效期间不运行、状态冻结。
+	# 窗均值按帧等权（手机每帧至多一个物理步）——阈值等号要逐位可比，不做 dt 加权。
+	if deep_override >= 0 or load_tier_override >= 0:
+		return _load_tier
+	_lad_win_t += clampf(p_dt, 0.0, 0.1)
+	_lad_win_n += 1
+	_lad_busy_sum += p_busy_ms
+	if p_interval_ms >= 0.0:
+		_lad_gap_sum += p_interval_ms
+		_lad_gap_n += 1
+	if _lad_win_t < LADDER_WINDOW_S - 1.0e-4:
+		return _load_tier
+	var busy := _lad_busy_sum / float(_lad_win_n)
+	var gap := (_lad_gap_sum / float(_lad_gap_n)) if _lad_gap_n > 0 else -1.0
+	_lad_win_t = 0.0
+	_lad_win_n = 0
+	_lad_busy_sum = 0.0
+	_lad_gap_sum = 0.0
+	_lad_gap_n = 0
+	if busy > ladder_busy_up_ms + LADDER_EPS_MS \
+			or (gap >= 0.0 and gap > ladder_gap_up_ms + LADDER_EPS_MS):
+		_lad_close_hot(busy, gap)
+	else:
+		_lad_close_calm(busy, gap, p_quiet)
+	return _load_tier
+
+
+static func ladder_reset() -> void:
+	# 新局 / 保帧关 / 菜单·结算·启动 清位。读口取档位与深载闩的较大值——只清一侧会残留。
+	if _load_tier != 0:
+		_deep_active = false
+	_load_tier = 0
+	_lad_win_t = 0.0
+	_lad_win_n = 0
+	_lad_busy_sum = 0.0
+	_lad_gap_sum = 0.0
+	_lad_gap_n = 0
+	_lad_hot = false
+	_lad_dwell_w = 0
+	_lad_dwell_need_w = LADDER_DWELL_MIN_W
+	_lad_calm_w = 0
+	_lad_observe_w = 0
+
+
+static func ladder_debug() -> Dictionary:
+	return {
+		"tier": _load_tier,
+		"dwell_w": _lad_dwell_w,
+		"dwell_need_w": _lad_dwell_need_w,
+		"calm_w": _lad_calm_w,
+		"observe_w": _lad_observe_w,
+		"hot": _lad_hot,
+	}
+
+
+static func _lad_close_hot(p_busy: float, p_gap: float) -> void:
+	var target := _load_tier + 1
+	if not _lad_hot:
+		if p_busy > ladder_busy_jump2_ms + LADDER_EPS_MS \
+				or p_gap > ladder_gap_jump2_ms + LADDER_EPS_MS:
+			target = maxi(target, 2)
+		if p_busy > ladder_busy_jump3_ms + LADDER_EPS_MS \
+				or p_gap > ladder_gap_jump3_ms + LADDER_EPS_MS:
+			target = 3
+	if _lad_observe_w > 0:
+		# 降档后观察窗内升档条件再现 = 降档过早
+		_lad_dwell_need_w = mini(_lad_dwell_need_w * 2, LADDER_DWELL_MAX_W)
+	_lad_hot = true
+	_lad_calm_w = 0
+	var before := _load_tier
+	_lad_write(mini(target, 3))
+	if before == _load_tier:
+		_lad_dwell_w += 1                 # 已在 3 档：驻留照计（从最近一次档变起算）
+
+
+static func _lad_close_calm(p_busy: float, p_gap: float, p_quiet: bool) -> void:
+	_lad_hot = false
+	if _load_tier == 0:
+		return
+	if _lad_dwell_w >= _lad_dwell_need_w and _lad_down_ok(p_busy, p_gap, p_quiet):
+		_lad_calm_w += 1
+		if _lad_calm_w >= LADDER_CALM_W:
+			_lad_write(_load_tier - 1)
+			_lad_observe_w = LADDER_OBSERVE_W
+			return
+	else:
+		_lad_calm_w = 0
+	if _lad_observe_w > 0:
+		_lad_observe_w -= 1
+	_lad_dwell_w += 1
+
+
+static func _lad_down_ok(p_busy: float, p_gap: float, p_quiet: bool) -> bool:
+	if p_gap < 0.0 or p_gap > ladder_gap_down_ms + LADDER_EPS_MS:
+		return false
+	if _load_tier == 3:
+		return true                 # 纯视觉降档不降步耗时
+	if _load_tier == 1:
+		return p_busy < ladder_busy_down1_ms - LADDER_EPS_MS
+	return p_busy < ladder_busy_down2_ms - LADDER_EPS_MS and p_quiet
+
+
+static func _lad_write(p_tier: int) -> void:
+	if p_tier == _load_tier:
+		return
+	_load_tier = p_tier
+	_deep_active = p_tier >= 2
+	load_tier_changes += 1
+	_lad_dwell_w = 0
+	_lad_calm_w = 0
+	_lad_observe_w = 0
 
 
 static func frame_priority() -> bool:
@@ -144,14 +309,14 @@ static func fx_quality_cap() -> int:
 	# ① tier_override∈[1,3] → 按注入值映射（测试直驱，无视平台）；
 	# ② R269：boost_mode() → 0（保帧模式钉 0 档——用户显式开关非调速器耦合；插在
 	#    tier_override 注入之后=注入优先序保测试通道，压过一切 tier 映射的单向阀）；
-	# ③ 否则 OS.has_feature("mobile") → 按 tier 映射（R203 mobile 门同款平台门先例）；
+	# ③ 否则 GameConfig.is_mobile() → 按 tier 映射（R203 mobile 门同款平台门先例）；
 	# ④ 非 mobile 且无注入 → 恒 2（零扰动桌面/headless 既有口径——r202_g3/fx_quality
 	#   旧断言在默认 tier=3 下逐位不变；契约 §8 #12 承重墙，A 包不得省略）
 	if tier_override >= 1:
 		return clampi(tier_override, 1, 3) - 1
 	if boost_mode():
 		return 0                              # R269：保帧模式钉 0 档（用户显式开关，非调速器耦合）
-	if OS.has_feature("mobile"):
+	if GameConfig.is_mobile():
 		return clampi(tier, 1, 3) - 1
 	return 2
 
@@ -191,6 +356,7 @@ func notify_new_run() -> void:
 	_drop_hold = 0.0
 	_drop_acc = 0.0
 	_recover_acc = 0.0
+	ladder_reset()                             # R301：新局降载档位 0、最小驻留回 8 s
 
 
 func _process(delta: float) -> void:
