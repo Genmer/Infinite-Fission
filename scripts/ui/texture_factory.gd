@@ -11,6 +11,8 @@ static var _cache: Dictionary = {}            # 键 -> ImageTexture（惰性生�
 # 色免 GPU 回读（get_image()=GL→CPU 回读是战斗帧内 5-40ms 怪物帧大头）；代价
 # ~16-37KB/键×约百键，可忽略。仅敌基图入表（其余贴图无闪白变体消费方）。
 static var _img_cache: Dictionary = {}        # enemy 基图键 -> Image（同源旁表）
+# 烤图计时观测口（R301_TEXBAKE=1 开）：单次 ≥1000µs 打印 TEXBAKE 行，量局内一次性大烘焙
+static var texbake_trace: bool = OS.get_environment("R301_TEXBAKE") == "1"
 
 
 # ── 实体贴图 ──────────────────────────────────────────────────────
@@ -126,10 +128,13 @@ static func enemy_tex_flash(p_kind: StringName, p_angry: bool, p_strong: bool) -
 	# 两变体=至多 2 个闪白桶=至多 2 批（bounded——替代满载闪白窗内 modulate≠WHITE
 	# 逐敌同桶交错断批，R237 渲染轴归因 F1 主源刀）。
 	var key := "enemy_%s_%s_flash_%s" % [String(p_kind), str(p_angry), "s" if p_strong else "w"]
-	return _cached(key, func() -> ImageTexture:
+	var builder := func() -> ImageTexture:
 		# 二cv#8 帧率：优先读烤图期 CPU 旁缓存（像素与上传源逐位同源，零 GPU 回读）；
 		# 旁缓存缺席（异常序兜底）回落旧 get_image() 路径保语义。像素混白算式零触碰
 		#（r237_flashtex ⑥a-c 逐像素断言口径不变）。
+		var t0 := 0
+		if texbake_trace:
+			t0 = Time.get_ticks_usec()
 		var base: Image = _img_cache.get("enemy_%s_%s" % [String(p_kind), str(p_angry)])
 		if base == null:
 			base = enemy_tex(p_kind, p_angry).get_image()
@@ -150,7 +155,11 @@ static func enemy_tex_flash(p_kind: StringName, p_angry: bool, p_strong: bool) -
 					c.g = lerpf(c.g, 1.0, 0.5)
 					c.b = lerpf(c.b, 1.0, 0.5)
 				img.set_pixel(x, y, c)
-		return ImageTexture.create_from_image(img))
+		var tex := ImageTexture.create_from_image(img)
+		if texbake_trace:
+			_texbake_log(key, Time.get_ticks_usec() - t0)
+		return tex
+	return _cached(key, builder)
 
 
 static func prewarm_shared() -> int:
@@ -1914,6 +1923,9 @@ static func ui_trophy() -> ImageTexture:
 # ── 光栅化内核 ────────────────────────────────────────────────────
 static func _render(p_w: int, p_h: int, p_shade: Callable) -> ImageTexture:
 	# 逐像素着色（Boot/首次使用一次性成本；缓存后运行期零生成）
+	var t0 := 0
+	if texbake_trace:
+		t0 = Time.get_ticks_usec()
 	var img := Image.create(p_w, p_h, false, Image.FORMAT_RGBA8)
 	var half_w := float(p_w) * 0.5
 	var half_h := float(p_h) * 0.5
@@ -1921,13 +1933,19 @@ static func _render(p_w: int, p_h: int, p_shade: Callable) -> ImageTexture:
 		var py := float(y) + 0.5 - half_h
 		for x in range(p_w):
 			img.set_pixel(x, y, p_shade.call(float(x) + 0.5 - half_w, py))
-	return ImageTexture.create_from_image(img)
+	var tex := ImageTexture.create_from_image(img)
+	if texbake_trace:
+		_texbake_log("%dx%d" % [p_w, p_h], Time.get_ticks_usec() - t0)
+	return tex
 
 
 static func _render_keep(p_w: int, p_h: int, p_shade: Callable, p_key: String) -> ImageTexture:
 	# 二cv#8 帧率：_render 同一逐像素路径 + 烤图 Image 留 _img_cache 旁表（同键）——
 	# 供 enemy_tex_flash 直读 CPU 像素（上传源引用，与纹理像素逐位同源），免去受击
 	# 首击路径的 GL→CPU 回读。仅新增保留，不碰 _render 既有调用面。
+	var t0 := 0
+	if texbake_trace:
+		t0 = Time.get_ticks_usec()
 	var img := Image.create(p_w, p_h, false, Image.FORMAT_RGBA8)
 	var half_w := float(p_w) * 0.5
 	var half_h := float(p_h) * 0.5
@@ -1936,7 +1954,16 @@ static func _render_keep(p_w: int, p_h: int, p_shade: Callable, p_key: String) -
 		for x in range(p_w):
 			img.set_pixel(x, y, p_shade.call(float(x) + 0.5 - half_w, py))
 	_img_cache[p_key] = img
-	return ImageTexture.create_from_image(img)
+	var tex := ImageTexture.create_from_image(img)
+	if texbake_trace:
+		_texbake_log(p_key, Time.get_ticks_usec() - t0)
+	return tex
+
+
+static func _texbake_log(p_key: String, p_us: int) -> void:
+	if p_us >= 1000:
+		print("TEXBAKE key=%s us=%d f=%d frame=%d" % [p_key, p_us,
+			Engine.get_physics_frames(), Engine.get_process_frames()])
 
 
 static func _cached(p_key: String, p_builder: Callable) -> ImageTexture:

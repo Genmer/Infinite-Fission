@@ -86,6 +86,8 @@ var _hosts_iter: Array[Node2D] = []
 # R301 B-T7：宿主读取开关。true=Enemy 宿主走类型化直读（dead/elemental 成员、
 # is_elem_immune 直调）；false=host.get/has_method/call 反射（改前行为）。非 Enemy 宿主两臂同反射。
 static var typed_host_read: bool = true
+# R301 R4：空闲宿主免调用（false=原路径逐位）——consume_* 在前置标志不满足时无副作用
+static var idle_host_guard: bool = true
 
 var _reaction_mults: Dictionary = {}           # source_uid -> mult（ELE_REACTION_VOID ×1.8 聚合）
 var _uid_dot: int = 0                          # DOT 结算幂等键 source_uid（分流）
@@ -283,11 +285,15 @@ func tick(p_game_delta: float) -> void:
 		if st == null:
 			continue
 		st.tick(p_game_delta, lambdas)
-		_dot_tick(host, st)
-		if st.consume_bloom_expired():
-			_bloom_burst(host, st)               # R192 绽放：延迟 0.75s 到期 AoE 爆发（R198 契约变更 1.5→0.75）
-		if st.consume_superconduct_expired():
-			_restore_resist(host, st.superconduct_delta)   # M0：按记录 delta 恢复一次（delta 为负记录，恢复取反）
+		# 三处守卫：守开时前置标志不满足的宿主免调用（_dot_tick 对 burn_timer<=0 是空操作）
+		if not idle_host_guard or st.burn_timer > 0.0:
+			_dot_tick(host, st)
+		if not idle_host_guard or st.bloom_active:
+			if st.consume_bloom_expired():
+				_bloom_burst(host, st)               # R192 绽放：延迟 0.75s 到期 AoE 爆发（R198 契约变更 1.5→0.75）
+		if not idle_host_guard or st.superconduct_active:
+			if st.consume_superconduct_expired():
+				_restore_resist(host, st.superconduct_delta)   # M0：按记录 delta 恢复一次（delta 为负记录，恢复取反）
 
 
 func detect_reactions() -> void:
@@ -312,9 +318,10 @@ func detect_reactions() -> void:
 			st = host.get("elemental") as ElementalState
 		if st == null:
 			continue
+		var g: Array[float] = st.gauges
 		var mask := 0
-		for j in range(1, st.gauges.size()):
-			if st.gauges[j] > 0.0:
+		for j in range(1, g.size()):
+			if g[j] > 0.0:
 				mask |= 1 << j
 		if mask == 0 or (mask & (mask - 1)) == 0:
 			continue                             # k≤1：无配对可能，零候选短路

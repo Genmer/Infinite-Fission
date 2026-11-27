@@ -751,7 +751,8 @@ func _s7_drawcalls() -> void:
 	var line: String = DebugStats._diag_format_line(stub, Time.get_ticks_msec())
 	stub.free()
 	var rx := RegEx.new()
-	rx.compile(" drawcalls(\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 尖峰[^ ]+)?$")
+	# R301 R4：加首与尖峰之间多一个可选「反应N」行尾段
+	rx.compile(" drawcalls(\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?( 尖峰[^ ]+)?$")
 	var m := rx.search(line)
 	_check("7a 行含 drawcallsN 且为行尾段（其后仅允许 尖峰 标记/行尾）",
 		m != null, "tail=%s" % line.right(72))

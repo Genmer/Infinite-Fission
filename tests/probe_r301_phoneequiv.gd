@@ -104,6 +104,7 @@ var _strike_n := 0                         # 上秒采样：贴身可砍刀数
 var _last_sec_us: int = 0                  # 上次秒表时戳（墙钟秒校验——Timer 走 idle delta，非墙钟）
 var _rof := 1.0                            # R301_ROF：player.rof_mult（全武器节拍 ÷ 倍率）
 var _copies := 0                           # R301_COPIES：0 无 / 1 = W9+W8 各一 / ≥2 = 再加一件 W9 副本
+signal step_done(p_st_us: int, p_spin_us: int, p_draw_us: int, p_x: int)   # 步末回调：导出挂件用，无监听零成本
 
 
 func _renderer_args() -> String:
@@ -280,6 +281,17 @@ func _run() -> void:
 	print("  槽 %d/%d" % [int(_gl.player.unlocked_slots), _gl.player.slot_cap_total()])
 	print("  Engine.max_fps=%d 物理%dHz 追赶帽%d" % [Engine.max_fps, Engine.physics_ticks_per_second,
 		Engine.max_physics_steps_per_frame])
+	var pipe_b: Variant = _gl.get("pipeline")
+	var dps: Script = pipe_b.get_script() as Script if pipe_b is Object else null
+	var has_dw := false
+	if dps != null:
+		for m: Dictionary in dps.get_script_method_list():
+			has_dw = has_dw or String(m.get("name", "")) == "diag_window"
+	if has_dw:
+		var dw: Dictionary = dps.call("diag_window")
+		print("  结算队列 queue_on=%s 时间闸=%s %s" % [str(dw.get("queue_on", "?")), str(dw.get("time_gate_on", "?")), str(dw)])
+	else:
+		print("  结算队列 未接入（管线无 diag_window）")
 	if _rof != 1.0:
 		_gl.player.rof_mult = _rof
 		_gl.player.refresh_weapon_intervals()
@@ -382,7 +394,7 @@ func _on_second() -> void:
 	var xn := _xgaps.size()
 	_xgaps = PackedInt64Array()
 	var en_n: int = _gl.spawner.active.size()
-	var pr_n := int(_gl.diag_counts().get(&"projectiles", 0))
+	var pr_n: int = _gl.diag_live_projectiles()
 	gaps.sort()
 	var n := gaps.size() + xn
 	var gn := gaps.size()
@@ -546,6 +558,7 @@ func _phys_flush_end() -> void:
 		_xsteps += 1                  # 本步含选卡收口（真机是暂停态，不占游戏帧），不入步相/峰值
 		_step_n -= 1
 		_phys_end_us = now
+		step_done.emit(now - _phys_first_us, spin, draw_us, 1)
 		return
 	var st: int = now - _phys_first_us
 	_f2_step_us += st
@@ -560,6 +573,7 @@ func _phys_flush_end() -> void:
 	_step_us += st
 	_step_max = maxi(_step_max, st)
 	_phys_end_us = now
+	step_done.emit(st, spin, draw_us, 0)
 
 
 func _find_w9() -> Node:

@@ -943,6 +943,9 @@ func _diag_format_line(p_gl: Node, p_now_ms: int) -> String:
 				int(counts.get(&"r301_slash_win", 0)), int(counts.get(&"r301_engaged", 0)),
 				_diag_dispatch_delta(&"popup_spawn"), int(counts.get(&"r301_popups", 0)),
 				_diag_refresh_calls_delta(), _diag_draw_top3(), _diag_added_top()])
+		# R301 R4：反应N=反应结算数差分（真做一次计一次、顺延的在冲刷时才计）——行尾新段
+		# 先例，既有子串逐位保持；qa_r228_diagfreeze 尾锚正则同批放宽
+		parts.append("反应%d" % int(counts.get(&"settles_reaction", 0)))
 		if p_gl.has_method("diag_reset_stage_win_sums"):
 			p_gl.call("diag_reset_stage_win_sums")
 		# R206 秒内尖峰：stage_probe_us 逐帧重建看不见 1Hz 采样间隙的单帧尖峰（真机

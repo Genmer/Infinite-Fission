@@ -21,6 +21,9 @@ extends RefCounted
 # 「ctx 侧 typed 结构格式」路线（R233 候选，另立）复评，勿在无新数据时翻真。
 static var AGG_TYPED: bool = false
 
+# R301 R4：空池快路径（false=原路径逐位；守卫复刻原路径空输入的全部成员末态）
+static var empty_pool_fast: bool = true
+
 # R301 B-T6：typed 路径工作数组改成员缓冲（管线 _acquire_stack 顺序复用同一栈件——每次聚合
 # 不再新建工作数组）。池内子数组按池位就地复用，前 _tp_n 位有效。
 var _tp_ids: Array[StringName] = []
@@ -53,6 +56,12 @@ var audit: DamageAudit = null                 # 审计（只记录不改结果�
 # entries 每项：{trait_id, pool_id, layer, contrib, decay_delta, is_curse}
 # pool_caps：pool_id -> cap_add_*（BalanceTables.add_pool_caps；缺项不钳制）
 func aggregate_add(entries: Array[Dictionary], pool_caps: Dictionary) -> void:
+	# 空输入原路径只清 typed 累加缓冲、add_pool_sum 不动——照抄零计算早退
+	if empty_pool_fast and entries.is_empty():
+		if AGG_TYPED:
+			_ta_ids.clear()
+			_ta_sums.clear()
+		return
 	# R232 刀1e：AGG_TYPED=true 走 typed 累加（分组语义/求和序/物化形状逐位同字典路径）
 	if AGG_TYPED:
 		_ta_ids.clear()
@@ -158,6 +167,24 @@ func apply_flat(flat_sum: float, base_atk: float, ratio_cap: float) -> void:
 # e. 整体钳制：∏ M_p ≤ cap_prod（min 截断 + audit.compressed，F9/F-16）
 # entries 每项：{pool_id, source_uid, contrib, cap_pool}（可选 priority）
 func aggregate_mults(entries: Array[Dictionary], cap_mul_count: int, cap_prod: float) -> void:
+	# 空输入原路径末态逐字段复刻；mult_pools 非空时原路径会拿残留池重算——只在池空时早退。
+	# typed 路径另复位 _tp_n/_rows_*/_order（truncated_mults 每次新建防共享）
+	if empty_pool_fast and entries.is_empty() and mult_pools.is_empty():
+		if AGG_TYPED:
+			_tp_n = 0
+			_rows_m.resize(0)
+			_rows_p.resize(0)
+			_rows_id.resize(0)
+			_order.resize(0)
+		resolved_mults.clear()
+		product_clamped = minf(1.0, cap_prod)
+		if audit != null:
+			var truncated: Array[StringName] = []
+			audit.truncated_mults = truncated
+			audit.compressed = 1.0 > cap_prod
+			audit.pool_count = 0
+			audit.mult_product = product_clamped
+		return
 	# R232 刀1e：AGG_TYPED=true 走 typed 平行数组累加（分组语义/求和序/排序全序/
 	# 物化形状逐位同字典路径——头注见 AGG_TYPED）
 	if AGG_TYPED:
@@ -343,6 +370,10 @@ func _aggregate_mults_dict(entries: Array[Dictionary], cap_mul_count: int,
 # ── 步骤 6：Local 池独立聚合（不入名额、不受 cap_prod，自有 cap_local，F-15） ──
 # entries 每项：{local_id, contrib, cap_local}
 func aggregate_local(entries: Array[Dictionary]) -> void:
+	# 空输入原路径只写 local_product=1.0，其余成员不动
+	if empty_pool_fast and entries.is_empty():
+		local_product = 1.0
+		return
 	var by_id: Dictionary = {}           # local_id -> Σ contrib
 	var caps: Dictionary = {}            # local_id -> cap_local
 	for e: Dictionary in entries:

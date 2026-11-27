@@ -235,7 +235,6 @@ func _settle_shock(p_pos: Vector2, p_radius: float, p_dmg: float) -> void:
 		if trait_stack != null:
 			for pool in trait_stack.collect_mult_pools(tctx):
 				ctx.mult_pools.append(pool)
-		inject_vuln_pool(ctx, target)
 		if trait_stack != null:
 			trait_stack.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
 		var result: DamageResult = damage_pipeline.call(&"resolve", ctx)

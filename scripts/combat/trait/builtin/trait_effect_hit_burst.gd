@@ -75,13 +75,19 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 	var settled := 0
 	var skipped := 0
 	for cand in _cands:
-		if cand == null or cand == exclude or bool(cand.get("dead")):
+		var en := cand as Enemy
+		if cand == null or cand == exclude or (bool(cand.get("dead")) if en == null else en.dead):
 			continue
-		var hr: Variant = cand.get("hitbox_r")
-		var reach := radius + (float(hr) if hr != null else 0.0)
+		var reach := radius
+		if en != null:
+			reach += en.hitbox_r
+		else:
+			var hr: Variant = cand.get("hitbox_r")
+			if hr != null:
+				reach += float(hr)
 		if (cand as Node2D).global_position.distance_to(pos) > reach:
 			continue
-		var uid := int(cand.get("uid"))
+		var uid: int = int(cand.get("uid")) if en == null else en.uid
 		if dedup and _dedup_targets.has(uid):
 			skipped += 1
 			dropped_dupe += 1

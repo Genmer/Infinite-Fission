@@ -36,6 +36,7 @@
 #   步µs/隙µs/延早µs/延峰µs=时序读数不逐位断言，加N/摘N=同步窗 add/remove 计数，
 #   渲帧N/呈帧N/渲峰ms=时序读数；对拍断言仍=去尾后与改造前行逐位相等——R271 键
 #   全部在剥离区内，基线档免重采）。
+#   R301 R4：行尾再追加「反应N」——正则放宽为 +1 可选组；剥离区内基线档免重采。
 #   既证明「旧行全部既有子串（至 补%d）逐位不变」，又证明「仅行尾多 裁%d」。
 #   采集档为 Windows 控制台重定向产物（CRLF）——读档剥 \r（重定向痕迹非行内容）。
 extends RefCounted
@@ -176,7 +177,7 @@ func _compare_with_before(p_after: Array[String], p_before_path: String) -> void
 	# CALLS_IN_FRAME 末帧直读——渲染合批刀生效真机自证键；追加在 弹拒N 之后、尖峰段
 	# 之前）——正则再放宽为 +1 可选组（同款迁移纪律第 12 次；headless 无渲染恒 0
 	# 确定值，剥离区内基线档免重采）。
-	rx.compile(" 裁\\d+( 快\\d+)?( 结µs\\d+)?( 插µs\\d+)?( 插模拟µs\\d+)?( 派deferred\\d+)?( 派drop\\d+)?( 物步µs\\d+)?( 派µs\\d+)?( 渲ms\\d+\\.\\d+)?( 挡\\d+)?( 死µs\\d+)?( 警µs\\d+)?( 桶µs\\d+)?( 延µs\\d+)?( 释\\d+)?( 敌弹\\d+)?( 拒\\d+)?( 促\\d+)?( 步µs\\d+)?( 隙µs\\d+)?( 延早µs\\d+)?( 延渲µs\\d+)?( 延峰µs\\d+)?( 加\\d+)?( 摘\\d+)?( 绘µs\\d+)?( 渲帧\\d+)?( 呈帧\\d+)?( 渲峰ms\\d+\\.\\d+)?( 命µs\\d+)?( 提µs\\d+)?( 灭µs\\d+)?( 回µs\\d+)?( ipµs\\d+)?( 段和µs\\d+)?( 弹段µs\\d+)?( 网段µs\\d+)?( 敌段µs\\d+)?( 跳段µs\\d+)?( 玩段µs\\d+)?( 特段µs\\d+)?( UI段µs\\d+)?( 他段µs\\d+)?( 派段µs\\d+)?( 武1µs\\d+)?( 武2µs\\d+)?( 武3µs\\d+)?( 武4µs\\d+)?( 武5µs\\d+)?( 武6µs\\d+)?( 武7µs\\d+)?( 武8µs\\d+)?( 武9µs\\d+)?( 副武µs\\d+)?( 深\\d+)?( 武跳\\d+)?( 弹拒\\d+)?( drawcalls\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?$")
+	rx.compile(" 裁\\d+( 快\\d+)?( 结µs\\d+)?( 插µs\\d+)?( 插模拟µs\\d+)?( 派deferred\\d+)?( 派drop\\d+)?( 物步µs\\d+)?( 派µs\\d+)?( 渲ms\\d+\\.\\d+)?( 挡\\d+)?( 死µs\\d+)?( 警µs\\d+)?( 桶µs\\d+)?( 延µs\\d+)?( 释\\d+)?( 敌弹\\d+)?( 拒\\d+)?( 促\\d+)?( 步µs\\d+)?( 隙µs\\d+)?( 延早µs\\d+)?( 延渲µs\\d+)?( 延峰µs\\d+)?( 加\\d+)?( 摘\\d+)?( 绘µs\\d+)?( 渲帧\\d+)?( 呈帧\\d+)?( 渲峰ms\\d+\\.\\d+)?( 命µs\\d+)?( 提µs\\d+)?( 灭µs\\d+)?( 回µs\\d+)?( ipµs\\d+)?( 段和µs\\d+)?( 弹段µs\\d+)?( 网段µs\\d+)?( 敌段µs\\d+)?( 跳段µs\\d+)?( 玩段µs\\d+)?( 特段µs\\d+)?( UI段µs\\d+)?( 他段µs\\d+)?( 派段µs\\d+)?( 武1µs\\d+)?( 武2µs\\d+)?( 武3µs\\d+)?( 武4µs\\d+)?( 武5µs\\d+)?( 武6µs\\d+)?( 武7µs\\d+)?( 武8µs\\d+)?( 武9µs\\d+)?( 副武µs\\d+)?( 深\\d+)?( 武跳\\d+)?( 弹拒\\d+)?( drawcalls\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?$")
 	for i in 3:
 		var m := rx.search(p_after[i])
 		_check("L%d 行尾恰一个「 裁N」段" % [i + 1], m != null, "tail=%s" % p_after[i].right(32))
@@ -187,6 +188,8 @@ func _compare_with_before(p_after: Array[String], p_before_path: String) -> void
 		_check("L%d 既有子串逐位不变（去 裁N 后 == 改造前行）" % [i + 1],
 			pos < 0,
 			"first_diff@%d（before.len=%d after.len=%d）\n    before=%s\n    after =%s" % [pos, before[i].length(), stripped.length(), before[i], stripped])
+		_check("L%d 行尾「 反应N」恰一处且位于 加首 段之后" % [i + 1],
+			not m.get_string(m.strings.size() - 1).is_empty(), p_after[i].right(48))
 
 
 func _first_diff(p_a: String, p_b: String) -> int:

@@ -527,6 +527,8 @@ func diag_counts() -> Dictionary:
 		&"settles_dropped": _diag_pipe_delta("settle_flush_dead")
 			+ _diag_pipe_delta("settle_flush_reuse")
 			+ _diag_pipe_delta("settle_overload_drop"),
+		# R301 R4：反应N=反应结算数差分（真做一次计一次、顺延的在冲刷时才计——_diag_pipe_delta 每键独立基线）
+		&"settles_reaction": _diag_pipe_delta("reaction_settles"),
 		&"homing_projectiles": _homing_pool.active_projectiles().size() if _homing_pool != null else 0,
 		# R269 B 轨：敌弹N=team-1 活口当秒末直读（快N 同款非差分通路——ProjectilePool
 		# 计数器 plumb 进 diag_counts；一计数两用：320 帽判据（A 轨 §3.4）+ 本观测键）。
@@ -569,6 +571,13 @@ func diag_counts() -> Dictionary:
 		&"r301_engaged": _diag_ring_max(_diag_r301_eng),
 		&"r301_popups": _diag_ring_mean(_diag_r301_pop),
 	}
+
+
+func diag_live_projectiles() -> int:
+	# 只读活弹数、不推进差分基线——探针每秒取弹数走这里，否则 DIAG 行的 结/顺/冲/弃 被二次拉取摊薄
+	if _projectile_pool == null:
+		return 0
+	return _projectile_pool.active_projectiles().size()
 
 
 var _diag_settles_last: int = -1           # R220 刀1：结N 差分基线（-1=下次拉取立基线返 0）

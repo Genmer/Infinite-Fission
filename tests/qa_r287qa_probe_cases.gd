@@ -44,7 +44,8 @@ var _tail_re: RegEx
 var _r289_re: RegEx
 var _r301_re: RegEx
 # R301 续迁：行尾再并入包 C 八键段（载/刀窗/砍/跳字N/跳活/排N/绘分/加首——drawcalls 之后、尖峰之前）
-const R301_TAIL_PATTERN := "^ 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+"
+# R301 R4：其后再追加「反应N」（无条件，八键段关着也在）——两段皆可选，空匹配时残段不动
+const R301_TAIL_PATTERN := "^( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?"
 
 
 func run(p_tree: SceneTree) -> void:

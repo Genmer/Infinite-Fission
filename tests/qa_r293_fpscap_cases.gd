@@ -200,7 +200,8 @@ func _c_diag_line_drawcalls() -> void:
 	var line: String = DebugStats._diag_format_line(stub, Time.get_ticks_msec())
 	stub.free()
 	var rx_draw := RegEx.new()
-	rx_draw.compile(" drawcalls(\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 尖峰[^ ]+)?$")
+	# R301 R4：加首与尖峰之间多一个可选「反应N」行尾段
+	rx_draw.compile(" drawcalls(\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?( 尖峰[^ ]+)?$")
 	var m := rx_draw.search(line)
 	_check("c1 行含 drawcallsN 键且为行尾段（其后仅允许 尖峰 标记/行尾）",
 		m != null, "tail=%s" % line.right(64))

@@ -210,7 +210,8 @@ func _t5_diag_keys() -> void:
 	_check("D-T1 行尾键位序：…深/武跳/弹拒/drawcalls → 载/刀窗/砍/跳字N/跳活/排N/绘分/加首",
 		_has_order(line, order_keys), line.right(150))
 	var tail := RegEx.new()
-	tail.compile(" 载[0-9]+ 刀窗[0-9]+ 砍[0-9]+ 跳字N[0-9]+ 跳活[0-9]+ 排N[0-9]+ 绘分[^ ]+ 加首[^ ]+$")
+	# R301 R4：行尾再追加「反应N」（无条件）——尾锚放宽为 +1 可选组
+	tail.compile(" 载[0-9]+ 刀窗[0-9]+ 砍[0-9]+ 跳字N[0-9]+ 跳活[0-9]+ 排N[0-9]+ 绘分[^ ]+ 加首[^ ]+( 反应[0-9]+)?$")
 	_check("D-T1 无尖峰时八键段是行尾", tail.search(line) != null, line.right(110))
 	_check("D-T1 载=降载档位读口（注入 2）", line.contains(" 载2 刀窗"), "")
 	_check("D-T1 headless 无 draw 数据 → 绘分-:0", line.contains(" 绘分-:0 "), "")

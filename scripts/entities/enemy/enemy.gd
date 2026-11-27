@@ -274,6 +274,7 @@ var _mm_on: bool = false                        # 本体镜像在册标志（pla
                                                # 分支/池复位口读它判「贴图路径常开」）
 # R301 包 B 第二轮：续闪去重与镜像资格缓存（纯重构；false = 每拍重取贴图/重算资格）
 static var flash_write_dedupe: bool = true
+static var flash_same_tex_skip: bool = true    # false=同贴图续闪也照旧落桶
 static var mm_elig_cache: bool = true
 var _flash_tex_last: Texture2D = null           # 最近一次写上的白变体贴图与强度档
 var _flash_tex_strong: bool = false
@@ -3117,13 +3118,16 @@ func _apply_flash(p_amount: float) -> void:
 				# _body_tex_spec() 新建 Array(2)+String(_kind) 是闪白窗逐敌逐帧分配税；
 				# 缓存值与 _body_tex_spec() 单源同语义（写点同步，零语义变）
 				var strong := p_amount >= 0.5
-				if not flash_write_dedupe or not _flash_tex_on or _flash_tex_strong != strong \
-						or _sprite.texture != _flash_tex_last:
+				var same_tex := flash_write_dedupe and _flash_tex_on and _flash_tex_strong == strong \
+						and _sprite.texture == _flash_tex_last
+				if not same_tex:
 					_flash_tex_last = TextureFactory.enemy_tex_flash(_body_kind, _body_angry, strong)
 					_flash_tex_strong = strong
 					_sprite.texture = _flash_tex_last
 				_flash_tex_on = true
-				_place_in_bucket()
+				# 同贴图续闪时落桶是空操作；台架短路期保留调用（place_skip_count 计数契约）
+				if not same_tex or not flash_same_tex_skip or TexBucketHost.shortcircuit_place:
+					_place_in_bucket()
 			else:
 				_restore_flash_tex()             # 闪毕/池归还：换回本体贴图回原桶（含归还链守卫）
 			if _sprite.modulate != Color.WHITE:

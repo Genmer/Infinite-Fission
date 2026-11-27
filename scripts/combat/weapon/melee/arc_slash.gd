@@ -712,7 +712,6 @@ func _slash_hit(p_target: Node2D, p_center: Vector2) -> void:
 	if weapon.trait_stack != null:
 		for pool in weapon.trait_stack.collect_mult_pools(tctx):
 			ctx.mult_pools.append(pool)
-	weapon.inject_vuln_pool(ctx, p_target)
 	if weapon.trait_stack != null:
 		weapon.trait_stack.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
 	var result: DamageResult = null

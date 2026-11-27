@@ -479,8 +479,12 @@ func _find_target() -> Node2D:
 
 func _tgt_valid(p_node: Node2D) -> bool:
 	# 与 _scan_target 判据同口径：uid 同、未死、仍在扫描圈内
-	return is_instance_valid(p_node) and p_node.is_inside_tree() \
-		and int(p_node.get("uid")) == target_uid and not bool(p_node.get("dead")) \
+	if not is_instance_valid(p_node):
+		return false
+	var en := p_node as Enemy
+	return p_node.is_inside_tree() \
+		and (int(p_node.get("uid")) if en == null else en.uid) == target_uid \
+		and not (bool(p_node.get("dead")) if en == null else en.dead) \
 		and _origin.distance_squared_to(p_node.global_position) <= beam_length * 2.0 * beam_length * 2.0
 
 
@@ -491,8 +495,10 @@ func _scan_target() -> Node2D:
 	var candidates: Array[Node2D] = []
 	candidates.append_array(enemy_grid.query_circle(_origin, beam_length * 2.0))
 	for cand in candidates:
-		if int(cand.get("uid")) == target_uid:
-			if bool(cand.get("dead")):
+		var en := cand as Enemy
+		var cand_uid: int = int(cand.get("uid")) if en == null else en.uid
+		if cand_uid == target_uid:
+			if (bool(cand.get("dead")) if en == null else en.dead):
 				_tgt = null
 				return null
 			_tgt = cand
@@ -526,14 +532,16 @@ func _hits_along_ray(p_dir: Vector2, p_budget: int) -> Array[Node2D]:
 	_ray_candidates.append_array(enemy_grid.query_circle(_origin, beam_length))
 	var half_w := beam_width * 0.5
 	for cand in _ray_candidates:
-		if bool(cand.get("dead")):
+		var en := cand as Enemy
+		var is_dead: bool = bool(cand.get("dead")) if en == null else en.dead
+		if is_dead:
 			continue
 		var rel := (cand as Node2D).global_position - _origin
 		var t := rel.dot(p_dir)
 		if t < 0.0 or t > beam_length:
 			continue
 		var perp := (rel - p_dir * t).length()
-		var reach := half_w + float(cand.get("hitbox_r"))
+		var reach := half_w + (float(cand.get("hitbox_r")) if en == null else en.hitbox_r)
 		if perp <= reach:
 			# t 升序插入（容量 ≤ 预算上界，尾部超额即裁——保最近 p_budget 个）
 			var at := _ray_ts.size()
@@ -553,7 +561,8 @@ func _on_hit_target(p_target: Node2D, p_game_delta: float, p_can_refract: bool =
 	# R195：p_can_refract 仅首目标（最近）为真——折射分叉仍由每束首个目标首次命中
 	# 触发一次，贯穿目标照常入 _hit_exclusions（防子束回烧）但不触发新分叉
 	# （防 W5 分叉×穿透连乘；探针 S8 锁分叉数不随 N 增长）
-	var target_uid := int(p_target.get("uid"))
+	var hit_en := p_target as Enemy
+	var target_uid: int = int(p_target.get("uid")) if hit_en == null else hit_en.uid
 	if not _hit_exclusions.has(target_uid):
 		_hit_exclusions[target_uid] = true
 		if p_can_refract and refract_beams > 0 and weapon != null:

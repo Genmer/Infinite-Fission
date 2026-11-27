@@ -893,10 +893,11 @@ func _judge_orb(p_orb_index: int, p_orb_pos: Vector2, p_center: Vector2) -> void
 	_judge_scratch.append_array(weapon.enemy_grid.query_circle(p_orb_pos, orb_radius))
 	var tan := _orb_tangent(p_orb_pos, p_center)
 	for target in _judge_scratch:
-		if target == null or bool(target.get("dead")):
+		var en := target as Enemy
+		if target == null or (bool(target.get("dead")) if en == null else en.dead):
 			continue
 		var dist := p_orb_pos.distance_to((target as Node2D).global_position)
-		if dist > orb_radius + float(target.get("hitbox_r")):
+		if dist > orb_radius + (float(target.get("hitbox_r")) if en == null else en.hitbox_r):
 			continue
 		if _register_charge_hit(p_orb_index, target, p_center, tan) and p_orb_index >= 0:
 			# R199 C16：命中反馈接线——_fire_hit_fx 是 _orb_punch 置 1 与 _hit_flashes
@@ -954,12 +955,13 @@ func gravity_pulse() -> int:
 	var candidates: Array[Node2D] = []
 	candidates.append_array(weapon.enemy_grid.query_circle(_last_center, reach))
 	for target in candidates:
-		if target == null or bool(target.get("dead")):
+		var en := target as Enemy
+		if target == null or (bool(target.get("dead")) if en == null else en.dead):
 			continue
 		if charge_of(target) < 1:
 			continue                              # 已蓄能目标才吃脉冲（空池目标不受场引力）
 		if _last_center.distance_to((target as Node2D).global_position) \
-				> reach + float(target.get("hitbox_r")):
+				> reach + (float(target.get("hitbox_r")) if en == null else en.hitbox_r):
 			continue
 		var tan := _orb_tangent((target as Node2D).global_position, _last_center)
 		if _register_pulse_hit(target, _last_center, tan):
@@ -974,9 +976,12 @@ func _register_pulse_hit(p_target: Node2D, p_center: Vector2, p_tangent: Vector2
 	# · 自闸——距上次蓄能（任意源）不足 PULSE_IDLE_GAP 时让位：公式 cap 域（L3+ 接触
 	#   饱和档）脉冲自然稀疏，L1/L2 满弛档脉冲足额落账。
 	# p_orb_index 闸（刀数帽）不适用——脉冲是场能量，不是刀。
-	if p_target == null or not is_instance_valid(p_target) or bool(p_target.get("dead")):
+	if p_target == null or not is_instance_valid(p_target):
 		return false
-	var tuid := int(p_target.get("uid"))
+	var en := p_target as Enemy
+	if (bool(p_target.get("dead")) if en == null else en.dead):
+		return false
+	var tuid: int = int(p_target.get("uid")) if en == null else en.uid
 	if float(_gain_cd.get(tuid, 0.0)) > charge_gain_cd - PULSE_IDLE_GAP:
 		return false                              # 自闸：距上次蓄能过近（cap 饱和域让位）
 	_gain_charge(p_target, int(round(charge_max)))
@@ -992,10 +997,11 @@ func _register_charge_hit(p_orb_index: int, p_target: Node2D, p_center: Vector2,
 	# 蓄能闸 → 刀数帽 → 蓄能 +1 → 接触伤 → 引爆检定。
 	if p_target == null or not is_instance_valid(p_target):
 		return false
-	if bool(p_target.get("dead")):
-		_forget_target(int(p_target.get("uid")))
+	var en := p_target as Enemy
+	if (bool(p_target.get("dead")) if en == null else en.dead):
+		_forget_target(int(p_target.get("uid")) if en == null else en.uid)
 		return false
-	var tuid := int(p_target.get("uid"))
+	var tuid: int = int(p_target.get("uid")) if en == null else en.uid
 	if float(_gain_cd.get(tuid, 0.0)) > 0.0:
 		return false                              # 同目标蓄能内冷却（同帧双球仅 +1 的闸）
 	var blades: Dictionary = _blade_hits.get(tuid, {})
@@ -1036,7 +1042,6 @@ func _charge_settle(p_target: Node2D, p_center: Vector2, p_tangent: Vector2) -> 
 	if weapon.trait_stack != null:
 		for pool in weapon.trait_stack.collect_mult_pools(tctx):
 			ctx.mult_pools.append(pool)
-	weapon.inject_vuln_pool(ctx, p_target)
 	if weapon.trait_stack != null:
 		weapon.trait_stack.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
 	var result: DamageResult = null
