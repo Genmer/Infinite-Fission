@@ -200,11 +200,12 @@ func _c_diag_line_drawcalls() -> void:
 	var line: String = DebugStats._diag_format_line(stub, Time.get_ticks_msec())
 	stub.free()
 	var rx_draw := RegEx.new()
-	# R301 R4：加首与尖峰之间多一个可选「反应N」行尾段
-	rx_draw.compile(" drawcalls(\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?( 尖峰[^ ]+)?$")
+	# R301 R4/M1：加首之后固定跟「反应N」与入队段「 入N 队峰N …」（前导两个空格），尖峰段仍在最后
+	# M2-E2：入队段之后再追加 M2 累计段「累入N … 队深N」（无条件段——正则可选组，空缺不失配）
+	rx_draw.compile(" drawcalls(\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)? 反应\\d+  入\\d+ 队峰\\d+ 延峰\\d+ 冲µs\\d+ 时间闸停\\d+ 直结\\d+ 弧斩入\\d+落\\d+ 弹入\\d+落\\d+ 迸裂入\\d+落\\d+ 反应入\\d+落\\d+ 力场入\\d+落\\d+ 其他入\\d+落\\d+(  累入\\d+ 累落\\d+ 累冲\\d+ 累弃\\d+ 累顺\\d+ 累直结\\d+ 累闸停\\d+ 累超载\\d+ 累派顺\\d+ 累派弃\\d+ 累队峰\\d+ 累延峰\\d+ 累专用落\\d+ 队深\\d+)?( 尖峰[^ ]+)?$")
 	var m := rx_draw.search(line)
-	_check("c1 行含 drawcallsN 键且为行尾段（其后仅允许 尖峰 标记/行尾）",
-		m != null, "tail=%s" % line.right(64))
+	_check("c1 行含 drawcallsN 键且为行尾段（其后仅允许 反应/入队/M2 累计/尖峰 段与行尾）",
+		m != null, "tail=%s" % line.right(96))
 	if m == null:
 		return
 	_check("c2 键位序：副武µs < 弹拒 < drawcalls（追加在 弹拒N 之后——既有子串零挪动）",

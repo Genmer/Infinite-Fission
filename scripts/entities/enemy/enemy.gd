@@ -1402,6 +1402,11 @@ func is_elite() -> bool:
 	return (tags & GameConst.TAG_ELITE) != 0
 
 
+# 迸裂票据能否并入合并事件：首领（韧性积累）与带盾兵（按命中来向减伤）必须逐张走 take_result
+func burst_agg_ok() -> bool:
+	return not is_boss() and _frontal_shield <= 0.0
+
+
 func _on_died() -> void:
 	# 一次性死亡：置 dead → EventBus.emit_enemy_killed → 池归还（EnemySpawner 订阅承担）
 	# R285 T3：死亡链拆分——inline 面（dead 旗+marks 清零）保持即时（死亡短路/E-06
@@ -2783,7 +2788,7 @@ func _ensure_satellites(p_kind: StringName) -> void:
 			orb.scale = Vector2(_base_scale, _base_scale) * 0.42
 
 
-func _apply_fullload_decor() -> void:
+func _apply_fullload_decor(p_hidden: int = -1) -> void:
 	# R225 满载敌侧纯装饰子件隐藏门（候选 a+b，可否决披露）：皇冠（精英）/微光粒（精英）/
 	# 卫星球（Boss）/底影（精英+Boss）四族 per-instance Sprite2D 子件 = 桶外独立 canvas
 	# item（R214 桶只落本体贴图——_place_in_bucket 仅收 _sprite.texture）。审计证据：
@@ -2794,7 +2799,7 @@ func _apply_fullload_decor() -> void:
 	# 甲板（E3 外甲板）保留——半身剪影非纯装饰，不入本批。门回落走 _ensure_* 既有
 	# want 语义自动复显（滞回防 80/72 震荡横跳）；非满载（桌面）零扰动。
 	# 同型先例：R217 修轮余烬满载同隐（_burn_ember.visible = p_burning and not fullload_dim()）。
-	var fl := _decor_hidden_now()             # R269 C1：唯一装饰消费处换并 boost 谓词（§3.5）
+	var fl := _decor_hidden_now() if p_hidden < 0 else p_hidden == 1   # R269 C1；p_hidden ≥ 0 = _tick_visual 每步读一次的 fullload_dim() or boost 下传
 	if _fullload_decor_hidden == fl:
 		return                                   # 门态未变零写点（每敌每帧一次分支）
 	_fullload_decor_hidden = fl
@@ -2815,14 +2820,16 @@ func _apply_fullload_decor() -> void:
 		_ensure_satellites(_kind)
 
 
-func _tick_visual(p_game_delta: float) -> void:
+func _tick_visual(p_game_delta: float, p_boost: int = -1) -> void:
 	# 表现层状态机（game_delta 通道——顿帧自然冻结；零碰撞、零数值副作用）：
 	# 出生弹入 / 受击果冻 / 分型动画（E1 摇摆呼吸 / E2 冲刺形变 / E3 甲板错位 /
 	# E4 充能三段变脸 / E5 悬浮微光 / Boss 公转 + 二阶段变脸）。
-	if _is_vis_cullable():
+	# p_boost ≥ 0 = 调用方步内已读好的保帧态下传（写口都在设置回调，步内常量）；<0 自查。
+	var boost: bool = (p_boost == 1) if p_boost >= 0 else PerfGovernor.boost_mode()
+	if boost and _is_vis_cullable():
 		_anim_t += p_game_delta
 		return
-	_apply_fullload_decor()                  # R225：门翻转随 tick 落位（开=隐/关=复显；
+	_apply_fullload_decor(1 if (fullload_dim() or boost) else 0)   # R225：门翻转随 tick 落位（开=隐/关=复显；
 	                                         # 置于分型动画前——隐藏期 _tick_elite_extras/
 	                                         # _tick_boss 的装饰逐帧写点经 .visible 门自然跳过）
 	_anim_t += p_game_delta
@@ -3258,7 +3265,7 @@ func _tick_status_fx(p_game_delta: float) -> void:
 	var sig := (1 if burning else 0) | (2 if chilled else 0) | (4 if frozen else 0) \
 		| (8 if shocked else 0) | (16 if supercon else 0)
 	if sig != _sfx_sig or _sfx_write_left <= 0.0 \
-			or _sfx_lazy_pending(burning, chilled, frozen, shocked, supercon):
+			or (sig != 0 and _sfx_lazy_pending(burning, chilled, frozen, shocked, supercon)):
 		_sfx_sig = sig
 		_sfx_write_left = STATUS_FX_WRITE_INTERVAL
 		var dt := _sfx_accum
@@ -3276,6 +3283,8 @@ func _sfx_lazy_pending(p_burning: bool, p_chilled: bool, p_frozen: bool, p_shock
 	# 迫写条件，30Hz 节流在低档不被击穿）
 	if p_burning and _burn_ember == null:
 		return true
+	if not (p_chilled or p_frozen or p_shocked or p_supercon):
+		return false                    # 非燃烧四标志全假必 false——省一次档位读（本步 _apply_fullload_decor 已读过 fullload_dim，滞回闩不变）
 	var q := _state_fx_q()
 	if (p_chilled or p_frozen) and FROST_SHARD_BUDGET[q] > 0 and _frost_shards.is_empty():
 		return true

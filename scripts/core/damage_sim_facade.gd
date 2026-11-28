@@ -91,11 +91,14 @@ func native_on() -> bool:
 
 static func _gate_ok() -> bool:
 	# 批臂总闸：核在 + 聚合开关关（R236 A 案开态批臂不接管——回逐对原路径）。
+	# M1：队列开态同样让位（命中当步不结算，批臂无事可做——弹命中走逐对路径入队）。
 	# 管线真件判定在 _flush_batched 经首有效弹解析（GameLoop.pipeline 为实例变量，
 	# 静态桥不可达——弹侧注入与本侧同件即同证）。
 	if not FissionSim.NATIVE_SIM or not FissionSim.native_available():
 		return false
 	if DamagePipeline.OVERKILL_AGGREGATE:
+		return false
+	if DamagePipeline.queue_on():
 		return false
 	return true
 

@@ -110,8 +110,9 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 	var world := Vector2(720.0, 1280.0)
 	if GameConfig.balance != null:
 		world = Vector2(GameConfig.balance.res_logic)
+	var boost := PerfGovernor.boost_mode()      # 步内常量（写口都在设置回调）——内联支下传
 	_core.feed_frame_context(full_slots, sfs, sanct, Enemy.CONTACT_RADIAL,
-		PerfGovernor.boost_mode(), pv, world)
+		boost, pv, world)
 	var out: Dictionary = _core.step(p_gl.frame_stamp, p_gd,
 		player.global_position if pv else Vector2.ZERO, Vector2.ZERO,
 		float(player.hitbox_radius) if pv else 0.0)
@@ -120,6 +121,7 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 	# R301 B-T3：全量原生槽不进 Enemy.tick——表现段/闪白渐显/核出批消费就地做
 	# （逐项次序同 tick 核消费支）；玩家引用整段解析一次（原每敌一次 _player()）
 	var inline := has_facade() and _inline_on()
+	var stride := Enemy._vis_stride()
 	var pnode: Node2D = null
 	var eidx := p_gl.spawner.active.size() - 1
 	while eidx >= 0:
@@ -128,7 +130,12 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 			if inline and enemy.sim_full and not enemy.dead:
 				if pnode == null:
 					pnode = enemy._player()
-				enemy._tick_presentation(p_gd)
+				if stride <= 1:
+					enemy._vis_accum = 0.0
+					enemy._vis_n += 1
+					enemy._tick_visual(p_gd, 1 if boost else 0)
+				else:
+					enemy._tick_presentation(p_gd)
 				enemy._tick_fade_flash(p_gd)
 				_consume_row(enemy, pnode if is_instance_valid(pnode) else null)
 			else:
@@ -358,6 +365,9 @@ func _consume_row(p_en: Enemy, p_player: Node2D) -> void:
 		if _has_contact and _pending_contact.has(slot) and p_player != null and p_player is Player:
 			(p_player as Player).take_contact_damage(_pending_contact[slot] * p_en._affix_dmg_mult)
 	else:
+		if p_en._hit_area == null or p_en._contact_player == null \
+				or not is_instance_valid(p_en._contact_player):
+			return                          # 接触旗不满足：豁免圈全读算完即丢，先走
 		var sanctuary := false
 		if p_player != null and p_player is Player \
 				and p_en.behavior == GameConst.EnemyBehavior.CHASE \
@@ -365,11 +375,10 @@ func _consume_row(p_en: Enemy, p_player: Node2D) -> void:
 			var sanctuary_r: float = (p_player as Player).melee_sanctuary_r * 0.6
 			if sanctuary_r > 0.0:
 				sanctuary = p_en.global_position.distance_squared_to(p_player.global_position) <= sanctuary_r * sanctuary_r
-		if p_en._hit_area != null and p_en._contact_player != null and is_instance_valid(p_en._contact_player):
-			if sanctuary:
-				DebugStats.count(&"melee_enemy_suppressed")
-			else:
-				p_en._contact_player.take_contact_damage(p_en.contact_dmg * p_en._affix_dmg_mult)
+		if sanctuary:
+			DebugStats.count(&"melee_enemy_suppressed")
+		else:
+			p_en._contact_player.take_contact_damage(p_en.contact_dmg * p_en._affix_dmg_mult)
 
 
 # ── GDScript→核批写口收口（enemy.gd setter 转发；事件级频率） ────────────────────

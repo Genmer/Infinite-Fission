@@ -47,6 +47,9 @@ func run(p_tree: SceneTree) -> void:
 	await tree.process_frame
 	await tree.process_frame
 	PerfGovernor.set_process(false)          # 引擎侧停走——全新实例手动确定性步进
+	# 测试档的「保帧」设置会被别的套件写成开并落盘（写即存）：开着时跳字全关（P3）、
+	# 反应通道在队列开态下入队不直结（P5）——本套件口径是关，只在内存里钉住、不落盘
+	Meta._settings["perf_boost"] = 0
 	_saved = {
 		"tier": PerfGovernor.tier, "transitions": PerfGovernor.transitions,
 		"tier_override": PerfGovernor.tier_override, "mode_override": PerfGovernor.mode_override,
@@ -184,9 +187,9 @@ func _queue_size() -> int:
 	return (_gl.pipeline.get(&"_resolved_queue") as Array).size()
 
 
-func _pending_clear() -> void:
-	_gl.pipeline.get(&"_pending_pair").clear()
-	(_gl.pipeline.get(&"_pending_fifo") as Array).clear()
+func _queue_clear() -> void:
+	# M1：跨用例队列残留清空（原旧 FIFO 内部清理改走统一清空口）
+	_gl.pipeline.call(&"reset_run_queue")
 	(_gl.pipeline.get(&"_resolved_queue") as Array).clear()
 
 
@@ -322,7 +325,7 @@ func _p2a_dead_order() -> void:
 		"r2=%s dd=%d fifo=%d" % [str(r2 == null), _stat("dropped_dead") - dd0, _fifo_size()])
 	_gl.pipeline.call(&"end_frame")
 	DamagePipeline.settle_budget_override = -1
-	_pending_clear()
+	_queue_clear()
 	_field_clear()
 
 
@@ -345,22 +348,27 @@ func _p2b_settle_aoe() -> void:
 	var hp0 := ea.hp + eb.hp + ec.hp
 	_gl.pipeline.call(&"begin_frame", GameConfig.frame_stamp)
 	w1.settle_aoe(Vector2(2030, 360), 300.0, 10.0, false)
-	_check("P2b 帽1 下三目标 AOE：恰 1 真结算入队 + 2 顺延（占位不入队）",
-		_queue_size() == 1 and _stat("settle_deferred") == d0 + 2 and _fifo_size() == 2,
-		"q=%d d=%d fifo=%d" % [_queue_size(), _stat("settle_deferred") - d0, _fifo_size()])
-	_check("P2b 顺延期零落血（三敌总血量恰 -10——无双血）",
-		absf((ea.hp + eb.hp + ec.hp) - (hp0 - 10.0)) < 0.001,
-		"Δhp=%.3f" % ((ea.hp + eb.hp + ec.hp) - hp0))
+	_check("P2b M1 开态三目标 AOE 全入队（深度 3 · 零落血——无双血）",
+		int(_gl.pipeline.call(&"queue_depth")) == 3
+			and absf((ea.hp + eb.hp + ec.hp) - hp0) < 0.001,
+		"q=%d Δhp=%.3f" % [int(_gl.pipeline.call(&"queue_depth")),
+			(ea.hp + eb.hp + ec.hp) - hp0])
 	_gl.pipeline.call(&"end_frame")
+	_check("P2b 帧末记顺 3（占位不入派发队）",
+		_stat("settle_deferred") == d0 + 3 and _queue_size() == 0,
+		"d=%d 派发队=%d" % [_stat("settle_deferred") - d0, _queue_size()])
 	DamagePipeline.settle_budget_override = -1      # 门关（headless/桌面自动语义）
 	_gl.pipeline.call(&"begin_frame", GameConfig.frame_stamp)
-	_check("P2b 门关帧头全量冲刷：FIFO 清空 + DPS 守恒（总血量恰 -30）+ 结N=真结算 3",
-		_fifo_size() == 0 and absf((ea.hp + eb.hp + ec.hp) - (hp0 - 30.0)) < 0.001
+	_gl.pipeline.call(&"flush_queue")               # 门关冲刷位：既有条目一次性全落
+	_check("P2b 门关冲刷全量落地：深度 0 + DPS 守恒（总血量恰 -30）+ 结N=真结算 3",
+		int(_gl.pipeline.call(&"queue_depth")) == 0
+			and absf((ea.hp + eb.hp + ec.hp) - (hp0 - 30.0)) < 0.001
 			and _stat("settles") == s0 + 3,
-		"fifo=%d Δhp=%.3f settles=%d" % [_fifo_size(),
+		"q=%d Δhp=%.3f settles=%d" % [int(_gl.pipeline.call(&"queue_depth")),
 			(ea.hp + eb.hp + ec.hp) - hp0, _stat("settles") - s0])
 	_gl.pipeline.call(&"dispatch_resolved_frame")
 	_gl.pipeline.call(&"end_frame")
+	_queue_clear()
 	_field_clear()
 
 
@@ -375,9 +383,10 @@ func _p2c1_restart_safe() -> void:
 	var f0 := GameConfig.frame_stamp
 	_gl.pipeline.call(&"begin_frame", f0)
 	var _r1: DamageResult = _resolve(_mk_ctx(8300, ea, 10.0, f0))
-	for i in 5:                                # 5 对顺延（>帽 1——模拟深载积压超预算）
+	for i in 5:                                # 5 对入队（>落地帽 1——模拟深载积压超帽）
 		var _r: DamageResult = _resolve(_mk_ctx(8301 + i, eb, 10.0, f0))
-	_check("P2c1 前置：帽内 1 真结算 + 5 对顺延在队", _fifo_size() == 5, "fifo=%d" % _fifo_size())
+	_check("P2c1 前置：6 发全入队（深度 6）",
+		int(_gl.pipeline.call(&"queue_depth")) == 6, "")
 	_gl.pipeline.call(&"end_frame")
 	# 暂停重开 _clear_battlefield 同构：在场敌同步归还池（dead=true · hp=0）
 	var node_eb: Enemy = eb
@@ -385,10 +394,13 @@ func _p2c1_restart_safe() -> void:
 	_release_enemy(eb)
 	DamagePipeline.settle_budget_override = 1  # 真机门保持开（tier1/2 形态）
 	var fd0 := _stat("settle_flush_dead")
-	_gl.pipeline.call(&"begin_frame", f0 + 1)  # 新局帧 1 帧头：先于出怪
-	_check("P2c1 亡目标零成本丢弃不耗预算：5 项一帧头全清（fifo=0 · dead+5）",
-		_fifo_size() == 0 and _stat("settle_flush_dead") == fd0 + 5,
-		"fifo=%d dead=%d" % [_fifo_size(), _stat("settle_flush_dead") - fd0])
+	_gl.pipeline.call(&"begin_frame", f0 + 1)  # 新局帧 1 冲刷位：先于出怪
+	_gl.pipeline.call(&"flush_queue")          # 6 项全亡目标——丢弃不占落地帽，一轮全清
+	_check("P2c1 亡目标零成本丢弃不耗预算：6 项一冲刷位全清（深度 0 · dead+6）",
+		int(_gl.pipeline.call(&"queue_depth")) == 0
+			and _stat("settle_flush_dead") == fd0 + 6,
+		"深度%d dead=%d" % [int(_gl.pipeline.call(&"queue_depth")),
+			_stat("settle_flush_dead") - fd0])
 	var m := pool.acquire() as Enemy
 	_check("P2c1 池 LIFO：新局出怪复用即归调节点", m == node_eb,
 		"same=%s" % str(m == node_eb))
@@ -397,7 +409,7 @@ func _p2c1_restart_safe() -> void:
 		"hp=%.1f max=%.1f" % [m.hp, m.max_hp])
 	_release_enemy(m)
 	DamagePipeline.settle_budget_override = -1
-	_pending_clear()
+	_queue_clear()
 	_field_clear()
 
 
@@ -411,12 +423,12 @@ func _p2c2_respawn_phantom() -> void:
 	DamagePipeline.settle_budget_override = 1
 	var f1 := GameConfig.frame_stamp
 	_gl.pipeline.call(&"begin_frame", f1)
-	var _r1: DamageResult = _resolve(_mk_ctx(8400, ea, 10.0, f1))   # 帽内真结算（预算耗尽）
+	var _r1: DamageResult = _resolve(_mk_ctx(8400, ea, 10.0, f1))   # 开态入队
 	var d0 := _stat("settle_deferred")
-	var r2: DamageResult = _resolve(_mk_ctx(8401, eb, 10.0, f1))   # eb 顺延（活目标超帽跨帧头存活）
-	_check("P2c2 前置：活目标顺延占位（跨帧头存活前提）",
-		r2 != null and r2.deferred_merge and _stat("settle_deferred") == d0 + 1
-			and _fifo_size() == 1, "fifo=%d" % _fifo_size())
+	var r2: DamageResult = _resolve(_mk_ctx(8401, eb, 10.0, f1))   # eb 占位（活目标跨帧冲刷存活）
+	_check("P2c2 前置：活目标占位（跨帧冲刷存活前提 · 深度 2）",
+		r2 != null and r2.deferred_merge
+			and int(_gl.pipeline.call(&"queue_depth")) == 2, "")
 	_gl.pipeline.call(&"end_frame")
 	# 同帧 ④/⑤ 击杀→池归还（on_enemy_killed 即归还）+ ⑥ 出怪段同节点复用复活
 	var old_uid: int = eb.uid
@@ -430,9 +442,12 @@ func _p2c2_respawn_phantom() -> void:
 		"uid %d→%d hp=%.1f" % [old_uid, m.uid, m.hp])
 	var hp_pre: float = m.hp
 	var reuse0 := _stat("settle_flush_reuse")
-	_gl.pipeline.call(&"begin_frame", f1 + 1)  # 次帧头：顺延项冲刷
-	_check("P2c2【修后契约】冲刷 uid 复验 → 新身份复活敌零幻影（Δhp=0 · reuse +1）",
-		absf(m.hp - hp_pre) < 0.001 and _stat("settle_flush_reuse") == reuse0 + 1,
+	_gl.pipeline.call(&"begin_frame", f1 + 1)  # 次帧冲刷位：队头 8400 落地（ea 活目标占落地帽）
+	_gl.pipeline.call(&"flush_queue")
+	_gl.pipeline.call(&"flush_queue")          # 8401 uid 不符 → 诚实丢弃（丢弃不占落地帽）
+	_check("P2c2【修后契约】冲刷 uid 复验 → 新身份复活敌零幻影（Δhp=0 · reuse +1 · 顺2=冲1+弃1）",
+		absf(m.hp - hp_pre) < 0.001 and _stat("settle_flush_reuse") == reuse0 + 1
+			and _stat("settle_deferred") == d0 + 2,
 		"Δhp=%.3f reuse+%d（R223 修轮 QA-1/评审#3：uid 不符诚实丢弃）" % [m.hp - hp_pre,
 			_stat("settle_flush_reuse") - reuse0])
 	# 事件派发面：顺延项被丢弃 ⇒ 无 8401 事件入队（popup/HUD 消费面零死锚）
@@ -446,7 +461,7 @@ func _p2c2_respawn_phantom() -> void:
 		"phantom=%s" % str(phantom != null))
 	_release_enemy(m)
 	DamagePipeline.settle_budget_override = -1
-	_pending_clear()
+	_queue_clear()
 	_field_clear()
 
 
@@ -465,26 +480,31 @@ func _p2d_stale_accounting() -> void:
 	var ov0 := _stat("settle_overload_drop")
 	var f2 := GameConfig.frame_stamp
 	_gl.pipeline.call(&"begin_frame", f2)
-	var _r0: DamageResult = _resolve(_mk_ctx(8500, e, 10.0, f2))    # 帽内真结算
+	var _r0: DamageResult = _resolve(_mk_ctx(8500, e, 10.0, f2))    # 开态入队
 	for i in 30:
 		var _r: DamageResult = _resolve(_mk_ctx(8600 + i, e, 1.0, f2))
-	_check("P2d 前置：1 真结算 + 30 对顺延", _fifo_size() == 30, "fifo=%d" % _fifo_size())
+	_check("P2d 前置：31 发全入队（深度 31）",
+		int(_gl.pipeline.call(&"queue_depth")) == 31, "")
+	_gl.pipeline.call(&"flush_queue")          # 冲刷位：落地帽 1 → 队头当步落地
 	_gl.pipeline.call(&"end_frame")
-	for f in range(f2 + 1, f2 + 14):           # 13 帧：预算各冲 1 · 帧末维护过期强冲
+	for f in range(f2 + 1, f2 + 31):           # 30 步：冲刷位各落 1——队首老化 ≥13 起按过期强冲
 		_gl.pipeline.call(&"begin_frame", f)
+		_gl.pipeline.call(&"flush_queue")
 		_gl.pipeline.call(&"end_frame")
 	var df := _stat("settle_deferred") - d0
 	var fl := _stat("settle_flush") - fl0
 	var st := _stat("settle_stale_flush") - st0
-	_check("P2d 账目恒等：deferred(30) = 预算冲刷(13) + 过期强冲(17) + 亡丢(0) + 超载丢(0)",
-		df == 30 and fl == 30 and st == 17 and _stat("settle_flush_dead") == fd0
-			and _stat("settle_overload_drop") == ov0 and _fifo_size() == 0,
-		"df=%d fl=%d st=%d dead=%d ov=%d fifo=%d" % [df, fl, st,
-			_stat("settle_flush_dead") - fd0, _stat("settle_overload_drop") - ov0, _fifo_size()])
+	_check("P2d 账目恒等：deferred(30) = 冲刷(30，其中过期强冲 18) + 亡丢(0) + 超载丢(0)",
+		df == 30 and fl == 30 and st == 18 and _stat("settle_flush_dead") == fd0
+			and _stat("settle_overload_drop") == ov0
+			and int(_gl.pipeline.call(&"queue_depth")) == 0,
+		"df=%d fl=%d st=%d dead=%d ov=%d 深度%d" % [df, fl, st,
+			_stat("settle_flush_dead") - fd0, _stat("settle_overload_drop") - ov0,
+			int(_gl.pipeline.call(&"queue_depth"))])
 	_check("P2d 伤害守恒 + 结N=真结算数（1+30=31）",
 		absf(e.hp - (hp0 - 40.0)) < 0.001 and _stat("settles") == s0 + 31,
 		"Δhp=%.3f settles=%d" % [e.hp - hp0, _stat("settles") - s0])
-	# D1 兼容：31 条旧帧戳（龄 ≤13）结果批派发不被 30 帧过期守卫丢弃
+	# D1 兼容：31 条旧帧戳（龄 ≤30 = 派发守卫窗边界内）结果批派发不被过期守卫丢弃
 	_spy.clear()
 	_gl.pipeline.call(&"dispatch_resolved_frame")
 	_check("P2d D1 兼容：12 帧强冲窗 ⊂ 30 帧派发守卫窗（31 条全量派发 · 队列清空）",
@@ -511,12 +531,15 @@ func _p3_subscribers() -> void:
 	var _r1: DamageResult = _resolve(_mk_ctx(8700, ea, 10.0, f3))
 	var _r2: DamageResult = _resolve(_mk_ctx(8701, eb, 10.0, f3))
 	var _r3: DamageResult = _resolve(_mk_ctx(8702, ec, 10.0, f3))
-	_check("P3 顺延期 EventBus 零派发（spy 0 · 仅帽内 1 条入队待派发）",
-		_spy.is_empty() and _queue_size() == 1 and _fifo_size() == 2,
-		"spy=%d q=%d fifo=%d" % [_spy.size(), _queue_size(), _fifo_size()])
+	_check("P3 顺延期 EventBus 零派发（spy 0 · 三发全在队 · 派发队空）",
+		_spy.is_empty() and int(_gl.pipeline.call(&"queue_depth")) == 3
+			and _queue_size() == 0,
+		"spy=%d q=%d 派发队=%d" % [_spy.size(),
+			int(_gl.pipeline.call(&"queue_depth")), _queue_size()])
 	_gl.pipeline.call(&"end_frame")
 	DamagePipeline.settle_budget_override = -1
-	_gl.pipeline.call(&"begin_frame", f3 + 1)  # 门关全量冲刷
+	_gl.pipeline.call(&"begin_frame", f3 + 1)  # 门关冲刷位：既有条目一次性全落
+	_gl.pipeline.call(&"flush_queue")
 	_gl.pipeline.call(&"dispatch_resolved_frame")
 	_check("P3 冲刷后每对恰一条事件（spy 3 · final 全 >0 · 无零值占位泄漏）",
 		_spy.size() == 3 and _spy[0].final_value > 0.0 and _spy[1].final_value > 0.0
@@ -558,27 +581,33 @@ func _p4_idempotent_edges() -> void:
 	var f4 := GameConfig.frame_stamp
 	_gl.pipeline.call(&"begin_frame", f4)
 	var ctxX := _mk_ctx(8800, e, 10.0, f4)
-	var rx: DamageResult = _resolve(ctxX)                    # 帽内真结算（预算耗尽）
+	var rx: DamageResult = _resolve(ctxX)                    # 开态入队（占位写幂等缓存）
 	var dupe0 := _stat("dropped_dupe")
 	var d0 := _stat("settle_deferred")
-	var rx2: DamageResult = _resolve(_mk_ctx(8800, e, 10.0, f4))  # 同键 dupe：预算尽仍折返
-	_check("P4a 真结算 dupe 预算尽仍折返缓存真结果（同实例 · 不占预算不顺延）",
-		rx2 == rx and not rx2.deferred_merge and _stat("dropped_dupe") == dupe0 + 1
-			and _stat("settle_deferred") == d0 and _fifo_size() == 0,
-		"same=%s dupe=%d fifo=%d" % [str(rx2 == rx),
-			_stat("dropped_dupe") - dupe0, _fifo_size()])
-	var ry: DamageResult = _resolve(_mk_ctx(8801, e, 10.0, f4))   # 顺延（占位入幂等缓存）
+	var rx2: DamageResult = _resolve(_mk_ctx(8800, e, 10.0, f4))  # 同键 dupe：入口幂等闸折返
+	_check("P4a 首发占位 dupe 折返同一占位（同实例 · 不重复入队）",
+		rx2 == rx and rx2.deferred_merge and _stat("dropped_dupe") == dupe0 + 1
+			and _stat("settle_deferred") == d0
+			and int(_gl.pipeline.call(&"queue_depth")) == 1,
+		"same=%s dupe=%d 深度%d" % [str(rx2 == rx),
+			_stat("dropped_dupe") - dupe0, int(_gl.pipeline.call(&"queue_depth"))])
+	var ry: DamageResult = _resolve(_mk_ctx(8801, e, 10.0, f4))   # 第二键占位（占位入幂等缓存）
 	var ry2: DamageResult = _resolve(_mk_ctx(8801, e, 10.0, f4))  # 同键 dupe：折返占位
-	_check("P4b【修后契约】顺延后同键 dupe 折返占位（同实例 · 不再并入 base）",
-		ry != null and ry.deferred_merge and ry2 == ry and _fifo_size() == 1,
-		"fifo=%d same=%s（R223 修轮 QA-2：占位写幂等缓存）" % [_fifo_size(), str(ry2 == ry)])
+	_check("P4b【修后契约】第二键同键 dupe 折返占位（同实例 · 不再并入 base）",
+		ry != null and ry.deferred_merge and ry2 == ry
+			and int(_gl.pipeline.call(&"queue_depth")) == 2,
+		"深度%d same=%s（R223 修轮 QA-2：占位写幂等缓存）"
+			% [int(_gl.pipeline.call(&"queue_depth")), str(ry2 == ry)])
 	_gl.pipeline.call(&"end_frame")
 	DamagePipeline.settle_budget_override = -1
-	_gl.pipeline.call(&"begin_frame", f4 + 1)                 # 冲刷：dupe 短路=单次落账
-	_check("P4b 冲刷单次落账（hp -20：真结算 10 + 顺延 10——pre-budget 幂等语义恢复）",
+	_gl.pipeline.call(&"begin_frame", f4 + 1)                 # 冲刷位：dupe 短路=单次落账
+	_gl.pipeline.call(&"flush_queue")                         # 落地帽 1 → 8800 落地
+	_gl.pipeline.call(&"flush_queue")                         # 8801 落地
+	_check("P4b 冲刷单次落账（hp -20：两键各落 10——dupe 折返不重复落账）",
 		absf(e.hp - (hp0 - 20.0)) < 0.001,
-		"Δhp=%.3f（真结算 10 + 顺延单次 10）" % (e.hp - hp0))
+		"Δhp=%.3f（两键各单次 10）" % (e.hp - hp0))
 	_gl.pipeline.call(&"end_frame")
+	_queue_clear()
 	_field_clear()
 
 
@@ -695,7 +724,7 @@ func _p6_real_chain() -> void:
 
 func _cleanup() -> void:
 	DamagePipeline.settle_budget_override = int(_saved.get("budget", -1))
-	_pending_clear()
+	_queue_clear()
 	_field_clear()
 	if EventBus.damage_resolved.is_connected(_on_damage_spy):
 		EventBus.damage_resolved.disconnect(_on_damage_spy)

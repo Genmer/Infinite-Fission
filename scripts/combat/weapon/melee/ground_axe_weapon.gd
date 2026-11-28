@@ -21,6 +21,9 @@
 class_name GroundAxeWeapon
 extends WeaponBase
 
+# 落地完成记录（无 class_name 文件——preload 作类型；占位结果上的附着补做）
+const SettleLanding := preload("res://scripts/core/damage/settle_landing.gd")
+
 const THROW_SPEED_DEFAULT := 640.0        # 掷斧速度缺省（.tres melee.throw_speed 键覆写）
 const SHOCK_RADIUS_DEFAULT := 96.0        # 震荡半径缺省（.tres melee.shock_radius 键覆写）
 const AXE_ACQUIRE_RADIUS := 1600.0        # 掷斧索敌半径（WeaponBase.acquire_target 同域）
@@ -209,6 +212,7 @@ func _settle_shock(p_pos: Vector2, p_radius: float, p_dmg: float) -> void:
 	# resolve → attach_requests 消费（§6.4 空=inert）→ 径向击退（MEC_KNOCK 消费点）。
 	if enemy_grid == null or damage_pipeline == null or data == null:
 		return
+	var pipe := damage_pipeline as DamagePipeline
 	var candidates: Array[Node2D] = []
 	candidates.append_array(enemy_grid.query_circle(p_pos, p_radius))
 	var elems := _element_pool()
@@ -237,7 +241,11 @@ func _settle_shock(p_pos: Vector2, p_radius: float, p_dmg: float) -> void:
 				ctx.mult_pools.append(pool)
 		if trait_stack != null:
 			trait_stack.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
-		var result: DamageResult = damage_pipeline.call(&"resolve", ctx)
+		var result: DamageResult = null
+		if pipe != null and DamagePipeline.queue_on():
+			result = pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+		else:
+			result = damage_pipeline.call(&"resolve", ctx)
 		# 落血口径双轨（同 _detonate_aoe/_charge_settle）：真件 resolve 内部已落血；透传桩由调用方落血
 		if result != null and not (damage_pipeline is DamagePipeline) \
 				and target.has_method(&"take_result"):
@@ -250,12 +258,23 @@ func _settle_shock(p_pos: Vector2, p_radius: float, p_dmg: float) -> void:
 			EventBus.call(&"emit_w8_detonated", (target as Node2D).global_position,
 				int(target.get("uid")))
 		if elemental != null:
-			for request in tctx.attach_requests:
-				elemental.call(&"apply_attach", target, int(request.get("element", 0)),
-					float(request.get("value", 0.0)), {
-						"snapshot": result.final_value if result != null else 0.0,
-						"overrides": request.get("overrides", {}),
-					})
+			# 开态占位改挂落地完成（冲刷位补做）；真结果照原式提交
+			if result != null and result.deferred_merge and pipe != null \
+					and DamagePipeline.queue_on():
+				var landing := SettleLanding.new()
+				landing.elemental = elemental
+				for request in tctx.attach_requests:
+					landing.add(int(request.get("element", 0)), float(request.get("value", 0.0)),
+						0.0, 0.0, request.get("overrides", {}),
+						SettleLanding.SNAP_FINAL, SettleLanding.HD_FINAL)
+				pipe.set_landing(result, landing)
+			else:
+				for request in tctx.attach_requests:
+					elemental.call(&"apply_attach", target, int(request.get("element", 0)),
+						float(request.get("value", 0.0)), {
+							"snapshot": result.final_value if result != null else 0.0,
+							"overrides": request.get("overrides", {}),
+						})
 		_apply_shock_knockback(target, p_pos, knock)
 		DebugStats.count(&"axe_shock_targets")
 
@@ -440,6 +459,13 @@ static func weapon_icon_tex(p_transcended: bool) -> ImageTexture:
 		TextureFactory._shade(_icon_layers(p_transcended)))
 	_icon_cache[key] = tex
 	return tex
+
+
+static func weapon_icon_store(p_transcended: bool, p_tex: ImageTexture) -> void:
+	# M2-D3：后台线程焙好的图标由 TextureFactory 在主线程经本口落账（_icon_cache 的写者仍是本脚本）；已有同键不覆盖。
+	var key := "t2" if p_transcended else "base"
+	if not _icon_cache.has(key):
+		_icon_cache[key] = p_tex
 
 
 static func _icon_layers(p_transcended: bool) -> Array:

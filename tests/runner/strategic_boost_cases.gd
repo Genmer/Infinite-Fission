@@ -141,27 +141,53 @@ func test_t4_reaction_defer_and_flush() -> void:
 	ctx.element = GameConst.ReactionType.RXN_FIR_LTG
 	ctx.pos = Vector2(100.0, 100.0)
 	
-	# 正常预算内结算
+	# M1：保帧模式反应入队返回占位（开态无当步直结）
+	var rs0 := int(pipeline.stats().get("reaction_settles", 0))
+	var rxn_hits: Array = []
+	var rxn_cb := func(elem: int, pos: Vector2, tuid: int) -> void:
+		rxn_hits.append(tuid)
+	EventBus.reaction_triggered.connect(rxn_cb)
 	var res1 := pipeline.resolve_reaction(100.0, 1.5, ctx)
-	assert_true(res1 != null and not res1.deferred_merge, "T4: 预算充足时反应应立即结算")
+	assert_true(res1 != null and res1.deferred_merge, "T4: 保帧模式反应应入队返回占位")
+	assert_true(int(pipeline.stats().get("reaction_settles", 0)) == rs0,
+		"T4: 入队步 reaction_settles 不增")
+	assert_true(pipeline.queue_depth() == 1, "T4: 反应条目在队（深度 1）")
 	
-	# 强制耗尽本帧预算
-	pipeline._settle_left = 0
-	var ctx2 := DamageContext.make()
-	ctx2.source_uid = 2
-	ctx2.target = dummy_enemy
-	ctx2.target_uid = 1001
-	ctx2.frame_stamp = 1
-	ctx2.element = GameConst.ReactionType.RXN_FIR_LTG
-	ctx2.pos = Vector2(100.0, 100.0)
+	# 冲刷位落地：final = clampf(coefficient × snapshot_atk, 0, snapshot×r_rxn_ratio)
+	var vals: Array = []
+	var val_cb := func(r: DamageResult) -> void:
+		vals.append(float(r.final_value))
+	EventBus.damage_resolved.connect(val_cb)
+	pipeline.flush_queue()
+	pipeline.dispatch_resolved_frame()
+	EventBus.damage_resolved.disconnect(val_cb)
+	assert_true(pipeline.queue_depth() == 0, "T4: 冲刷位落地后队列清空")
+	assert_true(int(pipeline.stats().get("reaction_settles", 0)) == rs0 + 1,
+		"T4: 落地后 reaction_settles +1")
+	assert_true(rxn_hits.size() == 1 and int(rxn_hits[0]) == 1001,
+		"T4: reaction_triggered 计数 == reaction_settles 增量（恰 1 次）")
+	assert_true(vals.size() == 1 and is_equal_approx(float(vals[0]), 150.0),
+		"T4: 落地 final_value == coefficient × snapshot_atk 逐位（150.0，未触告警钳）")
 	
-	var res2 := pipeline.resolve_reaction(100.0, 1.5, ctx2)
-	assert_true(res2 != null and res2.deferred_merge, "T4: 预算耗尽时保帧模式反应应顺延")
+	DamagePipeline.settle_budget_override = orig_budget
+	PerfGovernor.boost_override = orig_ov
+	EventBus.reaction_triggered.disconnect(rxn_cb)
 	
-	# 冲刷次帧
-	pipeline.begin_frame(2, true)
-	assert_true(pipeline._pending_fifo.is_empty(), "T4: 次帧冲刷后顺延队列应已结清")
-	
+	# 负例：保帧关（boost_override=0）→ 反应不入队、当步直结
+	PerfGovernor.boost_override = 0
+	DamagePipeline.settle_budget_override = 48
+	var pipeline2 := DamagePipeline.new()
+	pipeline2.begin_frame(1, true)
+	var ctxn := DamageContext.make()
+	ctxn.source_uid = 3
+	ctxn.target = dummy_enemy
+	ctxn.target_uid = 1001
+	ctxn.frame_stamp = 1
+	ctxn.element = GameConst.ReactionType.RXN_FIR_LTG
+	ctxn.pos = Vector2(100.0, 100.0)
+	var resn := pipeline2.resolve_reaction(100.0, 1.5, ctxn)
+	assert_true(resn != null and not resn.deferred_merge and pipeline2.queue_depth() == 0,
+		"T4: 保帧关时反应不入队（当步直结 · 深度 0）")
 	DamagePipeline.settle_budget_override = orig_budget
 	PerfGovernor.boost_override = orig_ov
 	dummy_enemy.free()

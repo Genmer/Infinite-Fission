@@ -75,15 +75,19 @@ func apply(p_element: int, p_value: float, p_snapshot: float = 0.0,
 	return TRIGGER_NONE
 
 
-func tick(p_game_delta: float, p_decay_lambdas: Array[float]) -> void:
+func tick(p_game_delta: float, p_decay_lambdas: Array[float], p_facs: PackedFloat64Array = PackedFloat64Array()) -> void:
 	# λ 比例衰减（F-22）+ 全部状态计时
 	# 槽 0（KIN）弃用跳过；λ 数组真源 BalanceTables.element_decay_lambda 为 7 项
 	# （FIR..DEN，无 KIN 位）——槽 i≥1 取 p_decay_lambdas[i − 1]，欠长槽兜底 0.35。
+	# p_facs 满 7 项 = 系统侧本步算好的因子；空数组走原逐槽算式（直调方旧签名兼容）。
 	for i in range(1, gauges.size()):
-		var lambda := 0.35
-		if i - 1 < p_decay_lambdas.size():
-			lambda = p_decay_lambdas[i - 1]
-		gauges[i] *= maxf(1.0 - lambda * p_game_delta, 0.0)
+		if p_facs.size() >= 7:
+			gauges[i] *= p_facs[i - 1]
+		else:
+			var lambda := 0.35
+			if i - 1 < p_decay_lambdas.size():
+				lambda = p_decay_lambdas[i - 1]
+			gauges[i] *= maxf(1.0 - lambda * p_game_delta, 0.0)
 	if burn_timer > 0.0:
 		burn_timer = maxf(burn_timer - p_game_delta, 0.0)
 		dot_tick_left -= p_game_delta

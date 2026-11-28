@@ -24,3 +24,9 @@ var audit: DamageAudit = null
 var deferred_merge: bool = false              # R223 刀R：预算顺延占位结果（final=0/不落血/
                                               # 不入派发队；真实伤害并入后续冲刷结算——调用方
                                               # 穿透/节拍照常消费，同「无管线防御」零值先例）
+var landings: Array = []                      # M1：顺延占位结果上的落地完成记录（SettleLanding
+                                              # 对象，条目落地成功后统一 run；真结果恒空——
+                                              # set_landing 对 deferred_merge=false 无操作）
+var dispatch_enq_frame: int = -1              # M1 开态：入派发队时的游戏帧号（派发过期守卫的
+                                              # 帧基准——落地可能晚于命中 30 步以上）；-1=按 frame_stamp
+var merged_hits: int = 1                      # 合并事件里含的结算条数，逐条派发时恒 1

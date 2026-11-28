@@ -789,6 +789,13 @@ static func weapon_icon_tex(p_transcended: bool) -> ImageTexture:
 	return tex
 
 
+static func weapon_icon_store(p_transcended: bool, p_tex: ImageTexture) -> void:
+	# M2-D3：后台线程焙好的图标由 TextureFactory 在主线程经本口落账（_icon_cache 的写者仍是本脚本）；已有同键不覆盖。
+	var key := "t2" if p_transcended else "base"
+	if not _icon_cache.has(key):
+		_icon_cache[key] = p_tex
+
+
 static func _icon_layers(p_transcended: bool) -> Array:
 	# 图层集（layer = {sd: SDF Callable, fill: Color, ow: 描边宽}——TextureFactory._shade 契约）。
 	# 二cu DNF 巨剑重画（用户「阔剑应该是dnf 巨剑那种形象」）：旧版 = 渐缩宽刃（弯刀读感

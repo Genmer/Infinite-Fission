@@ -131,8 +131,8 @@ func _queue_size() -> int:
 
 
 func _reset_pipe_state() -> void:
-	_gl.pipeline.get(&"_pending_pair").clear()
-	(_gl.pipeline.get(&"_pending_fifo") as Array).clear()
+	# M1：跨用例队列残留清空（原旧 FIFO 内部清理改走统一清空口）
+	_gl.pipeline.call(&"reset_run_queue")
 	(_gl.pipeline.get(&"_resolved_queue") as Array).clear()
 
 
@@ -244,13 +244,17 @@ func _test_4_legacy_semantics_intact() -> void:
 	DamagePipeline.settle_budget_override = -3
 	PerfGovernor.mode_override = 0
 	PerfGovernor.tier_override = 3
-	_check("④-3 tier3 → 帽 96（二cv#8 并档）", DamagePipeline._settle_cap_now() == 96, "")
+	_check("④-3 tier3 → 帽 192（二cv#8 并档）", DamagePipeline._settle_cap_now() == 192, "")
 	PerfGovernor.tier_override = 2
-	_check("④-3 tier2 → 帽 96", DamagePipeline._settle_cap_now() == 96, "")
+	_check("④-3 tier2 → 帽 192", DamagePipeline._settle_cap_now() == 192, "")
 	_gl.pipeline.call(&"begin_frame", 1402)
+	var hp_3 := e.hp
 	var r3 := _resolve(_mk_ctx(8402, e, 10.0, 1402))
-	_check("④-3 帽内真结算照常（final>0 · 非占位）",
-		r3 != null and r3.final_value > 0.0 and not r3.deferred_merge, "")
+	_check("④-3 开态入队占位（final=0 · deferred_merge——-3 门开走 M1 队列）",
+		r3 != null and r3.deferred_merge and r3.final_value == 0.0, "")
+	_gl.pipeline.call(&"flush_queue")                # 冲刷位：落地帽 192 → 当步落地
+	_check("④-3 冲刷位落地落血（hp 扣 10）",
+		absf(e.hp - (hp_3 - 10.0)) < 0.001, "hp=%.1f" % e.hp)
 	_gl.pipeline.call(&"end_frame")
 	PerfGovernor.mode_override = -1
 	PerfGovernor.tier_override = -1
@@ -258,13 +262,16 @@ func _test_4_legacy_semantics_intact() -> void:
 	DamagePipeline.settle_budget_override = 1
 	var def0 := _stat("settle_deferred")
 	_gl.pipeline.call(&"begin_frame", 1403)
-	_resolve(_mk_ctx(8403, e, 10.0, 1403))            # 帽内真结算（预算耗尽）
-	var r4 := _resolve(_mk_ctx(8404, e, 10.0, 1403))  # 超帽：顺延占位
-	_check("④≥0 强制帽超帽顺延（deferred_merge · settle_deferred+1 · FIFO=1）",
-		r4 != null and r4.deferred_merge and _stat("settle_deferred") == def0 + 1
-			and _fifo_size() == 1,
-		"deferred+%d fifo=%d" % [_stat("settle_deferred") - def0, _fifo_size()])
-	_gl.pipeline.call(&"end_frame")
+	_resolve(_mk_ctx(8403, e, 10.0, 1403))            # 开态入队
+	var r4 := _resolve(_mk_ctx(8404, e, 10.0, 1403))  # 入队占位
+	_check("④≥0 开态两发全入队（占位 · 深度 2）",
+		r4 != null and r4.deferred_merge
+			and int(_gl.pipeline.call(&"queue_depth")) == 2, "")
+	_gl.pipeline.call(&"flush_queue")                 # 冲刷位：落地帽 1 → 队头落地
+	_gl.pipeline.call(&"end_frame")                   # 帧末记顺 1
+	_check("④≥0 落地帽 1 落队头 + 帧末记顺 1（settle_deferred+1）",
+		_stat("settle_deferred") == def0 + 1,
+		"deferred+%d" % (_stat("settle_deferred") - def0))
 	DamagePipeline.settle_budget_override = -1
 	_reset_pipe_state()
 	_check("④恢复默认后帽回 0（headless）", DamagePipeline._settle_cap_now() == 0, "")

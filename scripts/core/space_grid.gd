@@ -217,6 +217,23 @@ func query_circle(pos: Vector2, radius: float) -> Array[Node2D]:
 	return _query_buffer
 
 
+func query_circle_pos(pos: Vector2, radius: float, out_positions: PackedVector2Array) -> Array[Node2D]:
+	# M2-A3：query_circle 同序同谓词，并按同序把精判读到的实时位置写进调用方传入的
+	# out_positions（先清空）——消费方精判与票据 pos 复用同一次读（② 段内无位移写口）
+	_query_buffer.clear()
+	out_positions.clear()
+	var mr := max_entity_radius()
+	for idx in _cells_in_range(pos, radius):
+		for cand in _buckets[idx]:
+			var c: Node2D = _snap_items[cand]
+			var reach := radius + mr
+			var cp := _pos_of(c)
+			if cp.distance_squared_to(pos) <= reach * reach:
+				_query_buffer.append(c)
+				out_positions.append(cp)
+	return _query_buffer
+
+
 func query_nearest(pos: Vector2, radius: float, exclude: Node2D) -> Node2D:
 	# 折射寻的/索敌：radius 范围内最近实体（exclude 排除原目标；空返回 null）。
 	# R231 刀A：半径常量口径同 query_circle；live 读不动。

@@ -162,12 +162,13 @@ func _test_b_entry_key() -> void:
 			and _gl.stage_probe_us_peak.has(&"entry"),
 		"entry=%s" % str(probe.get(&"entry", "无")))
 	_gl.stage_probe_enabled = false
-	# B3：行格式冻结——DiagStub 桩喂 entry 键，行不含「入」段且「他」段位仍在
+	# B3：行格式冻结——DiagStub 桩喂 entry 键，entry 不印成段且「他」段位仍在
+	# （M1 之后行尾有入队段「 入N」，桩下恒 0——判 entry 是否被印只能拿桩值 入700 查）
 	var stub := DiagStub.new()
 	stub.stage_probe_us = {&"entry": 700, &"player": 300, &"other": 200}
 	stub.stage_probe_us_peak = {}
 	var line: String = DebugStats._diag_format_line(stub, 65000)
-	_check("B3 行格式冻结：entry 不印行（无「入」段）+「他」段位仍在",
-		not line.contains("入") and line.contains("他"),
+	_check("B3 行格式冻结：entry 不印行（无「 入700」段）+「他」段位仍在",
+		not line.contains(" 入700") and line.contains("他"),
 		"line=%s" % line)
 	stub.free()

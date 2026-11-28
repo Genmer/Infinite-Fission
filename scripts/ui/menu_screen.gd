@@ -1265,6 +1265,9 @@ func _notification(p_what: int) -> void:
 	# R252D P6：带开包络销毁 → 强制结清（不许把 _save 抑制态带出面板作用域）
 	if p_what == NOTIFICATION_EXIT_TREE:
 		_panel_end_defer()
+		_free_row_caches()
+	elif p_what == NOTIFICATION_PREDELETE:
+		_free_row_caches()               # 没进过树就被释放时收不到 EXIT_TREE
 
 
 func set_blessing_modal(p_open: bool) -> void:
@@ -1338,6 +1341,43 @@ func _free_cached_rows(p_rows: Array) -> void:
 			if r.get_parent() != null:
 				r.get_parent().remove_child(r)
 			r.queue_free()
+
+
+func _free_row_caches() -> void:
+	# 离树/销毁时释放全部缓存行（含图鉴泵在建行）：Node 失去引用不释放，不释放就是退出时的
+	# 泄漏。直接 free 不排队（退出时队列可能来不及清）；离树后菜单若被挂回，各面板按空缓存重建
+	var rows: Array = _codex_pump_rows.duplicate()
+	for tab_v in _codex_page_cache:
+		rows.append_array(_codex_page_cache[tab_v])
+	for page_v in _ach_page_cache:
+		rows.append_array(_ach_page_cache[page_v]["rows"])
+	rows.append_array(_char_rows_cache.get("rows", []))
+	for diff_v in _map_rows_cache:
+		rows.append_array(_map_rows_cache[diff_v])
+	rows.append_array(_rec_rows_cache)
+	rows.append_array(_upg_rows_cache)
+	rows.append_array(_dly_rows_cache)
+	var seen := {}
+	for row_v in rows:
+		var row: Node = row_v as Node
+		if row == null or not is_instance_valid(row):
+			continue
+		var rid: int = row.get_instance_id()
+		if seen.has(rid):
+			continue
+		seen[rid] = true
+		if row.get_parent() != null:
+			row.get_parent().remove_child(row)
+		row.free()
+	_codex_page_cache.clear()
+	_codex_pump_tab = ""
+	_codex_pump_rows = []
+	_ach_page_cache.clear()
+	_char_rows_cache.clear()
+	_map_rows_cache.clear()
+	_rec_rows_cache = []
+	_upg_rows_cache = []
+	_dly_rows_cache = []
 
 
 func _invalidate_map_rows_cache() -> void:

@@ -25,6 +25,7 @@ const SimQueryShare = preload("res://scripts/combat/weapon/sim_query_share.gd")
 static var _kill_ledger: Dictionary = {}       # uid -> {tags:int, freeze:float}
 static var _kill_ledger_fifo: Array[int] = []  # 落账 FIFO（环形淘汰序）
 static var _kill_ledger_fn: Callable = Callable()
+static var sub_group_stagger: bool = false      # M3-T1（待用户拍板）：副武组挪到主武器组不执行的步
 
 
 static func _static_init() -> void:
@@ -712,8 +713,14 @@ func tick(p_game_delta: float, p_move_delta: Vector2) -> void:
 						and weapon.has_method(&"effective_slash_radius"):
 					melee_sanctuary_r = maxf(melee_sanctuary_r,
 						float(weapon.call(&"effective_slash_radius")))
-		# R291 峰值刀：深载副武四分频——副本/镜面/护航舰组每 2 个武器执行拍跑 1 次
-		#（=每 4 物理步），执行拍 dt×4 秒基守恒（冷却/词条计时/奏鸣加速全 dt 缩放，
+	# 副武组入口步：默认同主武器组（武器执行拍）。M3-T1 开且降载时只在跳步进入，
+	# 主武器组与副武组不同步执行；非降载工况每步进入。
+	var _sub_enter := _wp_run
+	if sub_group_stagger and PerfGovernor.weapon_lod_on():
+		_sub_enter = not _wp_run
+	if _sub_enter:
+		# R291 峰值刀：深载副武四分频——副本/镜面/护航舰组每 4 物理步跑 1 次
+		# 执行拍 dt×4 秒基守恒（冷却/词条计时/奏鸣加速全 dt 缩放，
 		# 与 A 刀 dt×2 同族数学，频次再折半）。vc89 真机：副武µs 100-204k/s 占玩段约
 		# 1/3 且事件量 dt 折算省不掉 ⇒ 唯一可直砍轴=执行频次。boost 关/deep 关 →
 		# _sub_run 恒真、dt 原值（关态逐位不变）。
@@ -726,6 +733,8 @@ func tick(p_game_delta: float, p_move_delta: Vector2) -> void:
 			else:
 				_sub_dt = p_game_delta * 4.0
 				WeaponBase.lod_beats = 4            # 副武组执行拍子拍数（dt×4 配对）
+		if not _wp_run and _sub_run:
+			WeaponBase.lod_dt_doubled = true        # 跳步上本步开头写的是假；副武组靠它走 dt×4 子拍路径
 		# R183 僚机复制武器同拍驱动（副本不在 weapon_slots——独立数组，到期回收）
 		var _c_t0 := Time.get_ticks_usec()
 		if _sub_run:
@@ -1363,6 +1372,7 @@ func _sub_field_pulse() -> void:
 	# 击退照 _stomp_pulse 鸭子调用（Boss 免疫/精英 ×0.35 自动继承）
 	var grid: Variant = _deps.get("enemy_grid")
 	var pipeline: Variant = _deps.get("pipeline")
+	var pipe := pipeline as DamagePipeline
 	var w0: Variant = weapon_slots[0] if weapon_slots.size() > 0 else null
 	if grid == null or w0 == null:
 		return
@@ -1382,7 +1392,9 @@ func _sub_field_pulse() -> void:
 		ctx.crit_chance = 0.0                       # 技能通道不吃暴击（同 nova）
 		ctx.pos = (e as Node2D).global_position
 		_inject_relic_pools(ctx, e)                 # R199 D07 遗物乘区同注入
-		if pipeline != null and (pipeline as Object).has_method(&"resolve"):
+		if pipe != null and DamagePipeline.queue_on():
+			pipe.resolve(ctx, DamagePipeline.SOURCE_FIELD, true)
+		elif pipeline != null and (pipeline as Object).has_method(&"resolve"):
 			pipeline.call(&"resolve", ctx)
 		if e.has_method(&"knockback"):
 			e.call(&"knockback",
@@ -1397,6 +1409,7 @@ func _skill_poison_nova() -> void:
 	# 接住 resolve 返回的 killed 位喂层 + 死者原地腐沼爆裂（50% × 140px，深度 1）
 	var grid: Variant = _deps.get("enemy_grid")
 	var pipeline: Variant = _deps.get("pipeline")
+	var pipe := pipeline as DamagePipeline
 	var w0: Variant = weapon_slots[0] if weapon_slots.size() > 0 else null
 	if grid == null or w0 == null:
 		return
@@ -1424,7 +1437,11 @@ func _skill_poison_nova() -> void:
 		ctx.pos = (e as Node2D).global_position
 		_inject_relic_pools(ctx, e)               # R199 D07：技能通道遗物乘区（管线⑤主通道直消费）
 		var res: Variant = null
-		if pipeline != null and (pipeline as Object).has_method(&"resolve"):
+		# 直结理由：res.killed 同步喂腐化精华层与爆裂锚点——顺延占位拿不到当步击杀
+		if pipe != null and DamagePipeline.queue_on():
+			res = pipe.resolve_direct(ctx, DamagePipeline.SOURCE_OTHER)
+			settled += 1
+		elif pipeline != null and (pipeline as Object).has_method(&"resolve"):
 			res = (pipeline as Object).call(&"resolve", ctx)   # R246：接住返回值（原来丢弃）
 			settled += 1
 		if sublime and res is DamageResult and (res as DamageResult).killed:
@@ -1445,6 +1462,7 @@ func _resolve_corpse_blasts(p_anchors: Array[Vector2], p_panel: float,
 	_blast_uid_seq += 1
 	var blast_uid := int(get_instance_id()) + _blast_uid_seq * 1000000
 	var blasted := {}
+	var pipe := p_pipeline as DamagePipeline
 	for anchor in p_anchors:
 		EventBus.emit_kill_blast(anchor, SUBLIME_BLAST_RADIUS)   # 表现：复用爆炸环通道
 		DebugStats.count(&"poison_blast")
@@ -1467,7 +1485,10 @@ func _resolve_corpse_blasts(p_anchors: Array[Vector2], p_panel: float,
 			ctx.pos = (e as Node2D).global_position
 			_inject_relic_pools(ctx, e)            # 遗物乘区同注
 			var res: Variant = null
-			if p_pipeline != null and (p_pipeline as Object).has_method(&"resolve"):
+			# 直结理由：res.killed 同步喂层（闭环不回流锚点）——顺延占位拿不到当步击杀
+			if pipe != null and DamagePipeline.queue_on():
+				res = pipe.resolve_direct(ctx, DamagePipeline.SOURCE_OTHER)
+			elif p_pipeline != null and (p_pipeline as Object).has_method(&"resolve"):
 				res = (p_pipeline as Object).call(&"resolve", ctx)
 			if res is DamageResult and (res as DamageResult).killed:
 				_gain_mank_essence(e)              # 闭环：爆裂击杀同样喂层（不 append——深度 1）
@@ -1857,6 +1878,7 @@ func _shadow_sweep_damage(p_from: Vector2, p_to: Vector2, p_dmg_pct: float) -> v
 	# 结算口径 = _skill_poison_nova（AOE_SECONDARY + KIN + crit 0 + 遗物注入 + pipeline）
 	var grid: Variant = _deps.get("enemy_grid")
 	var pipeline: Variant = _deps.get("pipeline")
+	var pipe := pipeline as DamagePipeline
 	var w0: Variant = weapon_slots[0] if weapon_slots.size() > 0 else null
 	if grid == null or w0 == null:
 		return
@@ -1880,7 +1902,9 @@ func _shadow_sweep_damage(p_from: Vector2, p_to: Vector2, p_dmg_pct: float) -> v
 			ctx.crit_chance = 0.0
 			ctx.pos = (e as Node2D).global_position
 			_inject_relic_pools(ctx, e)
-			if pipeline != null and (pipeline as Object).has_method(&"resolve"):
+			if pipe != null and DamagePipeline.queue_on():
+				pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+			elif pipeline != null and (pipeline as Object).has_method(&"resolve"):
 				pipeline.call(&"resolve", ctx)
 	if not hit_uids.is_empty():
 		DebugStats.count(&"shadow_dash_sweep")
@@ -1891,6 +1915,7 @@ func _shadow_echo_blast(p_pos: Vector2) -> void:
 	#          + 110px 拂弹帽 6（team==1 才清——stomp 清弹段模板）
 	var grid: Variant = _deps.get("enemy_grid")
 	var pipeline: Variant = _deps.get("pipeline")
+	var pipe := pipeline as DamagePipeline
 	var base := _weapon0_base_atk()
 	if grid != null and base > 0.0 and pipeline != null \
 			and (pipeline as Object).has_method(&"resolve"):
@@ -1908,7 +1933,10 @@ func _shadow_echo_blast(p_pos: Vector2) -> void:
 			ctx.crit_chance = 0.0
 			ctx.pos = (e as Node2D).global_position
 			_inject_relic_pools(ctx, e)
-			(pipeline as Object).call(&"resolve", ctx)
+			if pipe != null and DamagePipeline.queue_on():
+				pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+			else:
+				(pipeline as Object).call(&"resolve", ctx)
 			if e.has_method(&"knockback"):
 				e.call(&"knockback",
 					((e as Node2D).global_position - p_pos).normalized() * SHADOW_ECHO_KNOCK)
@@ -2042,6 +2070,7 @@ func _vortex_blast() -> void:
 	# R246 奇点·末爆：窗尽 220px 结算 120% 主武器 ATK（照 nova 结算模板）
 	var grid: Variant = _deps.get("enemy_grid")
 	var pipeline: Variant = _deps.get("pipeline")
+	var pipe := pipeline as DamagePipeline
 	var base := _weapon0_base_atk()
 	if grid == null or pipeline == null or not (pipeline as Object).has_method(&"resolve"):
 		return
@@ -2059,7 +2088,10 @@ func _vortex_blast() -> void:
 		ctx.crit_chance = 0.0
 		ctx.pos = (e as Node2D).global_position
 		_inject_relic_pools(ctx, e)
-		(pipeline as Object).call(&"resolve", ctx)
+		if pipe != null and DamagePipeline.queue_on():
+			pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+		else:
+			(pipeline as Object).call(&"resolve", ctx)
 	EventBus.emit_kill_blast(global_position, VORTEX_BLAST_RADIUS)
 
 
@@ -2127,6 +2159,7 @@ func _poison_catalysis_burst() -> void:
 	# R246 催化解离：领域消散瞬间对所有带层敌人（不限域内——毒已入体）按层数终结结算后清层；
 	# 错帧执行（tick 顶部 pending）——末跳与窗归零同帧会被管线幂等键 (source,target,frame) 吞跳
 	var pipeline: Variant = _deps.get("pipeline")
+	var pipe := pipeline as DamagePipeline
 	var base := _weapon0_base_atk()
 	for uid in _poison_stack_table.keys():
 		var rec: Variant = _poison_stack_table[uid]
@@ -2148,7 +2181,10 @@ func _poison_catalysis_burst() -> void:
 		ctx.crit_chance = 0.0
 		ctx.pos = (e as Node2D).global_position
 		_inject_relic_pools(ctx, e)
-		(pipeline as Object).call(&"resolve", ctx)
+		if pipe != null and DamagePipeline.queue_on():
+			pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+		else:
+			(pipeline as Object).call(&"resolve", ctx)
 	_poison_stack_table.clear()
 	DebugStats.count(&"poison_catalysis_burst")
 
@@ -2165,6 +2201,7 @@ func _poison_cloud_pulse() -> void:
 	# 毒云单跳：网格圆查询 → 刷新减速窗 + 逐敌结算毒伤（域外敌由 ext_slow_left 到期自愈）
 	var grid: Variant = _deps.get("enemy_grid")
 	var pipeline: Variant = _deps.get("pipeline")
+	var pipe := pipeline as DamagePipeline
 	var w0: Variant = weapon_slots[0] if weapon_slots.size() > 0 else null
 	if grid == null:
 		return
@@ -2196,7 +2233,10 @@ func _poison_cloud_pulse() -> void:
 		ctx.crit_chance = 0.0                    # 领域 DoT 不暴击（稳定期望口径）
 		ctx.pos = (e as Node2D).global_position
 		_inject_relic_pools(ctx, e)              # R199 D07：技能通道遗物乘区（管线⑤主通道直消费）
-		pipeline.call(&"resolve", ctx)
+		if pipe != null and DamagePipeline.queue_on():
+			pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+		else:
+			pipeline.call(&"resolve", ctx)
 		if skill_sublime:
 			_poison_stack_add(e)                 # R246 毒蚀：结算后 +1 层（帽 12）
 	DebugStats.count(&"poison_cloud_pulse")

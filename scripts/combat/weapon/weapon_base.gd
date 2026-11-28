@@ -64,6 +64,15 @@ var relic_handler: RelicHandler = null         # 注入（集成包 B.2：遗物
 var wave_director: WaveDirector = null         # 注入（集成包 B.4：SYN_FIRST_STRIKE 波首命中位）
 
 var _panel_cache: Dictionary = {}              # 面板快照缓存（词条挂载/升级时失效）
+# M2-A1：面板扁平字段——与 _panel_cache 同寿命（build_panel_snapshot 重建时赋值、
+# _invalidate_panel 清空），命中链直读免逐命中 Dictionary.get
+var _flat_base_atk: float = 0.0
+var _flat_crit_rate: float = 0.05
+var _flat_crit_mult: float = 2.0
+var _flat_entries: Array = []                  # 与快照里同一个 add_entries 数组引用（只读）
+# M2-A1：get_hp_pct 缓存 Callable（按 player 实例重建，仍调同一方法）
+var _hp_pct_cb: Callable = Callable()
+var _hp_pct_owner: Node2D = null
 var _blend_gen: int = -1                       # R188②：混色缓存世代锚（-1=未建；setup 复位
                                                # 防复用残留——新栈世代归零可与旧锚撞号）
 var _blend_cache := Color.WHITE                # R188②：世代未变时直出的混色缓存（化身/刀体
@@ -510,25 +519,26 @@ func build_panel_snapshot() -> Dictionary:
 	snapshot["add_pool_sums"] = add_soa
 	snapshot["add_total"] = ModifierStack.fold_add_total(add_soa)
 	_panel_cache = snapshot
+	_flat_base_atk = snapshot["base_atk"]
+	_flat_crit_rate = snapshot["crit_rate"]
+	_flat_crit_mult = snapshot["crit_mult"]
+	_flat_entries = snapshot["add_entries"]
 	return snapshot
 
 
 func build_damage_context(p_target: Node2D) -> DamageContext:
 	# 武器侧聚合 ctx（近战/光束等无投射物路径；投射物路径经 panel_snapshot 展开）
-	var snapshot := build_panel_snapshot()
-	var ctx := DamageContext.make()
+	build_panel_snapshot()                       # 失效时重建快照并同步 _flat_* 扁平字段
+	var ctx := DamageContext.new()
 	ctx.source_uid = uid
 	ctx.target = p_target
-	ctx.target_uid = int(p_target.get("uid"))
+	ctx.target_uid = (p_target as Enemy).uid if p_target is Enemy else int(p_target.get("uid"))
 	ctx.frame_stamp = GameConfig.frame_stamp
-	ctx.base_atk = float(snapshot.get("base_atk", 0.0))
-	ctx.flat_bonus = float(snapshot.get("flat_bonus", 0.0))
-	ctx.crit_chance = float(snapshot.get("crit_rate", 0.0))
-	ctx.crit_mult = float(snapshot.get("crit_mult", 2.0))
-	var entries: Variant = snapshot.get("add_entries", [])
-	if entries is Array:
-		for entry in entries:
-			ctx.add_entries.append(entry)
+	ctx.base_atk = _flat_base_atk
+	ctx.flat_bonus = 0.0
+	ctx.crit_chance = _flat_crit_rate
+	ctx.crit_mult = _flat_crit_mult
+	ctx.add_entries.append_array(_flat_entries)
 	ctx.element = GameConst.Element.KIN
 	ctx.is_first_hit_of_wave = is_wave_first_hit()   # B.4：波首命中位（SYN_FIRST_STRIKE）
 	# R199 F10：玩家血线条件输入（PLAYER_HP_BELOW 背水 / PLAYER_HP_ABOVE 壁垒——
@@ -571,6 +581,7 @@ func settle_aoe(p_pos: Vector2, p_radius: float, p_atk: float, p_secondary: bool
 	# 落血口径双轨：真件管线 resolve 内部落血（9b）；透传桩由本方法落血（见循环内注释）
 	if enemy_grid == null or damage_pipeline == null:
 		return
+	var pipe := damage_pipeline as DamagePipeline
 	var candidates: Array[Node2D] = []
 	candidates.append_array(enemy_grid.query_circle(p_pos, p_radius))
 	for target in candidates:
@@ -586,7 +597,11 @@ func settle_aoe(p_pos: Vector2, p_radius: float, p_atk: float, p_secondary: bool
 		if p_secondary:
 			ctx.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
 		ctx.pos = (target as Node2D).global_position
-		var result: DamageResult = damage_pipeline.call(&"resolve", ctx)
+		var result: DamageResult = null
+		if pipe != null and DamagePipeline.queue_on():
+			result = pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+		else:
+			result = damage_pipeline.call(&"resolve", ctx)
 		if result == null:
 			continue
 		# 落血口径双轨（审查修复 A）：真件 DamagePipeline 九步 9b 在 resolve 内部已
@@ -847,6 +862,10 @@ func _on_tick_post(p_game_delta: float) -> void:
 
 func _invalidate_panel() -> void:
 	_panel_cache = {}
+	_flat_base_atk = 0.0
+	_flat_crit_rate = 0.05
+	_flat_crit_mult = 2.0
+	_flat_entries = []
 	# R220 刀5：主栈运行世代 bump + 清借出池（三失效面统一口——①选卡 attach_trait
 	# ②MILESTONE 质变 value_mult ③MULT/ELE 取优换定义在 trait_stack.attach 内自 bump；
 	# 方案书刀5：只重置运行位不重建词条集 = 新弹带旧栈，故借出件按世代弃件重建）
@@ -908,6 +927,8 @@ func _tick_quota_defer() -> void:
 
 func _read_resist(p_target: Node2D) -> float:
 	# 目标抗性快照（KIN 通道；光束/近战为动能伤害）
+	if p_target is Enemy:
+		return (p_target as Enemy).get_resist(GameConst.Element.KIN)
 	if p_target != null and p_target.has_method(&"get_resist"):
 		return float(p_target.call(&"get_resist", GameConst.Element.KIN))
 	return 0.0
@@ -917,9 +938,10 @@ func inject_vuln_pool(p_ctx: DamageContext, p_target: Node2D) -> void:
 	# 目标侧易伤乘区注入（A2 §1.8：vuln 池在⑤入池——冰冻易伤 ×1.25 正式路径）。
 	# 集成包 B.7 去重：build_damage_context 与 collect_context_mults 双入口共用本方法，
 	# 同一 ctx 已含 vuln 池时跳过（管线防御层虽可 max 合并，注入侧去重保名额/审计干净）。
-	if p_target == null or has_mult_pool(p_ctx, &"vuln"):
+	if p_target == null or (not p_ctx.mult_pools.is_empty() and has_mult_pool(p_ctx, &"vuln")):
 		return
-	var state: Variant = p_target.get("elemental")
+	var state: Variant = (p_target as Enemy).elemental if p_target is Enemy \
+		else p_target.get("elemental")
 	if state is ElementalState:
 		var factor := (state as ElementalState).get_vuln_factor()
 		if factor > 1.0:
@@ -950,7 +972,10 @@ func player_hp_pct() -> float:
 	# laser_beam._settle_one_tick 经本武器问询；无玩家/未暴露 get_hp_pct → 1.0 满血安全值，
 	# 投射物路径 projectile_base._player_hp_pct 同式）
 	if player != null and is_instance_valid(player) and player.has_method(&"get_hp_pct"):
-		return float(player.call(&"get_hp_pct"))
+		if _hp_pct_owner != player:
+			_hp_pct_owner = player
+			_hp_pct_cb = Callable(player, &"get_hp_pct")
+		return float(_hp_pct_cb.call())
 	return 1.0
 
 

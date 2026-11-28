@@ -16,6 +16,7 @@ static var _dedup_weapon: int = 0             # 去重集合归属：武器 uid 
 static var _dedup_frame: int = 0
 static var _dedup_targets: Dictionary = {}
 static var burst_max_targets_override: int = -1   # R301 测量注入口：同武器同帧迸裂最多真结算几个目标；-1 = 不限（现行）
+static var burst_pos_query_override: int = -1     # M2-A3：-1 query_circle_pos / 0 = query_circle + 逐候选重读（改前口径）
 static var _cap_weapon: int = 0                # 上限计数归属：武器 uid 与帧号任一变化即清零
 static var _cap_frame: int = 0
 static var _cap_settled: int = 0
@@ -71,10 +72,25 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 		_cap_weapon = p_ctx.weapon.uid
 		_cap_frame = GameConfig.frame_stamp
 		_cap_settled = 0
-	var _cands: Array[Node2D] = grid.query_circle(pos, radius)
+	# 位置数组只在开态用：开态入队不结算，同一次调用内没有嵌套查询去改写共享候选缓冲。
+	# 关态的同步结算会嵌套查询（击杀 → 遗物范围伤害），所以关态逐候选重读位置
+	var burst_pos_query: bool = burst_pos_query_override != 0
+	var wuid: int = p_ctx.weapon.uid
+	var frame: int = GameConfig.frame_stamp
+	var cap_on: bool = burst_max_targets_override >= 0
+	# 票据（pipe/on 循环外取一次）：迸裂次级结算入队，落地时才建最小 ctx
+	var pipe := pipeline as DamagePipeline
+	var on := pipe != null and DamagePipeline.queue_on()
+	var pos_static: bool = burst_pos_query and on
+	var cand_pos := PackedVector2Array()
+	var _cands: Array[Node2D] = grid.query_circle_pos(pos, radius, cand_pos) if pos_static \
+		else grid.query_circle(pos, radius)
 	var settled := 0
 	var skipped := 0
-	for cand in _cands:
+	var ci := 0
+	while ci < _cands.size():                 # 每轮按缓冲当前长度续排，同改前 for-in（嵌套查询会改写共享候选缓冲）
+		var cand: Node2D = _cands[ci]
+		ci += 1
 		var en := cand as Enemy
 		if cand == null or cand == exclude or (bool(cand.get("dead")) if en == null else en.dead):
 			continue
@@ -85,7 +101,8 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 			var hr: Variant = cand.get("hitbox_r")
 			if hr != null:
 				reach += float(hr)
-		if (cand as Node2D).global_position.distance_to(pos) > reach:
+		var cpos: Vector2 = cand_pos[ci - 1] if pos_static else (cand as Node2D).global_position
+		if cpos.distance_to(pos) > reach:
 			continue
 		var uid: int = int(cand.get("uid")) if en == null else en.uid
 		if dedup and _dedup_targets.has(uid):
@@ -93,20 +110,24 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 			dropped_dupe += 1
 			(pipeline as DamagePipeline).count_stat("dropped_dupe")
 			continue
-		if burst_max_targets_override >= 0 and _cap_settled >= burst_max_targets_override:
+		if cap_on and _cap_settled >= burst_max_targets_override:
 			break
-		var ctx := DamageContext.make()
-		ctx.source_uid = p_ctx.weapon.uid
-		ctx.target = cand
-		ctx.target_uid = uid
-		ctx.frame_stamp = GameConfig.frame_stamp
-		ctx.base_atk = atk
-		ctx.element = GameConst.Element.KIN
-		ctx.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
-		ctx.pos = (cand as Node2D).global_position
 		if dedup:
 			_dedup_targets[uid] = true
-		pipeline.call(&"resolve", ctx)        # 步骤 9b 内部落血（见头注释通道说明）
+		if on and en != null:
+			pipe._enqueue_burst_ticket(wuid, en, uid, frame, atk,
+				GameConst.HIT_IS_AOE_SECONDARY, cpos)
+		else:
+			var ctx := DamageContext.make()
+			ctx.source_uid = wuid
+			ctx.target = cand
+			ctx.target_uid = uid
+			ctx.frame_stamp = frame
+			ctx.base_atk = atk
+			ctx.element = GameConst.Element.KIN
+			ctx.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
+			ctx.pos = cpos
+			pipeline.call(&"resolve", ctx)        # 步骤 9b 内部落血（见头注释通道说明）
 		settled += 1
 		_cap_settled += 1
 	if settled + skipped > 0:

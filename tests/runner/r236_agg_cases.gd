@@ -9,8 +9,10 @@
 # ⑤ 冲刷死亡复检：组建后敌亡 → dispatch 冲刷走 settle_flush_dead、零结算事件零落血
 # ⑥ 多目标分组：2 目标×2 发 → 2 组 2 事件、各自减量独立正确
 # ⑦ 跨帧分组：帧1 冲刷后帧2 同目标新组 → 两事件（begin_frame 清缓存+组表帧界）
-# ⑧ 超帽回潮闸：帽=1 + 3 组 → dispatch 冲 1 组、2 组并入 R223 顺延（agg_overflow_defer=2）→
-#    下帧 begin_frame 帧头冲刷余组落地
+# ⑧ 开态不聚合（M1 迁移：原「超帽回潮闸」随旧顺延实现作废——开态聚合块让位，
+#    resolve 全入队：agg_merged=0 · settle_enqueued+3）；不清队，帽=1 下三步每步落 1 条
+#    （深度 2→1→0）、三敌各承伤 10
+#    （①~⑦⑨⑩ 跑在 M1 关态：queue_override=0——只给 -3 会开队列，全部入队不即时结算）
 # ⑨ end_frame 兜底：提交后不 dispatch 直接 end_frame → 残组并入顺延 FIFO 零丢失（下帧冲刷）
 # ⑩ crit 期望守恒（统计带）：crit0.5 双臂对拍（agg vs 非 agg 同种子同轮数）总伤害比值 ∈[0.9,1.1]
 # ⑪ 套件总项数断言（R231 假绿教训）
@@ -43,6 +45,7 @@ func run(p_tree: SceneTree) -> void:
 	# headless 预算门默认关（cap_now=0——组冲刷会走 R223 门关顺延路径）；-3=模拟
 	# 真机门（r223 ⑦/r233 tiers 同款注入）——组冲刷主路径可达。
 	DamagePipeline.settle_budget_override = -3
+	DamagePipeline.queue_override = 0               # M1 队列关态（聚合块只在关态存在；-3 单独会开队列）
 	PerfGovernor.mode_override = 0                  # 帧率优先（r223 ⑦ 同款——门内 tier 映射可达）
 	PerfGovernor.tier_override = 1
 	_cb = func(r: DamageResult) -> void: _spy.append(
@@ -97,6 +100,7 @@ func _cleanup() -> void:
 	EventBus.damage_resolved.disconnect(_cb)
 	DamagePipeline.OVERKILL_AGGREGATE = false           # 复位=源默认关态（翻开试验被开态电池 28 红否决，见 docs/qa 证据）
 	DamagePipeline.settle_budget_override = -1
+	DamagePipeline.queue_override = -1
 	PerfGovernor.mode_override = -1
 	PerfGovernor.tier_override = -1
 	_release_field()
@@ -365,33 +369,50 @@ func _test_7_cross_frame_groups() -> void:
 	_endframe()
 
 
-# ── ⑧ 超帽回潮闸 ──────────────────────────────────────────────────
+# ── ⑧ 开态不聚合（M1） ────────────────────────────────────────────
 
 func _test_8_overflow_to_defer() -> void:
-	print("── ⑧ 超帽回潮闸 ──")
+	print("── ⑧ 开态不聚合（OVERKILL 块让位入队） ──")
 	_release_field()
 	_gl.enemy_grid.rebuild(_empty_items())
 	DamagePipeline.OVERKILL_AGGREGATE = true
-	DamagePipeline.settle_budget_override = 1         # 强制帽=1（r223 套件同款注入）
-	var o0 := _statsi("agg_overflow_defer")
+	DamagePipeline.settle_budget_override = 1         # 开态（queue_on 真——聚合块让位）
+	DamagePipeline.queue_override = -1
+	var m0 := _statsi("agg_merged")
+	var q0 := _statsi("settle_enqueued")
 	_frame(true, 9)
+	var es: Array[Enemy] = []
 	for i in 3:
-		var e := _spawn_enemy(1.0e9, Vector2(200.0 + 120.0 * i, 600.0))
+		es.append(_spawn_enemy(1.0e9, Vector2(200.0 + 120.0 * i, 600.0)))
 	_gl.enemy_grid.rebuild(_gl.spawner.active)
 	for i in 3:
 		var b := _spawn_bullet(Vector2(200.0 + 120.0 * i, 600.0))
 		b._tick_fast_player(DT)
-	_dispatch()
-	_check("组数超帽并入 R223 顺延（agg_overflow_defer=2）",
-		_statsi("agg_overflow_defer") - o0 == 2, str(_statsi("agg_overflow_defer") - o0))
+	_check("M1 开态不聚合（agg_merged=0 · settle_enqueued+3 · 深度 3）",
+		_statsi("agg_merged") == m0 and _statsi("settle_enqueued") - q0 == 3
+			and int(_gl.pipeline.call(&"queue_depth")) == 3,
+		"m+%d q+%d 深度%d" % [_statsi("agg_merged") - m0,
+			_statsi("settle_enqueued") - q0, int(_gl.pipeline.call(&"queue_depth"))])
 	_endframe()
-	DamagePipeline.settle_budget_override = -3       # 复位帽（套件真机门口径）——帧头冲刷余组
-	_frame(true, 10)                                 # 帧头冲刷余组
-	var flushed: int = 0
-	for e in _gl.spawner.active:
-		if e.hp < 1.0e9:
-			flushed += 1
-	_check("下帧帧头冲刷余组落地（3 敌皆承伤）", flushed == 3, str(flushed))
+	# 不清队：帽=1，下三步每步只落 1 条（深度 2→1→0），三敌各承伤 10、全程不聚合
+	var depths: Array[int] = []
+	for f in [10, 11, 12]:
+		_frame(true, f)
+		_gl.pipeline.call(&"flush_queue")
+		depths.append(int(_gl.pipeline.call(&"queue_depth")))
+		_endframe()
+	var hurt_ok := true
+	for e in es:
+		if absf(e.hp - 1.0e9 + 10.0) > 0.0001:
+			hurt_ok = false
+	_check("下三步逐步落地（帽=1：深度 2→1→0 · 3 敌各承伤 10 · 不聚合）",
+		depths == [2, 1, 0] and hurt_ok and _statsi("agg_merged") == m0,
+		"深度%s 承伤%s m+%d" % [str(depths), str(hurt_ok), _statsi("agg_merged") - m0])
+	_release_field()
+	_gl.enemy_grid.rebuild(_empty_items())
+	DamagePipeline.settle_budget_override = -3
+	DamagePipeline.queue_override = 0
+	_frame(true, 13)
 	_dispatch()
 	_endframe()
 

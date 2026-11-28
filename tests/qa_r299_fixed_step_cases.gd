@@ -351,7 +351,7 @@ func _test_c_second_conservation() -> void:
 	_check("C2 ⑨时间窗族 STALE_FRAME_WINDOW 秒值守恒（v90/90==v60/60——0.5s，容差 0）",
 		float(window90) / 90.0 == float(window60) / 60.0,
 		"%d/90 vs %d/60" % [window90, window60])
-	_check("C3 ⑨每帧帽族 SETTLE_BUDGET 每秒总量守恒（t1/t2：v90×90==v60×60——2880/5760/s，容差 0）",
+	_check("C3 ⑨每帧帽族 SETTLE_BUDGET 每秒总量守恒（t1/t2：v90×90==v60×60——5760/11520/s，容差 0）",
 		bt1_90 * 90 == bt1_60 * 60 and bt2_90 * 90 == bt2_60 * 60,
 		"t1 %d×90 vs %d×60 / t2 %d×90 vs %d×60" % [bt1_90, bt1_60, bt2_90, bt2_60])
 	_check("C4 ⑨每帧帽族 DISPATCH 每秒总量守恒（v90×90==v60×60——2880/s，容差 0）",

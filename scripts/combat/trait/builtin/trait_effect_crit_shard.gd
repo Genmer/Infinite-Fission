@@ -46,7 +46,11 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 	ctx.pos = (target as Node2D).global_position
 	var pipeline: RefCounted = p_ctx.weapon.damage_pipeline
 	if pipeline != null and pipeline.has_method(&"resolve"):
-		pipeline.call(&"resolve", ctx)        # 步骤 9b 内部落血（见头注释通道说明）
+		var pipe := pipeline as DamagePipeline
+		if pipe != null and DamagePipeline.queue_on():
+			pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+		else:
+			pipeline.call(&"resolve", ctx)        # 步骤 9b 内部落血（见头注释通道说明）
 		DebugStats.count(&"crit_shard_triggered")
 
 

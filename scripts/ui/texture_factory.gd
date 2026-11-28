@@ -13,6 +13,8 @@ static var _cache: Dictionary = {}            # 键 -> ImageTexture（惰性生�
 static var _img_cache: Dictionary = {}        # enemy 基图键 -> Image（同源旁表）
 # 烤图计时观测口（R301_TEXBAKE=1 开）：单次 ≥1000µs 打印 TEXBAKE 行，量局内一次性大烘焙
 static var texbake_trace: bool = OS.get_environment("R301_TEXBAKE") == "1"
+# M2-D3 后台线程焙像素开关：-1 自动（无头关、其余开）/ 0 关（原同步路径）/ 1 强制开（测试用）
+static var bake_thread_override: int = -1
 
 
 # ── 实体贴图 ──────────────────────────────────────────────────────
@@ -21,14 +23,7 @@ static func bead(p_fill: Color, p_size: int = 64, p_highlight: bool = true) -> I
 	# 描边占径 ~18%——小半径弹珠（r5~14）缩放后描边仍 ≥1.6px，亮底可辨
 	var key := "bead_%s_%d_%s" % [p_fill.to_html(), p_size, str(p_highlight)]
 	return _cached(key, func() -> ImageTexture:
-		var r := float(p_size) * 0.5 - 9.0
-		var layers: Array = [
-			{"sd": _circle_at(Vector2.ZERO, r), "fill": p_fill, "ow": 9.0},
-		]
-		if p_highlight:
-			layers.append({"sd": _circle_at(Vector2(-r * 0.34, -r * 0.38), r * 0.3),
-				"fill": Color(1.0, 1.0, 1.0, 0.95), "ow": 0.0})
-		return _render(p_size, p_size, _shade(layers)))
+		return _bake_plan_sync(_plan_bead(p_fill, p_size, p_highlight)))
 
 
 static func ship(p_silhouette: bool = false) -> ImageTexture:
@@ -113,9 +108,7 @@ static func enemy_tex(p_kind: StringName, p_angry: bool = false) -> ImageTexture
 	# （图层装配拆至 _enemy_layers——lambda 体不以 match 臂收尾，规避 Godot 4.3 解析器限制）
 	var key := "enemy_%s_%s" % [String(p_kind), str(p_angry)]
 	return _cached(key, func() -> ImageTexture:
-		var canvas := 96 if String(p_kind).begins_with("boss") else 64
-		# 二cv#8 帧率：改走 _render_keep——烤图 Image 留旁缓存，闪白变体免 GPU 回读
-		return _render_keep(canvas, canvas, _shade(_enemy_layers(p_kind, p_angry)), key))
+		return _bake_plan_sync(_plan_enemy_tex(p_kind, p_angry)))
 
 
 static func enemy_tex_flash(p_kind: StringName, p_angry: bool, p_strong: bool) -> ImageTexture:
@@ -157,7 +150,7 @@ static func enemy_tex_flash(p_kind: StringName, p_angry: bool, p_strong: bool) -
 				img.set_pixel(x, y, c)
 		var tex := ImageTexture.create_from_image(img)
 		if texbake_trace:
-			_texbake_log(key, Time.get_ticks_usec() - t0)
+			_texbake_log(key, Time.get_ticks_usec() - t0, "enemy_tex_flash", "flash")
 		return tex
 	return _cached(key, builder)
 
@@ -990,23 +983,14 @@ static func crown() -> ImageTexture:
 	# 精英金色皇冠小标（挂件，引擎侧定位头顶）
 	var key := "crown"
 	return _cached(key, func() -> ImageTexture:
-		var pts := PackedVector2Array([
-			Vector2(-15.0, 11.0), Vector2(-15.0, -3.0), Vector2(-7.5, 4.0), Vector2(0.0, -10.0),
-			Vector2(7.5, 4.0), Vector2(15.0, -3.0), Vector2(15.0, 11.0),
-		])
-		return _render(40, 30, _shade([
-			{"sd": _poly_sd(pts), "fill": PopPalette.GOLD, "ow": 3.6},
-		])))
+		return _bake_plan_sync(_plan_crown()))
 
 
 static func star(p_size: int = 44, p_fill: Color = PopPalette.XP) -> ImageTexture:
 	# 经验柠檬五角星（经验碎片/精通卡图标）
 	var key := "star_%d_%s" % [p_size, p_fill.to_html()]
 	return _cached(key, func() -> ImageTexture:
-		var outer := float(p_size) * 0.5 - 5.0
-		return _render(p_size, p_size, _shade([
-			{"sd": _poly_sd(_star_pts(outer, outer * 0.46)), "fill": p_fill, "ow": outer * 0.3},
-		])))
+		return _bake_plan_sync(_plan_star(p_size, p_fill)))
 
 
 static func blast_star() -> ImageTexture:
@@ -1127,10 +1111,7 @@ static func ring_tex(p_fill: Color, p_size: int = 32, p_thickness: float = 4.5) 
 	# 圆环（Boss 相位空心点 / ELEM 章）
 	var key := "ring_%s_%d_%.1f" % [p_fill.to_html(), p_size, p_thickness]
 	return _cached(key, func() -> ImageTexture:
-		var r := float(p_size) * 0.5 - 5.0
-		return _render(p_size, p_size, _shade([
-			{"sd": _ring_at(r, p_thickness), "fill": p_fill, "ow": 0.0},
-		])))
+		return _bake_plan_sync(_plan_ring_tex(p_fill, p_size, p_thickness)))
 
 
 static func flame_bit() -> ImageTexture:
@@ -1322,255 +1303,260 @@ static func weapon_icon(p_id: StringName) -> ImageTexture:
 	# 56px 画布、玩家蓝填充 + 藏青描边 + 白高光，剪影差异承载辨识度。
 	var key := "weapon_icon_%s" % p_id
 	return _cached(key, func() -> ImageTexture:
-		var blue := PopPalette.PLAYER
-		var deep := blue.lerp(PopPalette.OUTLINE, 0.32)
-		var white := Color(1.0, 1.0, 1.0, 0.9)
 		# R243 三新武器图标委托（§7.1/§8 裁定：委托各武器脚本 static func
 		# weapon_icon_tex——置于 match 之前：脚本未交付 → null → 自然落 `_:` 四角星
 		# 占位臂，不崩；非新武器 id 本函数恒 null 零波及）
 		var delegated := _delegate_weapon_icon(p_id, false)
 		if delegated != null:
 			return delegated
-		var layers: Array = []
-		match String(p_id):
-			"W1_pistol":                      # 手枪：L 形枪身 + 握把
-				layers = [
-					{"sd": _box_at(Vector2(2.0, -7.0), Vector2(17.0, 5.5), 2.5), "fill": blue, "ow": 3.2},
-					{"sd": _box_at(Vector2(-6.0, 6.0), Vector2(5.0, 9.0), 2.0), "fill": deep, "ow": 3.0},
-					{"sd": _circle_at(Vector2(16.0, -7.0), 2.2), "fill": white, "ow": 0.0},
-				]
-			"W2_gatling":                     # 加特林：三管 + 供弹鼓
-				layers = [
-					{"sd": _box_at(Vector2(-2.0, 4.0), Vector2(9.0, 7.0), 3.0), "fill": deep, "ow": 3.0},
-					{"sd": _box_at(Vector2(10.0, -6.0), Vector2(11.0, 2.6), 1.3), "fill": blue, "ow": 2.8},
-					{"sd": _box_at(Vector2(10.0, 0.0), Vector2(11.0, 2.6), 1.3), "fill": blue, "ow": 2.8},
-					{"sd": _box_at(Vector2(10.0, 6.0), Vector2(11.0, 2.6), 1.3), "fill": blue, "ow": 2.8},
-				]
-			"W3_shotgun":                     # 霰弹：宽双管 + 枪托
-				layers = [
-					{"sd": _box_at(Vector2(-8.0, 5.0), Vector2(6.0, 7.0), 2.0), "fill": deep, "ow": 3.0},
-					{"sd": _box_at(Vector2(7.0, -4.0), Vector2(15.0, 3.4), 1.7), "fill": blue, "ow": 2.8},
-					{"sd": _box_at(Vector2(7.0, 4.0), Vector2(15.0, 3.4), 1.7), "fill": blue, "ow": 2.8},
-				]
-			"W4_pulse_beam":                  # 脉冲光束：发射器 + 主束条 + 裂片副束（细束第三谱系色）
-				var sub := sub_beam_color()
-				layers = [
-					{"sd": _box_at(Vector2(-9.0, 0.0), Vector2(6.0, 8.0), 3.0), "fill": deep, "ow": 3.0},
-					# R187 副激光分束视觉：两道细束斜出（±14°，细/短/第三谱系紫）压在主束下层
-					{"sd": _box_rot_at(Vector2(10.0, -7.5), Vector2(11.0, 1.1), 0.8, -0.24),
-						"fill": sub, "ow": 0.0},
-					{"sd": _box_rot_at(Vector2(10.0, 7.5), Vector2(11.0, 1.1), 0.8, 0.24),
-						"fill": sub, "ow": 0.0},
-					{"sd": _box_at(Vector2(8.0, 0.0), Vector2(17.0, 3.2), 1.6), "fill": blue, "ow": 2.6},
-					{"sd": _circle_at(Vector2(22.0, 0.0), 2.6), "fill": white, "ow": 0.0},
-				]
-			"W5_prism":
-				# R187 万镜回廊重绘（用户原话「棱镜图标改为一个棱形镜子」；文案禁「折射/
-				# 分光」同口径——图标亦退役折射双线）：菱形镜框（藏青厚框）+ 冰青镜面
-				# （银白/冰青读感，禁金色调性——与 R183 金染僚机区分）+ 斜向镜面高光
-				# + 右侧映出的小镜影（镜面军团的「映照」语义；与 9 武器像素互异）
-				var mirror_frame := PackedVector2Array([
-					Vector2(-2.0, -19.0), Vector2(13.0, -4.0), Vector2(-2.0, 11.0), Vector2(-17.0, -4.0),
-				])
-				var mirror_glass := PackedVector2Array([
-					Vector2(-2.0, -13.0), Vector2(7.0, -4.0), Vector2(-2.0, 5.0), Vector2(-11.0, -4.0),
-				])
-				var mirror_ghost := PackedVector2Array([
-					Vector2(9.0, -9.0), Vector2(15.0, -3.0), Vector2(9.0, 3.0), Vector2(3.0, -3.0),
-				])
-				var ice := PopPalette.PLAYER.lerp(Color.WHITE, 0.62)
-				layers = [
-					{"sd": _poly_sd(mirror_ghost), "fill": ice.lerp(Color.WHITE, 0.4), "ow": 2.2},
-					{"sd": _poly_sd(mirror_frame), "fill": PopPalette.PLAYER.lerp(PopPalette.OUTLINE, 0.5), "ow": 3.0},
-					{"sd": _poly_sd(mirror_glass), "fill": ice, "ow": 0.0},
-					{"sd": _box_rot_at(Vector2(-4.0, -6.0), Vector2(4.6, 1.1), 0.8, -0.78),
-						"fill": Color(1.0, 1.0, 1.0, 0.92), "ow": 0.0},
-					{"sd": _circle_at(Vector2(-2.0, -4.0), 1.8), "fill": white, "ow": 0.0},
-				]
-			"W6_micro_missile":
-				# R35 火箭筒化身（用户点名「导弹的悬浮的是火箭筒」）+ R184「W6/W7 图标太像」：
-				# 轻型细长单管 + 管口一枚细长自导导弹（小弹体 + 上下小尾翼），冷色钢蓝轻盈读感；
-				# 与 W7 靠三轴区分——轮廓（细单管 vs 粗管+弹舱）/ 弹头数（1 vs 3）/ 配色（钢蓝 vs 橙红）
-				var steel := PopPalette.PLAYER.lerp(Color.WHITE, 0.30)
-				var steel_deep := PopPalette.PLAYER.lerp(PopPalette.OUTLINE, 0.45)
-				var pale := PopPalette.PLAYER.lerp(Color.WHITE, 0.58)
-				# _box_at 口径 = 半宽；管身水平（+X = 化身朝向口径，旋转后枪口对弹道）
-				layers = [
-					# 肩托（管尾，轻量窄条）
-					{"sd": _box_at(Vector2(-12.8, 4.2), Vector2(2.4, 4.6), 1.6), "fill": steel_deep, "ow": 2.4},
-					# 握把（管下垂直）
-					{"sd": _box_at(Vector2(-1.5, 8.8), Vector2(1.9, 4.4), 1.4), "fill": steel_deep, "ow": 2.4},
-					# 发射管（细长单管，水平指 +X）
-					{"sd": _box_at(Vector2(0.5, 1.0), Vector2(10.5, 2.3), 2.4), "fill": steel, "ow": 2.8},  # R187 尺寸差：细长轻管再收一档
-					# 管口（深色细箍）
-					{"sd": _box_at(Vector2(11.8, 1.0), Vector2(1.7, 3.4), 1.2), "fill": steel_deep, "ow": 2.2},
-					# 导弹小尾翼（上下各一片后掠三角，压在弹体下层）
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(17.6, -0.4), Vector2(14.2, -3.6), Vector2(14.2, -0.4),
-					])), "fill": steel_deep, "ow": 2.0},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(17.6, 2.4), Vector2(14.2, 5.6), Vector2(14.2, 2.4),
-					])), "fill": steel_deep, "ow": 2.0},
-					# 细长导弹弹体（管口仅一枚，浅钢蓝）
-					{"sd": _box_at(Vector2(17.6, 1.0), Vector2(4.2, 1.6), 1.5), "fill": pale, "ow": 2.0},
-					# 尖锥弹头（饱和蓝点缀）
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(21.4, -0.9), Vector2(24.8, 1.0), Vector2(21.4, 2.9),
-					])), "fill": PopPalette.PLAYER, "ow": 2.0},
-					# 观瞄小窗（管身上方白点）
-					{"sd": _circle_at(Vector2(-4.5, -3.2), 1.7), "fill": white, "ow": 0.0},
-				]
-			"W7_cluster_rocket":
-				# R35 火箭筒化身 + R184「W6/W7 图标太像」：重型粗管 + 顶部弹舱（双装填孔）
-				# + 管口三枚粗短集束弹头品字成组，暖色橙红厚重读感——与 W6 三轴区分
-				var warm := PopPalette.ENEMY.lerp(PopPalette.XP, 0.45)
-				var warm_deep := PopPalette.ENEMY.lerp(PopPalette.OUTLINE, 0.40)
-				var hot := PopPalette.XP.lerp(PopPalette.ENEMY, 0.25)
-				layers = [
-					# 肩托（加厚，重火力读感）
-					{"sd": _box_at(Vector2(-14.0, 3.0), Vector2(2.8, 6.0), 1.8), "fill": warm_deep, "ow": 2.4},
-					# 握把（加粗）
-					{"sd": _box_at(Vector2(-2.0, 11.6), Vector2(2.4, 4.8), 1.6), "fill": warm_deep, "ow": 2.4},
-					# 顶部弹舱（集束备弹 + 双装填孔白点）
-					{"sd": _box_at(Vector2(-6.5, -6.6), Vector2(4.6, 2.8), 1.6), "fill": warm_deep, "ow": 2.2},
-					{"sd": _circle_at(Vector2(-9.0, -6.6), 1.1), "fill": white, "ow": 0.0},
-					{"sd": _circle_at(Vector2(-4.0, -6.6), 1.1), "fill": white, "ow": 0.0},
-					# 发射管（重型粗管，水平指 +X）
-					{"sd": _box_at(Vector2(-0.5, 1.0), Vector2(13.5, 5.0), 2.4), "fill": warm, "ow": 3.0},  # R187 尺寸差：粗管再放一档（W6/W7 大小区分强化）
-					# 管口（深色加粗箍）
-					{"sd": _box_at(Vector2(11.3, 1.0), Vector2(2.2, 5.6), 1.4), "fill": warm_deep, "ow": 2.4},
-					# 三枚粗短集束弹头（品字成组：上/下珊瑚红短弹）
-					{"sd": _box_at(Vector2(15.2, -4.6), Vector2(3.4, 2.2), 1.7), "fill": PopPalette.ENEMY, "ow": 2.0},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(17.7, -6.2), Vector2(21.2, -4.6), Vector2(17.7, -3.0),
-					])), "fill": hot, "ow": 2.0},
-					{"sd": _box_at(Vector2(15.2, 6.6), Vector2(3.4, 2.2), 1.7), "fill": PopPalette.ENEMY, "ow": 2.0},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(17.7, 5.0), Vector2(21.2, 6.6), Vector2(17.7, 8.2),
-					])), "fill": hot, "ow": 2.0},
-					# 中轴主弹（橙红粗弹体 + 金橙钝锥）
-					{"sd": _box_at(Vector2(16.0, 1.0), Vector2(3.9, 2.7), 2.0), "fill": warm, "ow": 2.0},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(18.8, -1.7), Vector2(22.6, 1.0), Vector2(18.8, 3.7),
-					])), "fill": hot, "ow": 2.0},
-				]
-			"W8_orbit_field":
-				# R243 图标重绘（§2.4）：环绕力场 → 近战·天狼刀——蓝狼头弯刀（刀身沿 +X=
-				# 化身朝向口径，W8 非刃白名单不走 +90° 补偿）：蓝刃身 + 藏青狼首护手
-				# （双耳剪影）+ 白獠牙高光；缓存键不变
-				var wolf_blade := PackedVector2Array([
-					Vector2(21.0, -0.5), Vector2(12.0, -5.0), Vector2(2.0, -6.5),
-					Vector2(-7.5, -5.5), Vector2(-7.5, -1.5), Vector2(4.0, -2.0), Vector2(14.5, 1.0),
-				])
-				var wolf_head := PackedVector2Array([
-					Vector2(-6.5, -1.0), Vector2(-10.0, -4.5), Vector2(-12.0, -9.0),
-					Vector2(-14.0, -4.0), Vector2(-16.5, -7.5), Vector2(-17.5, -1.5),
-					Vector2(-14.5, 3.5), Vector2(-10.0, 2.5),
-				])
-				layers = [
-					{"sd": _box_at(Vector2(-21.5, 0.0), Vector2(3.2, 2.0), 1.6), "fill": deep, "ow": 2.4},
-					{"sd": _poly_sd(wolf_head), "fill": deep, "ow": 2.6},
-					{"sd": _poly_sd(wolf_blade), "fill": blue, "ow": 2.6},
-					# 白獠牙（狼首下颌两枚小尖牙）
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(-8.2, 1.6), Vector2(-9.6, 4.6), Vector2(-10.4, 1.8),
-					])), "fill": white, "ow": 0.0},
-					# 刃口白高光（上缘细条）
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(17.5, -1.2), Vector2(10.0, -4.4), Vector2(2.0, -5.6),
-						Vector2(-5.0, -4.6), Vector2(-5.0, -3.4), Vector2(2.5, -4.4), Vector2(11.0, -3.0),
-					])), "fill": Color(1.0, 1.0, 1.0, 0.75), "ow": 0.0},
-				]
-			"W9_arc_slash":
-				# R243 图标重绘（§2.1）：周期挥斩 → 法器·旋风刀——青绿弯月弯刀
-				#（深弯月弧刃 _poly_sd + 白刃口高光；画布朝上 -Y 与刃白名单 +90° 补偿同式；
-				# 缓存键不变）
-				var teal := Color(0.35, 0.92, 0.55)
-				var teal_deep := teal.lerp(PopPalette.OUTLINE, 0.35)
-				var saber_moon := PackedVector2Array([
-					Vector2(5.5, -20.0), Vector2(11.5, -12.0), Vector2(13.0, -3.0),
-					Vector2(11.0, 5.0), Vector2(6.5, 11.5), Vector2(3.0, 8.5),
-					Vector2(5.2, 1.0), Vector2(5.8, -8.0), Vector2(2.8, -14.5),
-				])
-				layers = [
-					{"sd": _poly_sd(saber_moon), "fill": teal, "ow": 2.6},
-					# 白刃口（内缘细弧）
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(4.6, -15.0), Vector2(6.6, -7.5), Vector2(6.2, 2.0),
-						Vector2(4.8, 1.4), Vector2(5.2, -7.5), Vector2(3.8, -13.5),
-					])), "fill": Color(1.0, 1.0, 1.0, 0.85), "ow": 0.0},
-					{"sd": _box_at(Vector2(1.0, 12.5), Vector2(6.5, 1.7), 1.2), "fill": teal_deep, "ow": 2.4},
-					{"sd": _box_at(Vector2(1.0, 17.5), Vector2(1.7, 5.0), 1.2), "fill": teal_deep, "ow": 2.4},
-				]
-			"W11_spirit_sword":
-				# R243 占位骨架（w2 交付 weapon_icon_tex 后经委托臂自动接管——委托在
-				# match 之前，本臂仅脚本未交付期兜底）：银蓝竖剑剪影（画布朝上 -Y）
-				var silver := blue.lerp(Color.WHITE, 0.55)
-				layers = [
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(0.0, -22.0), Vector2(3.5, -14.0), Vector2(-3.5, -14.0),
-					])), "fill": blue, "ow": 2.4},
-					{"sd": _box_at(Vector2(0.0, -4.5), Vector2(2.0, 9.5), 1.4), "fill": silver, "ow": 2.4},
-					{"sd": _box_at(Vector2(0.0, 5.5), Vector2(6.5, 1.8), 1.2), "fill": deep, "ow": 2.2},
-					{"sd": _box_at(Vector2(0.0, 11.5), Vector2(1.6, 4.8), 1.2), "fill": deep, "ow": 2.2},
-					{"sd": _circle_at(Vector2(0.0, 17.5), 2.0), "fill": white, "ow": 0.0},
-				]
-			"W12_ground_axe":
-				# R243 占位骨架（同上——w2 委托接管）：掷斧剪影（竖柄 + 顶部弧刃，岩金）
-				var axe_steel := blue.lerp(PopPalette.XP, 0.35)
-				layers = [
-					{"sd": _box_at(Vector2(0.0, 4.0), Vector2(1.8, 13.0), 1.2), "fill": deep, "ow": 2.4},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(1.0, -18.0), Vector2(14.0, -14.0), Vector2(16.0, -5.0),
-						Vector2(9.0, -2.5), Vector2(1.5, -7.0),
-					])), "fill": axe_steel, "ow": 2.6},
-					{"sd": _circle_at(Vector2(12.5, -9.0), 1.8), "fill": white, "ow": 0.0},
-					{"sd": _circle_at(Vector2(0.0, -18.5), 2.0), "fill": PopPalette.XP, "ow": 2.2},
-				]
-			"W13_great_sword":
-				# R243 占位骨架（同上——w2 委托接管）：黑金巨剑剪影（宽刃 + 金刃口 + 十字护手）
-				var dark_steel := Color(0.16, 0.15, 0.2)
-				var gold_edge := Color(0.95, 0.78, 0.35)
-				layers = [
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(0.0, -22.0), Vector2(5.5, -16.0), Vector2(-5.5, -16.0),
-					])), "fill": dark_steel, "ow": 2.6},
-					{"sd": _box_at(Vector2(0.0, -5.5), Vector2(4.2, 10.5), 1.6), "fill": dark_steel, "ow": 2.6},
-					{"sd": _box_at(Vector2(0.0, -5.5), Vector2(1.1, 10.0), 0.8), "fill": gold_edge, "ow": 0.0},
-					{"sd": _box_at(Vector2(0.0, 3.8), Vector2(8.5, 1.9), 1.2), "fill": gold_edge, "ow": 2.2},
-					{"sd": _box_at(Vector2(0.0, 10.5), Vector2(1.7, 5.5), 1.2), "fill": deep, "ow": 2.2},
-				]
-			"W10_boomerang":                 # G4 回旋刃：金色新月刃 + 外圈旋转轨迹环 + 刃口白高光
-				var gold_i := PopPalette.GOLD
-				layers = [
-					# R267 视觉刀：水晶外壳层（金月牙同形外扩半透——c′ 防混搭特征层；
-					# 经本 match 臂换装非 boomerang_tex 复用——§2.4〔v3〕钉死路径）
-					{"sd": _poly_sd(CrystalBladeFactory.expand_poly(PackedVector2Array([
-						Vector2(0.4, -12.6), Vector2(5.4, -10.0), Vector2(8.8, -5.5), Vector2(10.0, 0.0),
-						Vector2(8.8, 5.5), Vector2(5.4, 10.0), Vector2(0.4, 12.6),
-						Vector2(-3.7, 10.6), Vector2(0.6, 8.4), Vector2(3.5, 4.7), Vector2(4.5, 0.0),
-						Vector2(3.5, -4.7), Vector2(0.6, -8.4), Vector2(-3.7, -10.6),
-					]), CrystalBladeFactory.ICON_SHELL_EXPAND)),
-						"fill": CrystalBladeFactory.icon_shell_color(gold_i), "ow": 0.0},
-					{"sd": _ring_at(21.0, 1.8), "fill": Color(gold_i.r, gold_i.g, gold_i.b, 0.4), "ow": 0.0},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(0.4, -12.6), Vector2(5.4, -10.0), Vector2(8.8, -5.5), Vector2(10.0, 0.0),
-						Vector2(8.8, 5.5), Vector2(5.4, 10.0), Vector2(0.4, 12.6),
-						Vector2(-3.7, 10.6), Vector2(0.6, 8.4), Vector2(3.5, 4.7), Vector2(4.5, 0.0),
-						Vector2(3.5, -4.7), Vector2(0.6, -8.4), Vector2(-3.7, -10.6),
-					])), "fill": gold_i, "ow": 2.8},
-					{"sd": _circle_at(Vector2(9.0, -8.5), 2.2), "fill": white, "ow": 0.0},
-				]
-				CrystalBladeFactory.note_icon_built(&"W10_boomerang")   # R267 c′ 机制标记
-			_:                                # 兜底：四角星
-				layers = [
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(0.0, -16.0), Vector2(4.5, -4.5), Vector2(16.0, 0.0),
-						Vector2(4.5, 4.5), Vector2(0.0, 16.0), Vector2(-4.5, 4.5),
-						Vector2(-16.0, 0.0), Vector2(-4.5, -4.5),
-					])), "fill": blue, "ow": 3.0},
-				]
-		return _render(56, 56, _shade(layers)))
+		return _render(56, 56, _shade(_weapon_icon_layers(p_id))))
+
+
+static func _weapon_icon_layers(p_id: StringName) -> Array:
+	# weapon_icon 的兜底图层：非委托的武器 id 与委托未交付的 id 走这里
+	var blue := PopPalette.PLAYER
+	var deep := blue.lerp(PopPalette.OUTLINE, 0.32)
+	var white := Color(1.0, 1.0, 1.0, 0.9)
+	var layers: Array = []
+	match String(p_id):
+		"W1_pistol":                      # 手枪：L 形枪身 + 握把
+			layers = [
+				{"sd": _box_at(Vector2(2.0, -7.0), Vector2(17.0, 5.5), 2.5), "fill": blue, "ow": 3.2},
+				{"sd": _box_at(Vector2(-6.0, 6.0), Vector2(5.0, 9.0), 2.0), "fill": deep, "ow": 3.0},
+				{"sd": _circle_at(Vector2(16.0, -7.0), 2.2), "fill": white, "ow": 0.0},
+			]
+		"W2_gatling":                     # 加特林：三管 + 供弹鼓
+			layers = [
+				{"sd": _box_at(Vector2(-2.0, 4.0), Vector2(9.0, 7.0), 3.0), "fill": deep, "ow": 3.0},
+				{"sd": _box_at(Vector2(10.0, -6.0), Vector2(11.0, 2.6), 1.3), "fill": blue, "ow": 2.8},
+				{"sd": _box_at(Vector2(10.0, 0.0), Vector2(11.0, 2.6), 1.3), "fill": blue, "ow": 2.8},
+				{"sd": _box_at(Vector2(10.0, 6.0), Vector2(11.0, 2.6), 1.3), "fill": blue, "ow": 2.8},
+			]
+		"W3_shotgun":                     # 霰弹：宽双管 + 枪托
+			layers = [
+				{"sd": _box_at(Vector2(-8.0, 5.0), Vector2(6.0, 7.0), 2.0), "fill": deep, "ow": 3.0},
+				{"sd": _box_at(Vector2(7.0, -4.0), Vector2(15.0, 3.4), 1.7), "fill": blue, "ow": 2.8},
+				{"sd": _box_at(Vector2(7.0, 4.0), Vector2(15.0, 3.4), 1.7), "fill": blue, "ow": 2.8},
+			]
+		"W4_pulse_beam":                  # 脉冲光束：发射器 + 主束条 + 裂片副束（细束第三谱系色）
+			var sub := sub_beam_color()
+			layers = [
+				{"sd": _box_at(Vector2(-9.0, 0.0), Vector2(6.0, 8.0), 3.0), "fill": deep, "ow": 3.0},
+				# R187 副激光分束视觉：两道细束斜出（±14°，细/短/第三谱系紫）压在主束下层
+				{"sd": _box_rot_at(Vector2(10.0, -7.5), Vector2(11.0, 1.1), 0.8, -0.24),
+					"fill": sub, "ow": 0.0},
+				{"sd": _box_rot_at(Vector2(10.0, 7.5), Vector2(11.0, 1.1), 0.8, 0.24),
+					"fill": sub, "ow": 0.0},
+				{"sd": _box_at(Vector2(8.0, 0.0), Vector2(17.0, 3.2), 1.6), "fill": blue, "ow": 2.6},
+				{"sd": _circle_at(Vector2(22.0, 0.0), 2.6), "fill": white, "ow": 0.0},
+			]
+		"W5_prism":
+			# R187 万镜回廊重绘（用户原话「棱镜图标改为一个棱形镜子」；文案禁「折射/
+			# 分光」同口径——图标亦退役折射双线）：菱形镜框（藏青厚框）+ 冰青镜面
+			# （银白/冰青读感，禁金色调性——与 R183 金染僚机区分）+ 斜向镜面高光
+			# + 右侧映出的小镜影（镜面军团的「映照」语义；与 9 武器像素互异）
+			var mirror_frame := PackedVector2Array([
+				Vector2(-2.0, -19.0), Vector2(13.0, -4.0), Vector2(-2.0, 11.0), Vector2(-17.0, -4.0),
+			])
+			var mirror_glass := PackedVector2Array([
+				Vector2(-2.0, -13.0), Vector2(7.0, -4.0), Vector2(-2.0, 5.0), Vector2(-11.0, -4.0),
+			])
+			var mirror_ghost := PackedVector2Array([
+				Vector2(9.0, -9.0), Vector2(15.0, -3.0), Vector2(9.0, 3.0), Vector2(3.0, -3.0),
+			])
+			var ice := PopPalette.PLAYER.lerp(Color.WHITE, 0.62)
+			layers = [
+				{"sd": _poly_sd(mirror_ghost), "fill": ice.lerp(Color.WHITE, 0.4), "ow": 2.2},
+				{"sd": _poly_sd(mirror_frame), "fill": PopPalette.PLAYER.lerp(PopPalette.OUTLINE, 0.5), "ow": 3.0},
+				{"sd": _poly_sd(mirror_glass), "fill": ice, "ow": 0.0},
+				{"sd": _box_rot_at(Vector2(-4.0, -6.0), Vector2(4.6, 1.1), 0.8, -0.78),
+					"fill": Color(1.0, 1.0, 1.0, 0.92), "ow": 0.0},
+				{"sd": _circle_at(Vector2(-2.0, -4.0), 1.8), "fill": white, "ow": 0.0},
+			]
+		"W6_micro_missile":
+			# R35 火箭筒化身（用户点名「导弹的悬浮的是火箭筒」）+ R184「W6/W7 图标太像」：
+			# 轻型细长单管 + 管口一枚细长自导导弹（小弹体 + 上下小尾翼），冷色钢蓝轻盈读感；
+			# 与 W7 靠三轴区分——轮廓（细单管 vs 粗管+弹舱）/ 弹头数（1 vs 3）/ 配色（钢蓝 vs 橙红）
+			var steel := PopPalette.PLAYER.lerp(Color.WHITE, 0.30)
+			var steel_deep := PopPalette.PLAYER.lerp(PopPalette.OUTLINE, 0.45)
+			var pale := PopPalette.PLAYER.lerp(Color.WHITE, 0.58)
+			# _box_at 口径 = 半宽；管身水平（+X = 化身朝向口径，旋转后枪口对弹道）
+			layers = [
+				# 肩托（管尾，轻量窄条）
+				{"sd": _box_at(Vector2(-12.8, 4.2), Vector2(2.4, 4.6), 1.6), "fill": steel_deep, "ow": 2.4},
+				# 握把（管下垂直）
+				{"sd": _box_at(Vector2(-1.5, 8.8), Vector2(1.9, 4.4), 1.4), "fill": steel_deep, "ow": 2.4},
+				# 发射管（细长单管，水平指 +X）
+				{"sd": _box_at(Vector2(0.5, 1.0), Vector2(10.5, 2.3), 2.4), "fill": steel, "ow": 2.8},  # R187 尺寸差：细长轻管再收一档
+				# 管口（深色细箍）
+				{"sd": _box_at(Vector2(11.8, 1.0), Vector2(1.7, 3.4), 1.2), "fill": steel_deep, "ow": 2.2},
+				# 导弹小尾翼（上下各一片后掠三角，压在弹体下层）
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(17.6, -0.4), Vector2(14.2, -3.6), Vector2(14.2, -0.4),
+				])), "fill": steel_deep, "ow": 2.0},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(17.6, 2.4), Vector2(14.2, 5.6), Vector2(14.2, 2.4),
+				])), "fill": steel_deep, "ow": 2.0},
+				# 细长导弹弹体（管口仅一枚，浅钢蓝）
+				{"sd": _box_at(Vector2(17.6, 1.0), Vector2(4.2, 1.6), 1.5), "fill": pale, "ow": 2.0},
+				# 尖锥弹头（饱和蓝点缀）
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(21.4, -0.9), Vector2(24.8, 1.0), Vector2(21.4, 2.9),
+				])), "fill": PopPalette.PLAYER, "ow": 2.0},
+				# 观瞄小窗（管身上方白点）
+				{"sd": _circle_at(Vector2(-4.5, -3.2), 1.7), "fill": white, "ow": 0.0},
+			]
+		"W7_cluster_rocket":
+			# R35 火箭筒化身 + R184「W6/W7 图标太像」：重型粗管 + 顶部弹舱（双装填孔）
+			# + 管口三枚粗短集束弹头品字成组，暖色橙红厚重读感——与 W6 三轴区分
+			var warm := PopPalette.ENEMY.lerp(PopPalette.XP, 0.45)
+			var warm_deep := PopPalette.ENEMY.lerp(PopPalette.OUTLINE, 0.40)
+			var hot := PopPalette.XP.lerp(PopPalette.ENEMY, 0.25)
+			layers = [
+				# 肩托（加厚，重火力读感）
+				{"sd": _box_at(Vector2(-14.0, 3.0), Vector2(2.8, 6.0), 1.8), "fill": warm_deep, "ow": 2.4},
+				# 握把（加粗）
+				{"sd": _box_at(Vector2(-2.0, 11.6), Vector2(2.4, 4.8), 1.6), "fill": warm_deep, "ow": 2.4},
+				# 顶部弹舱（集束备弹 + 双装填孔白点）
+				{"sd": _box_at(Vector2(-6.5, -6.6), Vector2(4.6, 2.8), 1.6), "fill": warm_deep, "ow": 2.2},
+				{"sd": _circle_at(Vector2(-9.0, -6.6), 1.1), "fill": white, "ow": 0.0},
+				{"sd": _circle_at(Vector2(-4.0, -6.6), 1.1), "fill": white, "ow": 0.0},
+				# 发射管（重型粗管，水平指 +X）
+				{"sd": _box_at(Vector2(-0.5, 1.0), Vector2(13.5, 5.0), 2.4), "fill": warm, "ow": 3.0},  # R187 尺寸差：粗管再放一档（W6/W7 大小区分强化）
+				# 管口（深色加粗箍）
+				{"sd": _box_at(Vector2(11.3, 1.0), Vector2(2.2, 5.6), 1.4), "fill": warm_deep, "ow": 2.4},
+				# 三枚粗短集束弹头（品字成组：上/下珊瑚红短弹）
+				{"sd": _box_at(Vector2(15.2, -4.6), Vector2(3.4, 2.2), 1.7), "fill": PopPalette.ENEMY, "ow": 2.0},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(17.7, -6.2), Vector2(21.2, -4.6), Vector2(17.7, -3.0),
+				])), "fill": hot, "ow": 2.0},
+				{"sd": _box_at(Vector2(15.2, 6.6), Vector2(3.4, 2.2), 1.7), "fill": PopPalette.ENEMY, "ow": 2.0},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(17.7, 5.0), Vector2(21.2, 6.6), Vector2(17.7, 8.2),
+				])), "fill": hot, "ow": 2.0},
+				# 中轴主弹（橙红粗弹体 + 金橙钝锥）
+				{"sd": _box_at(Vector2(16.0, 1.0), Vector2(3.9, 2.7), 2.0), "fill": warm, "ow": 2.0},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(18.8, -1.7), Vector2(22.6, 1.0), Vector2(18.8, 3.7),
+				])), "fill": hot, "ow": 2.0},
+			]
+		"W8_orbit_field":
+			# R243 图标重绘（§2.4）：环绕力场 → 近战·天狼刀——蓝狼头弯刀（刀身沿 +X=
+			# 化身朝向口径，W8 非刃白名单不走 +90° 补偿）：蓝刃身 + 藏青狼首护手
+			# （双耳剪影）+ 白獠牙高光；缓存键不变
+			var wolf_blade := PackedVector2Array([
+				Vector2(21.0, -0.5), Vector2(12.0, -5.0), Vector2(2.0, -6.5),
+				Vector2(-7.5, -5.5), Vector2(-7.5, -1.5), Vector2(4.0, -2.0), Vector2(14.5, 1.0),
+			])
+			var wolf_head := PackedVector2Array([
+				Vector2(-6.5, -1.0), Vector2(-10.0, -4.5), Vector2(-12.0, -9.0),
+				Vector2(-14.0, -4.0), Vector2(-16.5, -7.5), Vector2(-17.5, -1.5),
+				Vector2(-14.5, 3.5), Vector2(-10.0, 2.5),
+			])
+			layers = [
+				{"sd": _box_at(Vector2(-21.5, 0.0), Vector2(3.2, 2.0), 1.6), "fill": deep, "ow": 2.4},
+				{"sd": _poly_sd(wolf_head), "fill": deep, "ow": 2.6},
+				{"sd": _poly_sd(wolf_blade), "fill": blue, "ow": 2.6},
+				# 白獠牙（狼首下颌两枚小尖牙）
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(-8.2, 1.6), Vector2(-9.6, 4.6), Vector2(-10.4, 1.8),
+				])), "fill": white, "ow": 0.0},
+				# 刃口白高光（上缘细条）
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(17.5, -1.2), Vector2(10.0, -4.4), Vector2(2.0, -5.6),
+					Vector2(-5.0, -4.6), Vector2(-5.0, -3.4), Vector2(2.5, -4.4), Vector2(11.0, -3.0),
+				])), "fill": Color(1.0, 1.0, 1.0, 0.75), "ow": 0.0},
+			]
+		"W9_arc_slash":
+			# R243 图标重绘（§2.1）：周期挥斩 → 法器·旋风刀——青绿弯月弯刀
+			#（深弯月弧刃 _poly_sd + 白刃口高光；画布朝上 -Y 与刃白名单 +90° 补偿同式；
+			# 缓存键不变）
+			var teal := Color(0.35, 0.92, 0.55)
+			var teal_deep := teal.lerp(PopPalette.OUTLINE, 0.35)
+			var saber_moon := PackedVector2Array([
+				Vector2(5.5, -20.0), Vector2(11.5, -12.0), Vector2(13.0, -3.0),
+				Vector2(11.0, 5.0), Vector2(6.5, 11.5), Vector2(3.0, 8.5),
+				Vector2(5.2, 1.0), Vector2(5.8, -8.0), Vector2(2.8, -14.5),
+			])
+			layers = [
+				{"sd": _poly_sd(saber_moon), "fill": teal, "ow": 2.6},
+				# 白刃口（内缘细弧）
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(4.6, -15.0), Vector2(6.6, -7.5), Vector2(6.2, 2.0),
+					Vector2(4.8, 1.4), Vector2(5.2, -7.5), Vector2(3.8, -13.5),
+				])), "fill": Color(1.0, 1.0, 1.0, 0.85), "ow": 0.0},
+				{"sd": _box_at(Vector2(1.0, 12.5), Vector2(6.5, 1.7), 1.2), "fill": teal_deep, "ow": 2.4},
+				{"sd": _box_at(Vector2(1.0, 17.5), Vector2(1.7, 5.0), 1.2), "fill": teal_deep, "ow": 2.4},
+			]
+		"W11_spirit_sword":
+			# R243 占位骨架（w2 交付 weapon_icon_tex 后经委托臂自动接管——委托在
+			# match 之前，本臂仅脚本未交付期兜底）：银蓝竖剑剪影（画布朝上 -Y）
+			var silver := blue.lerp(Color.WHITE, 0.55)
+			layers = [
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(0.0, -22.0), Vector2(3.5, -14.0), Vector2(-3.5, -14.0),
+				])), "fill": blue, "ow": 2.4},
+				{"sd": _box_at(Vector2(0.0, -4.5), Vector2(2.0, 9.5), 1.4), "fill": silver, "ow": 2.4},
+				{"sd": _box_at(Vector2(0.0, 5.5), Vector2(6.5, 1.8), 1.2), "fill": deep, "ow": 2.2},
+				{"sd": _box_at(Vector2(0.0, 11.5), Vector2(1.6, 4.8), 1.2), "fill": deep, "ow": 2.2},
+				{"sd": _circle_at(Vector2(0.0, 17.5), 2.0), "fill": white, "ow": 0.0},
+			]
+		"W12_ground_axe":
+			# R243 占位骨架（同上——w2 委托接管）：掷斧剪影（竖柄 + 顶部弧刃，岩金）
+			var axe_steel := blue.lerp(PopPalette.XP, 0.35)
+			layers = [
+				{"sd": _box_at(Vector2(0.0, 4.0), Vector2(1.8, 13.0), 1.2), "fill": deep, "ow": 2.4},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(1.0, -18.0), Vector2(14.0, -14.0), Vector2(16.0, -5.0),
+					Vector2(9.0, -2.5), Vector2(1.5, -7.0),
+				])), "fill": axe_steel, "ow": 2.6},
+				{"sd": _circle_at(Vector2(12.5, -9.0), 1.8), "fill": white, "ow": 0.0},
+				{"sd": _circle_at(Vector2(0.0, -18.5), 2.0), "fill": PopPalette.XP, "ow": 2.2},
+			]
+		"W13_great_sword":
+			# R243 占位骨架（同上——w2 委托接管）：黑金巨剑剪影（宽刃 + 金刃口 + 十字护手）
+			var dark_steel := Color(0.16, 0.15, 0.2)
+			var gold_edge := Color(0.95, 0.78, 0.35)
+			layers = [
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(0.0, -22.0), Vector2(5.5, -16.0), Vector2(-5.5, -16.0),
+				])), "fill": dark_steel, "ow": 2.6},
+				{"sd": _box_at(Vector2(0.0, -5.5), Vector2(4.2, 10.5), 1.6), "fill": dark_steel, "ow": 2.6},
+				{"sd": _box_at(Vector2(0.0, -5.5), Vector2(1.1, 10.0), 0.8), "fill": gold_edge, "ow": 0.0},
+				{"sd": _box_at(Vector2(0.0, 3.8), Vector2(8.5, 1.9), 1.2), "fill": gold_edge, "ow": 2.2},
+				{"sd": _box_at(Vector2(0.0, 10.5), Vector2(1.7, 5.5), 1.2), "fill": deep, "ow": 2.2},
+			]
+		"W10_boomerang":                 # G4 回旋刃：金色新月刃 + 外圈旋转轨迹环 + 刃口白高光
+			var gold_i := PopPalette.GOLD
+			layers = [
+				# R267 视觉刀：水晶外壳层（金月牙同形外扩半透——c′ 防混搭特征层；
+				# 经本 match 臂换装非 boomerang_tex 复用——§2.4〔v3〕钉死路径）
+				{"sd": _poly_sd(CrystalBladeFactory.expand_poly(PackedVector2Array([
+					Vector2(0.4, -12.6), Vector2(5.4, -10.0), Vector2(8.8, -5.5), Vector2(10.0, 0.0),
+					Vector2(8.8, 5.5), Vector2(5.4, 10.0), Vector2(0.4, 12.6),
+					Vector2(-3.7, 10.6), Vector2(0.6, 8.4), Vector2(3.5, 4.7), Vector2(4.5, 0.0),
+					Vector2(3.5, -4.7), Vector2(0.6, -8.4), Vector2(-3.7, -10.6),
+				]), CrystalBladeFactory.ICON_SHELL_EXPAND)),
+					"fill": CrystalBladeFactory.icon_shell_color(gold_i), "ow": 0.0},
+				{"sd": _ring_at(21.0, 1.8), "fill": Color(gold_i.r, gold_i.g, gold_i.b, 0.4), "ow": 0.0},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(0.4, -12.6), Vector2(5.4, -10.0), Vector2(8.8, -5.5), Vector2(10.0, 0.0),
+					Vector2(8.8, 5.5), Vector2(5.4, 10.0), Vector2(0.4, 12.6),
+					Vector2(-3.7, 10.6), Vector2(0.6, 8.4), Vector2(3.5, 4.7), Vector2(4.5, 0.0),
+					Vector2(3.5, -4.7), Vector2(0.6, -8.4), Vector2(-3.7, -10.6),
+				])), "fill": gold_i, "ow": 2.8},
+				{"sd": _circle_at(Vector2(9.0, -8.5), 2.2), "fill": white, "ow": 0.0},
+			]
+			CrystalBladeFactory.note_icon_built(&"W10_boomerang")   # R267 c′ 机制标记
+		_:                                # 兜底：四角星
+			layers = [
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(0.0, -16.0), Vector2(4.5, -4.5), Vector2(16.0, 0.0),
+					Vector2(4.5, 4.5), Vector2(0.0, 16.0), Vector2(-4.5, 4.5),
+					Vector2(-16.0, 0.0), Vector2(-4.5, -4.5),
+				])), "fill": blue, "ow": 3.0},
+			]
+	return layers
 
 
 static func weapon_icon_t2(p_id: StringName) -> ImageTexture:
@@ -1613,14 +1599,7 @@ static func _delegate_weapon_icon(p_id: StringName, p_transcended: bool) -> Imag
 	if _delegate_tex.has(cache_key):
 		var cached: Variant = _delegate_tex[cache_key]
 		return cached as ImageTexture
-	var paths := {
-		"W8_orbit_field": "res://scripts/combat/weapon/melee/orbit_field.gd",
-		"W9_arc_slash": "res://scripts/combat/weapon/melee/arc_slash.gd",
-		"W11_spirit_sword": "res://scripts/combat/weapon/melee/flying_sword_weapon.gd",
-		"W12_ground_axe": "res://scripts/combat/weapon/melee/ground_axe_weapon.gd",
-		"W13_great_sword": "res://scripts/combat/weapon/melee/orbit_weapon.gd",
-	}
-	var path: String = paths.get(String(p_id), "")
+	var path := _delegate_icon_path(p_id)
 	if path == "" or not ResourceLoader.exists(path):
 		_delegate_tex[cache_key] = null
 		return null
@@ -1647,6 +1626,27 @@ static func _delegate_weapon_icon(p_id: StringName, p_transcended: bool) -> Imag
 	return result
 
 
+static func _delegate_icon_path(p_id: StringName) -> String:
+	# 委托臂脚本路径（未委托的 id → ""）
+	var paths := {
+		"W8_orbit_field": "res://scripts/combat/weapon/melee/orbit_field.gd",
+		"W9_arc_slash": "res://scripts/combat/weapon/melee/arc_slash.gd",
+		"W11_spirit_sword": "res://scripts/combat/weapon/melee/flying_sword_weapon.gd",
+		"W12_ground_axe": "res://scripts/combat/weapon/melee/ground_axe_weapon.gd",
+		"W13_great_sword": "res://scripts/combat/weapon/melee/orbit_weapon.gd",
+	}
+	var path: String = paths.get(String(p_id), "")
+	return path
+
+
+static func _script_has(p_script: GDScript, p_method: String) -> bool:
+	# get_script_method_list 能列出 static func（Object.has_method 对 GDScript 资源不适用）
+	for m in p_script.get_script_method_list():
+		if m is Dictionary and String(m.get("name", "")) == p_method:
+			return true
+	return false
+
+
 static func skill_icon(p_id: StringName) -> ImageTexture:
 	# 角色技能图标（HUD 技能键 + 角色选人卡，2026-08-31 用户反馈「技能好歹画个对应的
 	# 图标」）：10 角色各一枚贴纸风程序化图形，64px 画布——剪影 + 主题色承载辨识度
@@ -1660,167 +1660,172 @@ static func skill_icon(p_id: StringName) -> ImageTexture:
 	#（medic 白绿 / vortex 深紫蓝 / reaper 暗红）。
 	var key := "skill_icon_%s" % String(p_id)
 	return _cached(key, func() -> ImageTexture:
-		var blue := PopPalette.PLAYER
-		var deep := blue.lerp(PopPalette.OUTLINE, 0.32)
-		var white := Color(1.0, 1.0, 1.0, 0.92)
-		var layers: Array = []
-		match String(p_id):
-			"sentinel":                      # 紧急护盾：盾徽 + 中央十字高光
-				var shield_pts := PackedVector2Array([
-					Vector2(0.0, -20.0), Vector2(15.0, -14.0), Vector2(15.0, 2.0),
-					Vector2(0.0, 20.0), Vector2(-15.0, 2.0), Vector2(-15.0, -14.0),
-				])
-				layers = [
-					{"sd": _poly_sd(shield_pts), "fill": blue, "ow": 4.0},
-					{"sd": _box_at(Vector2(0.0, -3.0), Vector2(3.0, 9.0), 1.6), "fill": white, "ow": 0.0},
-					{"sd": _box_at(Vector2(0.0, -3.0), Vector2(9.0, 3.0), 1.6), "fill": white, "ow": 0.0},
-				]
-			"veles":                          # 过载咆哮：双上箭爆发
-				layers = [
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(0.0, -22.0), Vector2(13.0, -6.0), Vector2(6.0, -6.0),
-						Vector2(6.0, 4.0), Vector2(-6.0, 4.0), Vector2(-6.0, -6.0),
-					])), "fill": PopPalette.ENEMY.lerp(PopPalette.XP, 0.5), "ow": 3.6},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(0.0, -6.0), Vector2(12.0, 8.0), Vector2(5.0, 8.0),
-						Vector2(5.0, 17.0), Vector2(-5.0, 17.0), Vector2(-5.0, 8.0),
-					])), "fill": PopPalette.XP, "ow": 3.2},
-				]
-			"bulwark":                        # 震荡践踏：下压拳 + 双冲击环
-				layers = [
-					{"sd": _box_at(Vector2(0.0, -12.0), Vector2(11.0, 7.0), 4.0),
-						"fill": PopPalette.ENEMY_DEEP, "ow": 3.4},
-					{"sd": _box_at(Vector2(0.0, -1.0), Vector2(5.0, 6.0), 2.0), "fill": deep, "ow": 2.6},
-					{"sd": _ring_at(14.0, 3.4), "fill": PopPalette.ENEMY.lerp(Color.WHITE, 0.3), "ow": 0.0},
-					{"sd": _ring_at(21.0, 2.6), "fill": PopPalette.ENEMY.lerp(Color.WHITE, 0.5), "ow": 0.0},
-				]
-			"ranger":                         # 影袭瞬步：斜向残影三连
-				for i in range(3):
-					var fade := 1.0 - 0.28 * float(i)
-					var xoff := -13.0 + 11.0 * float(i)
-					layers.append({"sd": _poly_sd(PackedVector2Array([
-						Vector2(xoff - 4.0, -18.0 + 4.0 * float(i)),
-						Vector2(xoff + 7.0, -4.0 + 2.0 * float(i)),
-						Vector2(xoff - 1.0, -2.0 + 2.0 * float(i)),
-						Vector2(xoff + 4.0, 18.0 - 2.0 * float(i)),
-						Vector2(xoff - 7.0, 2.0 - 2.0 * float(i)),
-						Vector2(xoff + 1.0, 0.0 - 2.0 * float(i)),
-					])), "fill": Color(blue.r * fade, blue.g * fade + 0.12 * float(i),
-						blue.b, 1.0).lerp(Color.WHITE, 0.12 * float(i)), "ow": 2.4})
-			"zero":                           # 时滞力场：表盘 + 指针 + 外环
-				layers = [
-					{"sd": _ring_at(21.0, 2.8), "fill": PopPalette.SHOCK.lerp(Color.WHITE, 0.35), "ow": 0.0},
-					{"sd": _circle_at(Vector2.ZERO, 16.0), "fill": PopPalette.SHOCK.lerp(Color.WHITE, 0.18), "ow": 3.4},
-					{"sd": _box_rot_at(Vector2(3.5, -3.5), Vector2(2.2, 9.0), 1.0, -0.7),
-						"fill": white, "ow": 0.0},
-					{"sd": _box_rot_at(Vector2(6.0, 2.0), Vector2(2.0, 6.0), 1.0, 1.2),
-						"fill": white, "ow": 0.0},
-					{"sd": _circle_at(Vector2.ZERO, 2.4), "fill": white, "ow": 0.0},
-				]
-			"mank":                           # 毒沼绽放：毒液迸爆滴 + 气泡
-				var blob := PackedVector2Array([
-					Vector2(0.0, -18.0), Vector2(9.0, -6.0), Vector2(13.0, 6.0),
-					Vector2(4.0, 17.0), Vector2(-6.0, 14.0), Vector2(-12.0, 3.0), Vector2(-7.0, -8.0),
-				])
-				layers = [
-					{"sd": _poly_sd(blob), "fill": PopPalette.SUCCESS.lerp(PopPalette.OUTLINE, 0.25), "ow": 3.6},
-					{"sd": _circle_at(Vector2(-4.0, -5.0), 3.0), "fill": Color(1.0, 1.0, 1.0, 0.75), "ow": 0.0},
-					{"sd": _circle_at(Vector2(14.0, -12.0), 3.4), "fill": PopPalette.SUCCESS.lerp(Color.WHITE, 0.4), "ow": 1.6},
-					{"sd": _circle_at(Vector2(-15.0, -9.0), 2.4), "fill": PopPalette.SUCCESS.lerp(Color.WHITE, 0.4), "ow": 1.4},
-				]
-			"vera":                           # 毒云领域：药剂云团 + 下落毒滴
-				layers = [
-					{"sd": _multi_circle_min([
-						[Vector2(-12.0, -8.0), 9.0], [Vector2(0.0, -13.0), 11.0],
-						[Vector2(12.0, -7.0), 9.0], [Vector2(0.0, -4.0), 10.0],
-					]), "fill": PopPalette.SUCCESS.lerp(PopPalette.PLAYER, 0.3), "ow": 3.4},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(0.0, 2.0), Vector2(5.0, 10.0), Vector2(0.0, 18.0), Vector2(-5.0, 10.0),
-					])), "fill": PopPalette.SUCCESS.lerp(PopPalette.OUTLINE, 0.2), "ow": 2.6},
-				]
-			"noah":                           # 召唤僚机：核心 + 双小机环绕
-				layers = [
-					{"sd": _ring_at(17.0, 2.4), "fill": blue.lerp(Color.WHITE, 0.4), "ow": 0.0},
-					{"sd": _circle_at(Vector2.ZERO, 8.0), "fill": blue, "ow": 3.0},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(0.0, -26.0), Vector2(5.0, -18.0), Vector2(0.0, -20.0), Vector2(-5.0, -18.0),
-					])), "fill": deep, "ow": 2.4},
-					{"sd": _poly_sd(PackedVector2Array([
-						Vector2(22.6, 13.0), Vector2(27.0, 20.5), Vector2(21.8, 19.0), Vector2(18.0, 20.5),
-					])), "fill": deep, "ow": 2.4},
-					{"sd": _circle_at(Vector2(0.0, 0.0), 2.4), "fill": white, "ow": 0.0},
-				]
-			"fission":                        # R198（二aw-5）初始武装自定义：中央星（PLAYER×GOLD 混色）+ 底部两条槽位短杠——「开局武器任选」读感
-				layers = [
-					{"sd": _box_at(Vector2(-13.0, 17.0), Vector2(5.0, 1.8), 0.9),
-						"fill": PopPalette.GOLD, "ow": 1.6},
-					{"sd": _box_at(Vector2(13.0, 17.0), Vector2(5.0, 1.8), 0.9),
-						"fill": PopPalette.GOLD, "ow": 1.6},
-					{"sd": _poly_sd(_star_pts(14.0, 6.2)),
-						"fill": PopPalette.PLAYER.lerp(PopPalette.GOLD, 0.5), "ow": 3.0},
-					{"sd": _circle_at(Vector2(-4.0, -4.0), 2.2), "fill": white, "ow": 0.0},
-				]
-			"echo":                           # R198（二aw-5）双生回响：镜像双菱镜 + 中央连线——「随机双武装」镜像读感（PLAYER×SHOCK 混色）
-				var echo_col := PopPalette.PLAYER.lerp(PopPalette.SHOCK, 0.5)
-				var echo_deep := echo_col.lerp(PopPalette.OUTLINE, 0.35)   # 镜像深色（像 vs 本体）
-				var gem_l := PackedVector2Array([
-					Vector2(-19.0, -13.0), Vector2(-8.0, 0.0), Vector2(-19.0, 13.0), Vector2(-30.0, 0.0),
-				])
-				var gem_r := PackedVector2Array([
-					Vector2(19.0, -13.0), Vector2(30.0, 0.0), Vector2(19.0, 13.0), Vector2(8.0, 0.0),
-				])
-				layers = [
-					{"sd": _box_at(Vector2.ZERO, Vector2(6.0, 1.6), 0.8),
-						"fill": echo_col, "ow": 0.0},
-					{"sd": _poly_sd(gem_l), "fill": echo_col, "ow": 3.0},
-					{"sd": _poly_sd(gem_r), "fill": echo_deep, "ow": 3.0},
-					{"sd": _circle_at(Vector2.ZERO, 2.4), "fill": white, "ow": 0.0},
-				]
-			"medic":                          # R246 战地医师·苏·应急修复：医疗十字（白绿）
-			                                  # ——单笔十字多边形（双条叠加描边会切穿交点）
-				var medic_col := PopPalette.SUCCESS.lerp(Color.WHITE, 0.18)
-				var cross_pts := PackedVector2Array([
-					Vector2(-7.0, -24.0), Vector2(7.0, -24.0), Vector2(7.0, -7.0),
-					Vector2(24.0, -7.0), Vector2(24.0, 7.0), Vector2(7.0, 7.0),
-					Vector2(7.0, 24.0), Vector2(-7.0, 24.0), Vector2(-7.0, 7.0),
-					Vector2(-24.0, 7.0), Vector2(-24.0, -7.0), Vector2(-7.0, -7.0),
-				])
-				layers = [
-					{"sd": _poly_sd(cross_pts), "fill": medic_col, "ow": 3.4},
-					{"sd": _circle_at(Vector2(-7.0, -13.0), 2.4), "fill": white, "ow": 0.0},
-				]
-			"vortex":                        # R246 坍缩者·汐·奇点坍缩：外环 + 三向内卷涡臂
-			                                  # + 深色奇点核（深紫蓝）——「牵引聚拢」读感
-				var vt_core := PopPalette.SHOCK.lerp(PopPalette.OUTLINE, 0.3)
-				layers = [
-					{"sd": _ring_at(21.0, 2.6), "fill": PopPalette.SHOCK.lerp(Color.WHITE, 0.3), "ow": 0.0},
-				]
-				for i in range(3):
-					var ang := -PI * 0.5 + TAU * float(i) / 3.0
-					var mid := Vector2(cos(ang), sin(ang)) * 13.0
-					layers.append({"sd": _box_rot_at(mid, Vector2(9.0, 3.2), 1.5,
-						ang + PI * 0.38),
-						"fill": PopPalette.SHOCK.lerp(Color.WHITE, 0.1 * float(i)), "ow": 2.4})
-				layers.append({"sd": _circle_at(Vector2.ZERO, 7.0), "fill": vt_core, "ow": 2.6})
-				layers.append({"sd": _circle_at(Vector2.ZERO, 2.2), "fill": white, "ow": 0.0})
-			"reaper":                        # R246 处刑者·刈·处决时刻：弯月镰刃 + 短柄（暗红）
-				var reaper_col := PopPalette.ENEMY.lerp(PopPalette.OUTLINE, 0.25)
-				var blade_pts := PackedVector2Array([
-					Vector2(14.0, -15.0), Vector2(0.0, -21.0), Vector2(-16.0, -14.0),
-					Vector2(-21.0, 2.0), Vector2(-13.0, -8.0), Vector2(-1.0, -14.0),
-					Vector2(9.0, -11.0),
-				])
-				layers = [
-					{"sd": _box_rot_at(Vector2(-14.0, 12.0), Vector2(2.2, 13.0), 1.1, -0.6),
-						"fill": deep, "ow": 2.6},
-					{"sd": _poly_sd(blade_pts), "fill": reaper_col, "ow": 3.0},
-					{"sd": _circle_at(Vector2(-10.0, -16.0), 2.2), "fill": white, "ow": 0.0},
-				]
-			_:
-				layers = [
-					{"sd": _poly_sd(_star_pts(16.0, 7.0)), "fill": blue, "ow": 3.0},
-				]
-		return _render(64, 64, _shade(layers)))
+		return _bake_plan_sync(_plan_skill_icon(p_id)))
+
+
+static func _skill_icon_layers(p_id: StringName) -> Array:
+	# skill_icon 的图层装配（普通函数体内的 match，无解析器歧义）
+	var blue := PopPalette.PLAYER
+	var deep := blue.lerp(PopPalette.OUTLINE, 0.32)
+	var white := Color(1.0, 1.0, 1.0, 0.92)
+	var layers: Array = []
+	match String(p_id):
+		"sentinel":                      # 紧急护盾：盾徽 + 中央十字高光
+			var shield_pts := PackedVector2Array([
+				Vector2(0.0, -20.0), Vector2(15.0, -14.0), Vector2(15.0, 2.0),
+				Vector2(0.0, 20.0), Vector2(-15.0, 2.0), Vector2(-15.0, -14.0),
+			])
+			layers = [
+				{"sd": _poly_sd(shield_pts), "fill": blue, "ow": 4.0},
+				{"sd": _box_at(Vector2(0.0, -3.0), Vector2(3.0, 9.0), 1.6), "fill": white, "ow": 0.0},
+				{"sd": _box_at(Vector2(0.0, -3.0), Vector2(9.0, 3.0), 1.6), "fill": white, "ow": 0.0},
+			]
+		"veles":                          # 过载咆哮：双上箭爆发
+			layers = [
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(0.0, -22.0), Vector2(13.0, -6.0), Vector2(6.0, -6.0),
+					Vector2(6.0, 4.0), Vector2(-6.0, 4.0), Vector2(-6.0, -6.0),
+				])), "fill": PopPalette.ENEMY.lerp(PopPalette.XP, 0.5), "ow": 3.6},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(0.0, -6.0), Vector2(12.0, 8.0), Vector2(5.0, 8.0),
+					Vector2(5.0, 17.0), Vector2(-5.0, 17.0), Vector2(-5.0, 8.0),
+				])), "fill": PopPalette.XP, "ow": 3.2},
+			]
+		"bulwark":                        # 震荡践踏：下压拳 + 双冲击环
+			layers = [
+				{"sd": _box_at(Vector2(0.0, -12.0), Vector2(11.0, 7.0), 4.0),
+					"fill": PopPalette.ENEMY_DEEP, "ow": 3.4},
+				{"sd": _box_at(Vector2(0.0, -1.0), Vector2(5.0, 6.0), 2.0), "fill": deep, "ow": 2.6},
+				{"sd": _ring_at(14.0, 3.4), "fill": PopPalette.ENEMY.lerp(Color.WHITE, 0.3), "ow": 0.0},
+				{"sd": _ring_at(21.0, 2.6), "fill": PopPalette.ENEMY.lerp(Color.WHITE, 0.5), "ow": 0.0},
+			]
+		"ranger":                         # 影袭瞬步：斜向残影三连
+			for i in range(3):
+				var fade := 1.0 - 0.28 * float(i)
+				var xoff := -13.0 + 11.0 * float(i)
+				layers.append({"sd": _poly_sd(PackedVector2Array([
+					Vector2(xoff - 4.0, -18.0 + 4.0 * float(i)),
+					Vector2(xoff + 7.0, -4.0 + 2.0 * float(i)),
+					Vector2(xoff - 1.0, -2.0 + 2.0 * float(i)),
+					Vector2(xoff + 4.0, 18.0 - 2.0 * float(i)),
+					Vector2(xoff - 7.0, 2.0 - 2.0 * float(i)),
+					Vector2(xoff + 1.0, 0.0 - 2.0 * float(i)),
+				])), "fill": Color(blue.r * fade, blue.g * fade + 0.12 * float(i),
+					blue.b, 1.0).lerp(Color.WHITE, 0.12 * float(i)), "ow": 2.4})
+		"zero":                           # 时滞力场：表盘 + 指针 + 外环
+			layers = [
+				{"sd": _ring_at(21.0, 2.8), "fill": PopPalette.SHOCK.lerp(Color.WHITE, 0.35), "ow": 0.0},
+				{"sd": _circle_at(Vector2.ZERO, 16.0), "fill": PopPalette.SHOCK.lerp(Color.WHITE, 0.18), "ow": 3.4},
+				{"sd": _box_rot_at(Vector2(3.5, -3.5), Vector2(2.2, 9.0), 1.0, -0.7),
+					"fill": white, "ow": 0.0},
+				{"sd": _box_rot_at(Vector2(6.0, 2.0), Vector2(2.0, 6.0), 1.0, 1.2),
+					"fill": white, "ow": 0.0},
+				{"sd": _circle_at(Vector2.ZERO, 2.4), "fill": white, "ow": 0.0},
+			]
+		"mank":                           # 毒沼绽放：毒液迸爆滴 + 气泡
+			var blob := PackedVector2Array([
+				Vector2(0.0, -18.0), Vector2(9.0, -6.0), Vector2(13.0, 6.0),
+				Vector2(4.0, 17.0), Vector2(-6.0, 14.0), Vector2(-12.0, 3.0), Vector2(-7.0, -8.0),
+			])
+			layers = [
+				{"sd": _poly_sd(blob), "fill": PopPalette.SUCCESS.lerp(PopPalette.OUTLINE, 0.25), "ow": 3.6},
+				{"sd": _circle_at(Vector2(-4.0, -5.0), 3.0), "fill": Color(1.0, 1.0, 1.0, 0.75), "ow": 0.0},
+				{"sd": _circle_at(Vector2(14.0, -12.0), 3.4), "fill": PopPalette.SUCCESS.lerp(Color.WHITE, 0.4), "ow": 1.6},
+				{"sd": _circle_at(Vector2(-15.0, -9.0), 2.4), "fill": PopPalette.SUCCESS.lerp(Color.WHITE, 0.4), "ow": 1.4},
+			]
+		"vera":                           # 毒云领域：药剂云团 + 下落毒滴
+			layers = [
+				{"sd": _multi_circle_min([
+					[Vector2(-12.0, -8.0), 9.0], [Vector2(0.0, -13.0), 11.0],
+					[Vector2(12.0, -7.0), 9.0], [Vector2(0.0, -4.0), 10.0],
+				]), "fill": PopPalette.SUCCESS.lerp(PopPalette.PLAYER, 0.3), "ow": 3.4},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(0.0, 2.0), Vector2(5.0, 10.0), Vector2(0.0, 18.0), Vector2(-5.0, 10.0),
+				])), "fill": PopPalette.SUCCESS.lerp(PopPalette.OUTLINE, 0.2), "ow": 2.6},
+			]
+		"noah":                           # 召唤僚机：核心 + 双小机环绕
+			layers = [
+				{"sd": _ring_at(17.0, 2.4), "fill": blue.lerp(Color.WHITE, 0.4), "ow": 0.0},
+				{"sd": _circle_at(Vector2.ZERO, 8.0), "fill": blue, "ow": 3.0},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(0.0, -26.0), Vector2(5.0, -18.0), Vector2(0.0, -20.0), Vector2(-5.0, -18.0),
+				])), "fill": deep, "ow": 2.4},
+				{"sd": _poly_sd(PackedVector2Array([
+					Vector2(22.6, 13.0), Vector2(27.0, 20.5), Vector2(21.8, 19.0), Vector2(18.0, 20.5),
+				])), "fill": deep, "ow": 2.4},
+				{"sd": _circle_at(Vector2(0.0, 0.0), 2.4), "fill": white, "ow": 0.0},
+			]
+		"fission":                        # R198（二aw-5）初始武装自定义：中央星（PLAYER×GOLD 混色）+ 底部两条槽位短杠——「开局武器任选」读感
+			layers = [
+				{"sd": _box_at(Vector2(-13.0, 17.0), Vector2(5.0, 1.8), 0.9),
+					"fill": PopPalette.GOLD, "ow": 1.6},
+				{"sd": _box_at(Vector2(13.0, 17.0), Vector2(5.0, 1.8), 0.9),
+					"fill": PopPalette.GOLD, "ow": 1.6},
+				{"sd": _poly_sd(_star_pts(14.0, 6.2)),
+					"fill": PopPalette.PLAYER.lerp(PopPalette.GOLD, 0.5), "ow": 3.0},
+				{"sd": _circle_at(Vector2(-4.0, -4.0), 2.2), "fill": white, "ow": 0.0},
+			]
+		"echo":                           # R198（二aw-5）双生回响：镜像双菱镜 + 中央连线——「随机双武装」镜像读感（PLAYER×SHOCK 混色）
+			var echo_col := PopPalette.PLAYER.lerp(PopPalette.SHOCK, 0.5)
+			var echo_deep := echo_col.lerp(PopPalette.OUTLINE, 0.35)   # 镜像深色（像 vs 本体）
+			var gem_l := PackedVector2Array([
+				Vector2(-19.0, -13.0), Vector2(-8.0, 0.0), Vector2(-19.0, 13.0), Vector2(-30.0, 0.0),
+			])
+			var gem_r := PackedVector2Array([
+				Vector2(19.0, -13.0), Vector2(30.0, 0.0), Vector2(19.0, 13.0), Vector2(8.0, 0.0),
+			])
+			layers = [
+				{"sd": _box_at(Vector2.ZERO, Vector2(6.0, 1.6), 0.8),
+					"fill": echo_col, "ow": 0.0},
+				{"sd": _poly_sd(gem_l), "fill": echo_col, "ow": 3.0},
+				{"sd": _poly_sd(gem_r), "fill": echo_deep, "ow": 3.0},
+				{"sd": _circle_at(Vector2.ZERO, 2.4), "fill": white, "ow": 0.0},
+			]
+		"medic":                          # R246 战地医师·苏·应急修复：医疗十字（白绿）
+		                                  # ——单笔十字多边形（双条叠加描边会切穿交点）
+			var medic_col := PopPalette.SUCCESS.lerp(Color.WHITE, 0.18)
+			var cross_pts := PackedVector2Array([
+				Vector2(-7.0, -24.0), Vector2(7.0, -24.0), Vector2(7.0, -7.0),
+				Vector2(24.0, -7.0), Vector2(24.0, 7.0), Vector2(7.0, 7.0),
+				Vector2(7.0, 24.0), Vector2(-7.0, 24.0), Vector2(-7.0, 7.0),
+				Vector2(-24.0, 7.0), Vector2(-24.0, -7.0), Vector2(-7.0, -7.0),
+			])
+			layers = [
+				{"sd": _poly_sd(cross_pts), "fill": medic_col, "ow": 3.4},
+				{"sd": _circle_at(Vector2(-7.0, -13.0), 2.4), "fill": white, "ow": 0.0},
+			]
+		"vortex":                        # R246 坍缩者·汐·奇点坍缩：外环 + 三向内卷涡臂
+		                                  # + 深色奇点核（深紫蓝）——「牵引聚拢」读感
+			var vt_core := PopPalette.SHOCK.lerp(PopPalette.OUTLINE, 0.3)
+			layers = [
+				{"sd": _ring_at(21.0, 2.6), "fill": PopPalette.SHOCK.lerp(Color.WHITE, 0.3), "ow": 0.0},
+			]
+			for i in range(3):
+				var ang := -PI * 0.5 + TAU * float(i) / 3.0
+				var mid := Vector2(cos(ang), sin(ang)) * 13.0
+				layers.append({"sd": _box_rot_at(mid, Vector2(9.0, 3.2), 1.5,
+					ang + PI * 0.38),
+					"fill": PopPalette.SHOCK.lerp(Color.WHITE, 0.1 * float(i)), "ow": 2.4})
+			layers.append({"sd": _circle_at(Vector2.ZERO, 7.0), "fill": vt_core, "ow": 2.6})
+			layers.append({"sd": _circle_at(Vector2.ZERO, 2.2), "fill": white, "ow": 0.0})
+		"reaper":                        # R246 处刑者·刈·处决时刻：弯月镰刃 + 短柄（暗红）
+			var reaper_col := PopPalette.ENEMY.lerp(PopPalette.OUTLINE, 0.25)
+			var blade_pts := PackedVector2Array([
+				Vector2(14.0, -15.0), Vector2(0.0, -21.0), Vector2(-16.0, -14.0),
+				Vector2(-21.0, 2.0), Vector2(-13.0, -8.0), Vector2(-1.0, -14.0),
+				Vector2(9.0, -11.0),
+			])
+			layers = [
+				{"sd": _box_rot_at(Vector2(-14.0, 12.0), Vector2(2.2, 13.0), 1.1, -0.6),
+					"fill": deep, "ow": 2.6},
+				{"sd": _poly_sd(blade_pts), "fill": reaper_col, "ow": 3.0},
+				{"sd": _circle_at(Vector2(-10.0, -16.0), 2.2), "fill": white, "ow": 0.0},
+			]
+		_:
+			layers = [
+				{"sd": _poly_sd(_star_pts(16.0, 7.0)), "fill": blue, "ow": 3.0},
+			]
+	return layers
 
 
 static func ui_glyph(p_kind: int) -> ImageTexture:
@@ -1920,12 +1925,95 @@ static func ui_trophy() -> ImageTexture:
 		return _render(64, 64, _shade(layers)))
 
 
+# ── 贴图计划（M2-D3）──────────────────────────────────────────────
+# 取计划只定键、尺寸、图层；焙 = _bake_plan_sync（同步，惰性入口的 builder）或 bake_submit（后台）。
+static func _bake_plan_sync(p_plan: Dictionary) -> ImageTexture:
+	if bool(p_plan[&"keep"]):
+		return _render_keep(int(p_plan[&"w"]), int(p_plan[&"h"]), _shade(p_plan[&"layers"]),
+			String(p_plan[&"key"]))
+	return _render(int(p_plan[&"w"]), int(p_plan[&"h"]), _shade(p_plan[&"layers"]))
+
+
+static func _plan_enemy_tex(p_kind: StringName, p_angry: bool) -> Dictionary:
+	# keep = 二cv#8 帧率：烤图 Image 留 _img_cache 旁缓存，闪白变体免 GPU 回读
+	var canvas := 96 if String(p_kind).begins_with("boss") else 64
+	return {&"key": "enemy_%s_%s" % [String(p_kind), str(p_angry)], &"w": canvas, &"h": canvas,
+		&"layers": _enemy_layers(p_kind, p_angry), &"keep": true, &"owner": null}
+
+
+static func _plan_bead(p_fill: Color, p_size: int, p_highlight: bool) -> Dictionary:
+	var r := float(p_size) * 0.5 - 9.0
+	var layers: Array = [
+		{"sd": _circle_at(Vector2.ZERO, r), "fill": p_fill, "ow": 9.0},
+	]
+	if p_highlight:
+		layers.append({"sd": _circle_at(Vector2(-r * 0.34, -r * 0.38), r * 0.3),
+			"fill": Color(1.0, 1.0, 1.0, 0.95), "ow": 0.0})
+	return {&"key": "bead_%s_%d_%s" % [p_fill.to_html(), p_size, str(p_highlight)],
+		&"w": p_size, &"h": p_size, &"layers": layers, &"keep": false, &"owner": null}
+
+
+static func _plan_star(p_size: int, p_fill: Color) -> Dictionary:
+	var outer := float(p_size) * 0.5 - 5.0
+	return {&"key": "star_%d_%s" % [p_size, p_fill.to_html()], &"w": p_size, &"h": p_size,
+		&"layers": [{"sd": _poly_sd(_star_pts(outer, outer * 0.46)), "fill": p_fill, "ow": outer * 0.3}],
+		&"keep": false, &"owner": null}
+
+
+static func _plan_crown() -> Dictionary:
+	var pts := PackedVector2Array([
+		Vector2(-15.0, 11.0), Vector2(-15.0, -3.0), Vector2(-7.5, 4.0), Vector2(0.0, -10.0),
+		Vector2(7.5, 4.0), Vector2(15.0, -3.0), Vector2(15.0, 11.0),
+	])
+	return {&"key": "crown", &"w": 40, &"h": 30,
+		&"layers": [{"sd": _poly_sd(pts), "fill": PopPalette.GOLD, "ow": 3.6}],
+		&"keep": false, &"owner": null}
+
+
+static func _plan_ring_tex(p_fill: Color, p_size: int, p_thickness: float) -> Dictionary:
+	var r := float(p_size) * 0.5 - 5.0
+	return {&"key": "ring_%s_%d_%.1f" % [p_fill.to_html(), p_size, p_thickness],
+		&"w": p_size, &"h": p_size,
+		&"layers": [{"sd": _ring_at(r, p_thickness), "fill": p_fill, "ow": 0.0}],
+		&"keep": false, &"owner": null}
+
+
+static func _plan_skill_icon(p_id: StringName) -> Dictionary:
+	return {&"key": "skill_icon_%s" % String(p_id), &"w": 64, &"h": 64,
+		&"layers": _skill_icon_layers(p_id), &"keep": false, &"owner": null}
+
+
+static func _plan_weapon_icon(p_id: StringName, p_t2 := false) -> Dictionary:
+	# 委托臂的图层在委托脚本里，脚本有 _icon_layers 才取得到。有 weapon_icon_store 的落账经它写
+	# _icon_cache（owner）；没有本地缓存的落账写本类 _cache 的包装键；有本地缓存却没有落账口的 → {}，
+	# 调用方照旧同步焙。委托未交付同同步路径：{} → 兜底臂。
+	var plan := {&"key": "weapon_icon_%s%s" % [String(p_id), "_t2" if p_t2 else ""], &"w": 56,
+		&"h": 56, &"layers": [], &"keep": false, &"owner": null}
+	var path := _delegate_icon_path(p_id)
+	if path == "":
+		if p_t2:
+			return {}                             # 没有委托脚本：质变图标回落基图，没有新贴图要焙
+		plan[&"layers"] = _weapon_icon_layers(p_id)
+		return plan
+	if not ResourceLoader.exists(path):
+		return {}
+	var script: GDScript = load(path)
+	if script == null or not _script_has(script, "_icon_layers"):
+		return {}
+	if _script_has(script, "weapon_icon_store"):
+		plan[&"owner"] = script
+	elif script.get("_icon_cache") != null:
+		return {}
+	plan[&"layers"] = script.call("_icon_layers", p_t2)
+	plan[&"id"] = p_id
+	if p_t2:
+		plan[&"t2"] = true
+	return plan
+
+
 # ── 光栅化内核 ────────────────────────────────────────────────────
-static func _render(p_w: int, p_h: int, p_shade: Callable) -> ImageTexture:
-	# 逐像素着色（Boot/首次使用一次性成本；缓存后运行期零生成）
-	var t0 := 0
-	if texbake_trace:
-		t0 = Time.get_ticks_usec()
+static func _rasterize(p_w: int, p_h: int, p_shade: Callable) -> Image:
+	# 同步路径与工作线程共用这一个逐像素循环，像素由构造相同
 	var img := Image.create(p_w, p_h, false, Image.FORMAT_RGBA8)
 	var half_w := float(p_w) * 0.5
 	var half_h := float(p_h) * 0.5
@@ -1933,9 +2021,17 @@ static func _render(p_w: int, p_h: int, p_shade: Callable) -> ImageTexture:
 		var py := float(y) + 0.5 - half_h
 		for x in range(p_w):
 			img.set_pixel(x, y, p_shade.call(float(x) + 0.5 - half_w, py))
-	var tex := ImageTexture.create_from_image(img)
+	return img
+
+
+static func _render(p_w: int, p_h: int, p_shade: Callable) -> ImageTexture:
+	# 逐像素着色（Boot/首次使用一次性成本；缓存后运行期零生成）
+	var t0 := 0
 	if texbake_trace:
-		_texbake_log("%dx%d" % [p_w, p_h], Time.get_ticks_usec() - t0)
+		t0 = Time.get_ticks_usec()
+	var tex := ImageTexture.create_from_image(_rasterize(p_w, p_h, p_shade))
+	if texbake_trace:
+		_texbake_log("%dx%d" % [p_w, p_h], Time.get_ticks_usec() - t0, "_render", "tex")
 	return tex
 
 
@@ -1946,32 +2042,212 @@ static func _render_keep(p_w: int, p_h: int, p_shade: Callable, p_key: String) -
 	var t0 := 0
 	if texbake_trace:
 		t0 = Time.get_ticks_usec()
-	var img := Image.create(p_w, p_h, false, Image.FORMAT_RGBA8)
-	var half_w := float(p_w) * 0.5
-	var half_h := float(p_h) * 0.5
-	for y in range(p_h):
-		var py := float(y) + 0.5 - half_h
-		for x in range(p_w):
-			img.set_pixel(x, y, p_shade.call(float(x) + 0.5 - half_w, py))
+	var img := _rasterize(p_w, p_h, p_shade)
 	_img_cache[p_key] = img
 	var tex := ImageTexture.create_from_image(img)
 	if texbake_trace:
-		_texbake_log(p_key, Time.get_ticks_usec() - t0)
+		_texbake_log(p_key, Time.get_ticks_usec() - t0, "_render_keep", "tex")
 	return tex
 
 
-static func _texbake_log(p_key: String, p_us: int) -> void:
+static func _texbake_log(p_key: String, p_us: int, p_fn: String, p_kind: String) -> void:
 	if p_us >= 1000:
-		print("TEXBAKE key=%s us=%d f=%d frame=%d" % [p_key, p_us,
-			Engine.get_physics_frames(), Engine.get_process_frames()])
+		# 取栈只在 ≥1000µs（平时零成本）；via=直接调用方（get_stack 里第一个不在本文件的帧，取不到写 -）。
+		var via := "-"
+		for fr: Dictionary in get_stack():
+			if not String(fr.get("source", "")).contains("texture_factory.gd"):
+				via = "%s:%s:%d" % [str(fr.get("function", "?")), str(fr.get("source", "?")), int(fr.get("line", 0))]
+				break
+		print("TEXBAKE key=%s us=%d f=%d frame=%d fn=%s kind=%s in=%d th=%d via=%s" % [p_key, p_us,
+			Engine.get_physics_frames(), Engine.get_process_frames(), p_fn, p_kind,
+			1 if Engine.is_in_physics_frame() else 0,
+			1 if OS.get_thread_caller_id() == OS.get_main_thread_id() else 0, via])
 
 
 static func _cached(p_key: String, p_builder: Callable) -> ImageTexture:
 	if _cache.has(p_key):
 		return _cache[p_key] as ImageTexture
-	var tex := p_builder.call() as ImageTexture
+	var tex := _bake_take_done(p_key)
+	if tex != null:
+		return tex
+	tex = p_builder.call() as ImageTexture
 	_cache[p_key] = tex
 	return tex
+
+
+# ── 后台线程焙像素（M2-D3）────────────────────────────────────────
+# 贴图计划 = {&"key", &"w", &"h", &"layers", &"keep", &"owner"}：owner 为 null 落账写 _cache，
+# 为委托武器脚本时经它的 weapon_icon_store 写 _icon_cache。工作线程只跑 _rasterize；建纹理、写缓存、
+# 打印 TEXBAKE 行都在主线程的 bake_poll 里。
+class _BakeWorker:
+	extends RefCounted
+	# 锁与两个队列放在本实例里随 Callable 交给工作线程：工作线程不读 TextureFactory 的静态变量
+	var mutex := Mutex.new()
+	var sem := Semaphore.new()
+	var pending: Array[Dictionary] = []     # 待焙队列
+	var done: Array[Dictionary] = []        # 已焙完未落账队列（{&"plan", &"img", &"us"}）
+	var quit := false                       # 退出标志
+
+	func _loop() -> void:
+		while true:
+			sem.wait()
+			mutex.lock()
+			if quit:
+				mutex.unlock()
+				return
+			if pending.is_empty():
+				mutex.unlock()
+				continue
+			var plan: Dictionary = pending.pop_front()
+			mutex.unlock()
+			var t0 := Time.get_ticks_usec()
+			var img := TextureFactory._rasterize(int(plan[&"w"]), int(plan[&"h"]),
+				TextureFactory._shade(plan[&"layers"]))
+			var us := int(Time.get_ticks_usec() - t0)
+			mutex.lock()
+			done.append({&"plan": plan, &"img": img, &"us": us})
+			mutex.unlock()
+
+
+static var _bake_thread: Thread = null
+static var _bake_worker: _BakeWorker = null
+static var _bake_keys: Dictionary = {}       # 在焙键集合：已提交给后台、尚未落账的键（只主线程读写）
+
+
+static func _bake_take_done(p_key: String) -> ImageTexture:
+	# 该键已焙完未落账 → 当场落账返回；没有或还在焙 → null（调用方照旧同步焙，不等待）
+	if _bake_thread == null:
+		return null
+	_bake_worker.mutex.lock()
+	for i in range(_bake_worker.done.size()):
+		var item: Dictionary = _bake_worker.done[i]
+		if String((item[&"plan"] as Dictionary)[&"key"]) == p_key:
+			_bake_worker.done.remove_at(i)
+			_bake_worker.mutex.unlock()
+			_bake_land(item, "bake_take")
+			return _cache.get(p_key) as ImageTexture
+	_bake_worker.mutex.unlock()
+	return null
+
+
+static func bake_enabled() -> bool:
+	if bake_thread_override == 1:
+		return true
+	if bake_thread_override == 0:
+		return false
+	return DisplayServer.get_name() != "headless"
+
+
+static func bake_submit(p_plan: Dictionary) -> bool:
+	# 未开、空计划、同键已在焙、缓存已有（owner 为 null 时）→ false，调用方照旧同步焙。线程只起一次。
+	if p_plan.is_empty() or not bake_enabled():
+		return false
+	var key := String(p_plan[&"key"])
+	if _bake_keys.has(key) or (p_plan[&"owner"] == null and _cache.has(key)):
+		return false
+	if _bake_thread == null:
+		_bake_worker = _BakeWorker.new()
+		_bake_thread = Thread.new()
+		# 低优先级：后台焙不与游戏主线程抢 CPU
+		if _bake_thread.start(Callable(_bake_worker, "_loop"), Thread.PRIORITY_LOW) != OK:
+			_bake_thread = null                # 线程起不来：留同步路径
+			return false
+	_bake_keys[key] = true
+	_bake_worker.mutex.lock()
+	_bake_worker.pending.append(p_plan)
+	_bake_worker.mutex.unlock()
+	_bake_worker.sem.post()
+	return true
+
+
+static func bake_inflight() -> int:
+	# 已提交给后台、尚未落账的项数（含已焙完未落账）
+	return _bake_keys.size()
+
+
+static func bake_inflight_or_cached(p_key: String) -> bool:
+	# 同键已在焙（含焙完未落账）或已在 _cache（已落账 / 惰性入口已同步焙）——预热泵据此把重复项直接出队
+	return _bake_keys.has(p_key) or _cache.has(p_key)
+
+
+static func bake_poll(p_max: int = 4) -> int:
+	# 主线程落账：取回焙完的 Image → 建纹理 → 写缓存 → 打印 TEXBAKE 行；返回本次落账条数
+	if _bake_thread == null:
+		return 0
+	if not _bake_thread.is_alive():
+		_bake_reclaim()
+	var got: Array[Dictionary] = []
+	_bake_worker.mutex.lock()
+	while p_max > 0 and not _bake_worker.done.is_empty():
+		got.append(_bake_worker.done.pop_front())
+		p_max -= 1
+	_bake_worker.mutex.unlock()
+	for item: Dictionary in got:
+		_bake_land(item)
+	return got.size()
+
+
+static func bake_flush_sync() -> void:
+	# 主线程：把在焙项等完并落账（测试用）。工作线程已退出就只落账已焙完的。
+	while _bake_keys.size() > 0:
+		if _bake_thread != null and not _bake_thread.is_alive():
+			_bake_reclaim()
+		if bake_poll() == 0 and _bake_keys.size() > 0:
+			OS.delay_usec(250)
+
+
+static func bake_shutdown() -> void:
+	# 置退出标志、唤醒、等线程返回（GameLoop 退出树时调）；之后下一次 bake_submit 重新起线程。重复调无害。
+	if _bake_thread == null:
+		return
+	_bake_reclaim()
+
+
+static func _bake_reclaim() -> void:
+	# 工作线程函数已退出：收掉线程；待焙与已焙完未落账的项都作废，之后由惰性路径同步焙。
+	# 先置退出标志再等——线程若其实还活着，唤醒后自行返回，不会等死。
+	_bake_worker.mutex.lock()
+	_bake_worker.quit = true
+	_bake_worker.mutex.unlock()
+	_bake_worker.sem.post()
+	_bake_thread.wait_to_finish()
+	_bake_thread = null
+	_bake_worker.mutex.lock()
+	_bake_worker.pending.clear()
+	_bake_worker.mutex.unlock()
+	_bake_keys.clear()
+
+
+static func _bake_land(p_item: Dictionary, p_fn: String = "bake_poll") -> void:
+	# 缓存已有同键 = 惰性路径抢先同步焙过了 → 丢弃后台结果
+	var plan: Dictionary = p_item[&"plan"]
+	var key := String(plan[&"key"])
+	_bake_keys.erase(key)
+	var img: Image = p_item[&"img"]
+	if img == null:
+		return                                # 工作线程里没焙出图：留给惰性路径同步焙
+	var owner: Variant = plan[&"owner"]
+	var t2 := bool(plan.get(&"t2", false))
+	var tex: ImageTexture
+	if owner == null:
+		if _cache.has(key):
+			return
+		if bool(plan[&"keep"]):
+			_img_cache[key] = img
+		tex = ImageTexture.create_from_image(img)
+		_cache[key] = tex
+	else:
+		tex = ImageTexture.create_from_image(img)
+		owner.call("weapon_icon_store", t2, tex)
+		tex = owner.call("weapon_icon_tex", t2)  # 已有同键时取回的是原对象（后台结果丢弃）
+		if not _cache.has(key):
+			_cache[key] = tex
+	if plan.has(&"id"):
+		_delegate_tex["%s|%s" % [String(plan[&"id"]), t2]] = tex
+	if texbake_trace:
+		var keep := bool(plan[&"keep"])
+		_texbake_log(key if keep else "%dx%d" % [int(plan[&"w"]), int(plan[&"h"])],
+			int(p_item[&"us"]), p_fn, "tex")
 
 
 static func _shade(p_layers: Array) -> Callable:

@@ -269,9 +269,9 @@ func _test_7_redline_armor_not_cut() -> void:
 	var src := f.get_as_text() if f != null else ""
 	f.close()
 	_check("⑦源级锚：_apply_fullload_decor 双覆盖点（spawn 即刻隐 + tick 翻转落位）",
-		src.count("_apply_fullload_decor()") >= 3
-			and src.find("_apply_fullload_decor()", src.find("func _sync_visual")) > 0,
-		"count=%d" % src.count("_apply_fullload_decor()"))
+		src.count("_apply_fullload_decor(") >= 3
+			and src.find("_apply_fullload_decor(", src.find("func _sync_visual")) > 0,
+		"count=%d" % src.count("_apply_fullload_decor("))
 	_check("⑦源级锚：余烬满载门保持原样（R217 契约未被本批改写）",
 		src.contains("_burn_ember.visible = p_burning and not fullload_dim()"), "")
 	_release(e)

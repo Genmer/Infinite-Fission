@@ -44,7 +44,9 @@ func reset_run_alarms() -> void:
 	# _boot_build_actors 建立后跨局复用），原「一局一次」注释实为「进程一次」——闸置位后
 	# 次局同条件超告警线不再广播（诊断可见性静默丢失）。R_alarm/R_rxn 双闸一并复位，
 	# 语义更正为以局为界：start_run/continue_run 两条进局路径调用（restart_run 经
-	# start_run 天然覆盖）。
+	# start_run 天然覆盖）。M1：进局同时清空结算队列——跨局条目全部丢弃计
+	# settle_reset_drop（Enemy 池 uid 复用后旧条目落地会打满血新怪）。
+	reset_run_queue()
 	_alarm_emitted = false
 	_rxn_alarm_emitted = false
 
@@ -56,6 +58,11 @@ func _init() -> void:
 		"rxn_alarms": 0,
 		"settle_deferred": 0, "settle_flush": 0, "settle_stale_flush": 0,
 		"settle_flush_dead": 0, "settle_flush_reuse": 0, "settle_overload_drop": 0,
+		# M1 统一结算队列：入队数 / 入队当步落地（结）/ 跨局清空丢弃（并入弃）/
+		# 时间闸停下次数与停下时本可落地条数 / 白名单直结条数
+		"settle_enqueued": 0, "settle_land_fresh": 0, "settle_reset_drop": 0,
+		"settle_burst_fast": 0,   # M2-B1 专用落地路径条数（end_frame 落账 damage.settle_burst_fast）
+		"time_gate_stops": 0, "time_gate_stop_entries": 0, "direct_settles": 0,
 		"separate_drop": 0,   # R225 全弃档计数（-4 哨兵专用——仅供分离测量，玩法恒 0）
 		"agg_merged": 0, "agg_flush": 0, "agg_overflow_defer": 0,
 		# ↑ R236 A 案计数（OVERKILL_AGGREGATE 关=恒 0）：agg_merged=组内后续命中并入数、
@@ -80,26 +87,29 @@ func _init() -> void:
 # 必暴/乘区链/元素反应等逐命中语义被首发代表破坏，DPS 期望守恒≠玩法语义守恒）。
 # 后续=R236b 精化：合并域收窄到死目标 overkill（活目标逐命中不合并），收益重测后再议翻开。
 static var OVERKILL_AGGREGATE: bool = false
+const OVERKILL_FIFO_HARD_CAP := 256          # 旧 FIFO 的积压硬帽（仅 OVERKILL_AGGREGATE=true 且队列关时可达），不随 SETTLE_PENDING_HARD_CAP 调
 var _frame_agg: Dictionary = {}               # target_uid → {"bag":…, "frame":…}（袋 shape
                                               # 与 R223 顺延项同构——超帽并 FIFO 零转换）
 var _frame_agg_fifo: Array[int] = []          # 组创建序（冲刷保序=首发时序）
 
-func resolve(p_ctx: DamageContext) -> DamageResult:
-	# ★ 唯一公共结算入口（§4.2 九步序列，顺序禁止重排）。
+func resolve(p_ctx: DamageContext, p_source: int = SOURCE_OTHER, p_transfer: bool = false) -> DamageResult:
+	# ★ 唯一公共结算入口（§4.2 九步序列，顺序禁止重排）。M1：p_source/p_transfer 供
+	# 开态入队路径（来源计数 / ctx 所有权转移）；既有单参调用行语义逐位不变。
 	# R232 T1b：结算段诊断计时包口（诊断 only 零行为改动——原主体整体移 _resolve_body，
 	# 签名/语义逐位；两次 usec 读/命中 <0.1µs，桌面零扰动门 <0.1ms/帧不可达）。
 	if SETTLE_PROBE:
 		var t0 := Time.get_ticks_usec()
-		var r := _resolve_body(p_ctx)
+		var r := _resolve_body(p_ctx, true, p_source, p_transfer)
 		_settle_us_total += Time.get_ticks_usec() - t0
 		return r
-	return _resolve_body(p_ctx)
+	return _resolve_body(p_ctx, true, p_source, p_transfer)
 
 
-func _resolve_body(p_ctx: DamageContext) -> DamageResult:
+func _resolve_body(p_ctx: DamageContext, p_allow_queue: bool = true,
+		p_source: int = SOURCE_OTHER, p_transfer: bool = false) -> DamageResult:
 	# 0. 入口防御（§六.4，先于九步，不改语义）：NaN/Inf → 丢弃；负 base_atk → 0 + 计数
 	# R232 刀1d-①：_idem_key 一算多用（R220 刀8② 先例延伸）——原每结 2 次
-	# （_check_idempotent + _cache_result）+ 每顺延再 1 次（_defer_settle）位拼接；
+	# （_check_idempotent + _cache_result）+ 每顺延再 1 次位拼接；
 	# 现入口算一次向下传递（可选参缺省 -1=自算，直调调用方/回退零改动）。
 	var key := _idem_key(p_ctx)
 	if not _sanitize(p_ctx):
@@ -130,13 +140,13 @@ func _resolve_body(p_ctx: DamageContext) -> DamageResult:
 		_stats["separate_drop"] += 1
 		return ph_drop
 	# R236 A 案：同帧同目标提交前聚合（OVERKILL_AGGREGATE 开 ∧ 战斗态 ∧ CTX_REUSE）。
-	# 已有组 → base/flat 并入首发袋（R223 _defer_settle 累积分支同款语义）+ agg_merged
+	# 已有组 → base/flat 并入首发袋（R223 顺延累积分支同款语义）+ agg_merged
 	# 计数，折返该组占位（不入队不双计——首发占位已入幂等缓存）；新目标 → 建组袋入
 	# FIFO，返回合成占位（弹侧 _on_settled 对 deferred_merge 结果的容忍=R223 超帽先例
 	# ——深载顺延态本就常态返回占位）。真结算推迟到 dispatch 头冲刷（_flush_frame_agg
 	# ——⑧ 段时点，跳字当帧起跳）；组数超帽的余组并入 R223 顺延 FIFO（回潮闸）。
 	# 注：同 (source,target,frame) 重复提交在 ① 幂等闸已折返（本块只见跨源组员）。
-	if OVERKILL_AGGREGATE and _combat_armed and CTX_REUSE:
+	if OVERKILL_AGGREGATE and _combat_armed and CTX_REUSE and not queue_on():
 		var tkey := p_ctx.target_uid & GameConst.UID_MAX
 		var agg: Dictionary = _frame_agg.get(tkey, {})
 		if not agg.is_empty():
@@ -152,39 +162,27 @@ func _resolve_body(p_ctx: DamageContext) -> DamageResult:
 		_frame_agg_fifo.append(tkey)
 		_idempotent_cache[key] = ph_agg
 		return ph_agg
-	# R223 刀R：全局每帧结算预算（真机深载门——详见 _settle_cap_now 头注）。超帽命中
-	# FIFO 顺延（同对 base 累积，期望 DPS 守恒），调用方收零值占位结果（穿透/节拍照常
-	# 消费、不落血不入派发队——「无管线防御」零值先例）；积压帧头按预算冲刷、过期强冲。
-	var cap := _settle_cap_now()
-	if cap > 0:
-		if _settle_left <= 0:
-			var ph := _synthetic_deferred(p_ctx)
-			_defer_settle(p_ctx, ph, key)
-			return ph
-		_settle_left -= 1
+	# M1：开态（queue_on()）全部入队、返回占位，冲刷位统一落地——旧「结算帽 + FIFO 顺延」
+	# 分支删除（关态 queue_on() 为假，直落 _resolve_core 与原 cap==0 路径逐位相同）。
+	if p_allow_queue and queue_on():
+		return _enqueue_ctx(p_ctx, key, p_source, p_transfer)
 	return _resolve_core(p_ctx, key)
 
 
 # ── R299 T3：结算批入口（DamageSimFacade 分块两相驱动消费；关臂零调用=逐位现状）──
 # 批臂把整批命中的 ③-⑨ 一次原生调用完成（resolve_damage_batch），本三口是批臂在
-# 管线侧的簿记挂点：admit=预算闸/顺延（顺延不掷骰）；apply=⑨b 写血+广播+缓存
-# （与 _resolve_core 尾段同序）；roll=预掷取流（掷骰留 GDScript——核零 RNG 承重）。
+# 管线侧的簿记挂点：admit=-4 全弃闸；apply=⑨b 写血+广播+缓存（与 _resolve_core 尾段
+# 同序）；roll=预掷取流（掷骰留 GDScript——核零 RNG 承重）。
 func admit_for_batch(p_ctx: DamageContext) -> DamageResult:
-	# 返回 null=入批真结算；占位=顺延/-4 全弃（调用方立即回放 _on_settled）。
+	# 返回 null=入批真结算；占位=-4 全弃（调用方立即回放 _on_settled）。
 	# ①幂等/②存活由批臂守卫链保证不可达（生命周期去重/死亡短路先行）——
-	# OVERKILL_AGGREGATE 开态批臂整体不启用（facade 前置闸）。
+	# OVERKILL_AGGREGATE 开态批臂整体不启用（facade 前置闸）。M1：开态 _gate_ok() 为假
+	# 批臂不可达，预算顺延分支删除（只剩 -4 全弃档）。
 	if settle_budget_override == -4:
 		var ph_drop := _synthetic_deferred(p_ctx)
 		_idempotent_cache[_idem_key(p_ctx)] = ph_drop
 		_stats["separate_drop"] += 1
 		return ph_drop
-	var cap := _settle_cap_now()
-	if cap > 0:
-		if _settle_left <= 0:
-			var ph := _synthetic_deferred(p_ctx)
-			_defer_settle(p_ctx, ph)
-			return ph
-		_settle_left -= 1
 	return null
 
 
@@ -218,7 +216,7 @@ func add_settle_us(p_us: int) -> void:
 	_settle_us_total += p_us
 
 
-func _resolve_core(p_ctx: DamageContext, p_key: int = -1) -> DamageResult:
+func _resolve_core(p_ctx: DamageContext, p_key: int = -1, p_crit: int = -1) -> DamageResult:
 	# ③~⑨ 九步主体（resolve 前置闸通过后的真结算；R223 刀R 冲刷路径共用）。
 	# R220 刀8③：ModifierStack 复用（借出即全字段重置——重置清单见 _acquire_stack）；
 	# DamageAudit 仍每命中 new（p_result.audit = p_stack.audit 使 audit 随 DamageResult
@@ -238,8 +236,9 @@ func _resolve_core(p_ctx: DamageContext, p_key: int = -1) -> DamageResult:
 	_aggregate_mults(p_ctx, stack, bal)
 	# ⑥ Local 池独立聚合（不入名额、不受 cap_prod，自有 cap_local，F-15）
 	_aggregate_local(p_ctx, stack)
-	# ⑦ 暴击掷骰（独立 RNG 流；HIT_NO_CRIT → C=1，不掷骰不消耗序列）
-	var crit := _roll_crit(p_ctx)
+	# ⑦ 暴击掷骰（独立 RNG 流；HIT_NO_CRIT → C=1，不掷骰不消耗序列）。
+	# M1：p_crit >= 0 = 入队时预掷结果（0/1——落地重放，不再消费流）
+	var crit := p_crit == 1 if p_crit >= 0 else _roll_crit(p_ctx)
 	var result := DamageResult.new()
 	_populate_result(p_ctx, stack, crit, result)   # ⑦b 四段中间量落字段（S/M/L/C + 表现级派生）
 	# ⑧ 目标侧修正：V = (1 − resist[element]) × (1 + 状态易伤)
@@ -250,6 +249,89 @@ func _resolve_core(p_ctx: DamageContext, p_key: int = -1) -> DamageResult:
 	_cache_result(p_ctx, result, p_key)
 	_resolve_depth -= 1                        # R220 刀8③：复用栈深度哨兵（见 _acquire_stack）
 	_stats["settles"] += 1
+	return result
+
+
+func _resolve_burst(p_e: DamageQueueEntry) -> DamageResult:
+	# 迸裂票据专用落地路径（M2-B1）：票据上下文三池全空、crit_chance=0、预掷 crit=0，
+	# _resolve_core 对它是一条固定函数——同表达式同读取次序直写一遍，不建 ctx 不取栈；
+	# 读目标仍走拆出的同一批函数（tags/status_vuln 反射读原样保留）。
+	var bal := _balance()
+	var audit := DamageAudit.new()
+	var tgt: Enemy = p_e.b_target
+	# ③~⑥ 空池取值（与 ModifierStack 空输入早退逐字段相同：add_sum=0 / flat 过同一
+	# 钳位判断 / mult 空池早退写 compressed+pool_count+mult_product / local_product=1）
+	var flat := 0.0
+	var flat_cap := bal.flat_ratio_cap * p_e.b_base_atk
+	if flat > flat_cap:
+		flat = flat_cap
+		audit.clamped_flat = true
+	var mult := minf(1.0, bal.cap_prod)
+	audit.compressed = 1.0 > bal.cap_prod
+	audit.pool_count = 0
+	audit.mult_product = mult
+	var result := DamageResult.new()
+	result.panel_snapshot = p_e.b_base_atk * (1.0 + 0.0) + flat
+	result.mult_product = mult
+	result.local_product = 1.0
+	result.is_crit = false
+	result.element = GameConst.Element.KIN
+	result.source_uid = p_e.b_source_uid
+	result.target_uid = p_e.b_target_uid
+	result.target_tags = int(tgt.get("tags")) if tgt != null and is_instance_valid(tgt as Object) else 0
+	result.frame_stamp = p_e.b_frame
+	result.pos = p_e.b_pos
+	result.audit = audit
+	var is_reaction := (p_e.b_hit_flags & GameConst.HIT_IS_REACTION) != 0
+	var is_dot := (p_e.b_hit_flags & GameConst.HIT_IS_DOT) != 0
+	if is_reaction:
+		result.feel_level = GameConst.FeelLevel.CATALYST
+		result.popup_style = GameConst.PopupStyle.REACTION
+	elif is_dot:
+		result.feel_level = GameConst.FeelLevel.HIT
+		result.popup_style = GameConst.PopupStyle.DOT
+	else:
+		result.feel_level = GameConst.FeelLevel.HIT
+		result.popup_style = GameConst.PopupStyle.NORMAL
+	# ⑧ 目标侧（同 _apply_target_side 的免疫判定串；元素恒 KIN、target_resist 兜底 0.0）
+	var immune_hit := false
+	if tgt != null and is_instance_valid(tgt as Object):
+		var immune := false
+		if tgt is Enemy:
+			immune = (tgt as Enemy).is_elem_immune(GameConst.Element.KIN)
+		elif (tgt as Object).has_method(&"is_elem_immune"):
+			immune = bool((tgt as Object).call(&"is_elem_immune", GameConst.Element.KIN))
+		if immune:
+			immune_hit = true
+			result.immune = true
+			result.target_factor = 0.0
+			result.feel_level = GameConst.FeelLevel.HIT
+			result.popup_style = GameConst.PopupStyle.IMMUNE
+			result.is_crit = false
+	if not immune_hit:
+		result.target_factor = (1.0 - _read_resist_of(tgt, GameConst.Element.KIN, 0.0)) \
+			* (1.0 + _read_status_vuln_of(tgt))
+	# ⑨ 终值 + 告警 + killed（is_crit 恒 false → c=1.0；广播/缓存次序与 _resolve_core 一致）
+	var raw := result.panel_snapshot * result.mult_product * result.local_product * 1.0 \
+		* result.target_factor
+	var alarm_ratio := bal.r_alarm_ratio
+	var final_val := clampf(raw, 0.0, maxf(p_e.b_base_atk * alarm_ratio, 0.0))
+	if not is_finite(final_val):
+		final_val = 0.0
+	result.final_value = final_val
+	if p_e.b_base_atk > 0.0:
+		audit.ratio = result.panel_snapshot * result.mult_product \
+			* result.local_product * 1.0 / p_e.b_base_atk
+		if audit.ratio > alarm_ratio:
+			audit.alarm = true
+			_stats["alarms"] += 1
+	else:
+		audit.ratio = 0.0
+	result.killed = _apply_to_target_node(tgt, result)
+	_broadcast(result)
+	_cache_key(p_e.idem_key, result)
+	_stats["settles"] += 1
+	_stats["settle_burst_fast"] += 1
 	return result
 
 
@@ -275,15 +357,10 @@ func resolve_reaction(snapshot_atk: float, coefficient: float, p_ctx: DamageCont
 		_stats["dropped_dead"] += 1
 		return null
 
-	# 保帧模式削峰顺延：预算耗尽时顺延至次帧冲刷
-	if PerfGovernor.boost_mode() and _settle_cap_now() > 0:
-		if _settle_left <= 0:
-			p_ctx.base_atk = coefficient * snapshot_atk
-			p_ctx.flat_bonus = snapshot_atk
-			var ph := _synthetic_deferred(p_ctx)
-			_defer_settle(p_ctx, ph, key)
-			return ph
-		_settle_left -= 1
+	# M1：保帧模式反应入队（排冲刷位统一落地）；关态不进分支、直落反应核——
+	# 原「预算耗尽顺延」分支删除。boost_mode() 条件保留（D11：反应通道沿用现行额外条件）。
+	if queue_on() and PerfGovernor.boost_mode():
+		return _enqueue_reaction(snapshot_atk, coefficient, p_ctx, key)
 
 	return _resolve_reaction_core(snapshot_atk, coefficient, p_ctx, key)
 
@@ -335,6 +412,10 @@ func begin_frame(frame: int = -1, p_combat: bool = true) -> void:
 	# R223 修轮（评审下次项升级）：p_combat=本帧战斗态（GameLoop state==PLAYING）——
 	# 暂停/选卡窗（AC-16.2 战斗完全冻结契约）内积压不冲刷不强冲（冻结世界零落账），
 	# 恢复战斗首帧统一冲刷（过期窗按游戏帧计——含暂停期推进，超窗项恢复即强冲落账）。
+	# M1：帧界切换先记账（上一步入队未落地的条计入「顺」——与 end_frame 各调一次，幂等；
+	# 未计数的条恒是队尾一段，队首落地/丢弃不动队尾）。
+	if frame >= 0 and frame != _cur_frame_stamp:
+		_count_carry()
 	if frame >= 0:
 		_cur_frame_stamp = frame
 	_combat_armed = p_combat
@@ -357,15 +438,32 @@ func end_frame() -> void:
 	# 作保留。
 	if not DAMAGE_RESOLVED_BATCHED:
 		_resolved_queue.clear()
+	# M1：顺延记账 → 队峰 → 冲刷后余量观测（EWMA，最近观测占 1/8）→ 硬帽只裁滞留积压
+	_count_carry()
+	if _q_size > _queue_peak_window:
+		_queue_peak_window = _q_size
+	if _flush_end_us >= 0:
+		var obs_post := float(maxi(Time.get_ticks_usec() - _flush_end_us, 0))
+		_ewma_post_us = obs_post if _ewma_post_us < 0.0 \
+			else _ewma_post_us + (obs_post - _ewma_post_us) * 0.125
+		_flush_end_us = -1
 	if _combat_armed:
 		_agg_residual_to_pending()             # R236：⑧ 冲刷后残留并入顺延（异常帧防御）
 		_end_frame_pending_maintenance()
+		_queue_maintenance()                   # M1：硬帽只裁冲刷之后仍滞留的积压
 	for key in _stats:
 		var cur := int(_stats[key])
 		var prev := int(_last_flush.get(key, 0))
 		if cur != prev:
 			DebugStats.count(StringName("damage." + String(key)), cur - prev)
 		_last_flush[key] = cur
+	# M2 观测：队峰 / 延峰峰值按增量落成累计键——计数器值恒等于进程内峰值（同段其他累计键同为进程累计）
+	if _queue_peak_window > _queue_peak_run:
+		DebugStats.count(&"damage.queue_peak_run", _queue_peak_window - _queue_peak_run)
+		_queue_peak_run = _queue_peak_window
+	if _delay_peak_window > _delay_peak_run:
+		DebugStats.count(&"damage.delay_peak_run", _delay_peak_window - _delay_peak_run)
+		_delay_peak_run = _delay_peak_window
 
 
 # ── R220 刀8③：ModifierStack per-frame 复用件（回滚开关） ────────────
@@ -437,20 +535,26 @@ func dispatch_resolved_frame() -> void:
 	_flush_frame_agg()
 	if _resolved_queue.is_empty():
 		return
+	var drop_from := 0
 	if _cur_frame_stamp >= 0:
-		var drop_from := 0
+		var win := stale_frame_window_now()    # 一次调用内不变，不逐条重算
 		while drop_from < _resolved_queue.size() \
-				and absi(_resolved_queue[drop_from].frame_stamp - _cur_frame_stamp) > stale_frame_window_now():
+				and absi(_dispatch_age_stamp(_resolved_queue[drop_from]) - _cur_frame_stamp) > win:
 			drop_from += 1
-		if drop_from > 0:
-			DebugStats.count(&"dispatch_stale_drop", drop_from)
-			for i in range(drop_from, _resolved_queue.size()):
-				_resolved_queue[i - drop_from] = _resolved_queue[i]
-			_resolved_queue.resize(_resolved_queue.size() - drop_from)
-			if _resolved_queue.is_empty():
-				return
+	if drop_from > 0:
+		DebugStats.count(&"dispatch_stale_drop", drop_from)
+		for i in range(drop_from, _resolved_queue.size()):
+			_resolved_queue[i - drop_from] = _resolved_queue[i]
+		_resolved_queue.resize(_resolved_queue.size() - drop_from)
+		if _resolved_queue.is_empty():
+			return
 	var total := _resolved_queue.size()
-	var n := mini(total, dispatch_frame_cap_now())
+	var cap := dispatch_frame_cap_now()
+	if queue_on():
+		# 开态一步最多落 落地帽 + 过期强制落地帽 条（过期条、未过期条各吃各的预算），另留原帽
+		# 给当步白名单直结——派发帽小于一步落地数时事件积压，过窗即被上面的过期守卫丢弃（关态仍用表值）
+		cap = landing_cap_now() + stale_force_cap_now() + cap
+	var n := mini(total, cap)
 	for i in n:
 		EventBus.emit_damage_resolved(_resolved_queue[i])
 	if n < total:
@@ -462,46 +566,56 @@ func dispatch_resolved_frame() -> void:
 		_resolved_queue.clear()
 
 
+static func _dispatch_age_stamp(p_r: DamageResult) -> int:
+	# 过期守卫的帧基准：开态落地结果记了入派发队帧就用它（命中帧可能已过窗）；没记的按命中帧
+	return p_r.dispatch_enq_frame if p_r.dispatch_enq_frame >= 0 else p_r.frame_stamp
+
+
 # ── R223 刀R：全局每帧结算预算（深载突发削峰） ──────────────────────
 # vc29 实锤：敌120 无尽16 深载结N 1000-2600/s（均值 43/帧）叠加死亡新星级联的帧内
 # 突发（尖峰他 33-126ms ≈ 单帧 200-400 结算——resolve 九步+每结算 DamageResult/
 # DamageAudit/breakdown 字典分配，及其在次帧 begin_frame 幂等缓存清空时的成批析构
 # 全落未归因段）。刀＝帧级预算帽：超帽命中 FIFO 顺延（同 (source,target) 对 base/
 # flat 累积——一次掷骰 E[Σ]=Σ×E[单发]，期望 DPS 守恒），积压帧头按预算冲刷、
-# 12 帧过期强冲（击杀时序后移 ≤0.2s 体感边界）、256 项硬帽诚实丢弃（持续超载保底）。
+# 12 帧过期强冲（击杀时序后移 ≤0.2s 体感边界）、硬帽诚实丢弃（持续超载保底）。
 # 顺延返回零值占位 DamageResult（deferred_merge=true）：不落血/不入派发队/无跳字，
 # 调用方穿透消耗/命中序数/节拍照常（weapon_base.settle_aoe / projectile_base.
 # _on_settled / laser _settle_one_tick / orbit _charge_settle 四路尾段均已核实只在
 # 桩管线才本侧落血——零值占位无双血）。
-# 门控（_settle_cap_now）：mobile ∧ 帧率优先 ∧ tier1-3（tier1 帽 48 / tier2、tier3
-# 帽 96——二cv#8 帧率：tier3 并档，vc48 全程调3 时削峰器曾恒缺席）——特效优先/
+# 门控（_settle_cap_now）：mobile ∧ 帧率优先 ∧ tier1-3（tier1 帽 96 / tier2、tier3
+# 帽 192——二cv#8 帧率：tier3 并档，vc48 全程调3 时削峰器曾恒缺席）——特效优先/
 # 桌面/headless 恒 0=零扰动（r220_simchain 等 tier 注入+结算共存的既有套件不受自动门
 # 影响；测试经 settle_budget_override 显式驱动）。
 # R225：另设 -4 全弃档（**仅供分离测量**，非玩法刀）——resolve 层把全部待结算提交
 # 直接丢弃并计数 separate_drop，语义与边界见 resolve 内 R225 注块。
-const SETTLE_BUDGET_T1 := 48                   # tier1（低特效深谷）每帧真结算帽
-const SETTLE_BUDGET_T2 := 96                   # tier2（中特效）每帧真结算帽
+const SETTLE_BUDGET_T1 := 96                   # tier1（低特效深谷）每帧真结算帽
+const SETTLE_BUDGET_T2 := 192                  # tier2（中特效）每帧真结算帽
 const SETTLE_STALE_FRAME := 12                 # 顺延过期窗（游戏帧 ≈0.2s@60Hz——强冲边界）
-const SETTLE_PENDING_HARD_CAP := 256           # 积压硬帽（对数上限=武器×敌；超帽丢最老）
-# ── R233 T3 决策6：30Hz 档位常量（const 断言保护策略——六个原 const 值一律不动：
-#    SETTLE_BUDGET_T1/T2=48/96、SETTLE_STALE_FRAME=12（本块）+ DISPATCH_FRAME_CAP=48/
-#    STALE_FRAME_WINDOW=30（上方 R220 刀11 块）+ MAGNET_ABSORB_PER_FRAME=24（game_loop），
-#    r223/r221/r225 套件直断言；30Hz 档=新增 *_30HZ 常量+选择器按
-#    GameLoop.sim30_effective() 单源谓词选表，禁任何一参与开关脱钩——防半回退态）。
-#    供给算术：帽×步率——tier1 96×30=2880/s / tier2 192×30=5760/s（>典型需求 4500-5500/s）；
+const SETTLE_PENDING_HARD_CAP := 4096          # 积压硬帽（触顶=丢最老条目即丢伤害，须留足繁忙余量）
+# M2-E1(b)：落地帽三档 ×2（落地单条成本约减半，帽×成本不变）；积压硬帽 256→4096（手机等效门工况队峰
+# 约 1500，默认 256 本身就触顶丢伤害）。
+const SETTLE_STALE_FORCE_CAP := 96             # 过期强制落地帽 60Hz 档（不受时间闸保护的落地量上限）
+const CTX_POOL_CAP := 256                      # ctx 池 / 字段袋池还池上限（与积压硬帽脱钩，防驻留膨胀）
+# ── R233 T3 决策6：30Hz 档位常量（const 断言保护策略——选择器按 GameLoop.sim30_effective()
+#    单源谓词选表，禁任何一参与开关脱钩——防半回退态；DISPATCH_FRAME_CAP=48 /
+#    STALE_FRAME_WINDOW=30（上方 R220 刀11 块）+ MAGNET_ABSORB_PER_FRAME=24（game_loop）
+#    原值不动）。
+#    供给算术：帽×步率——tier1 192×30=5760/s / tier2 384×30=11520/s（M2-E1(b) 后）；
 #    SETTLE_STALE 12→6 帧=0.2s 时间语义守恒（12 帧@30Hz=0.4s 会把击杀后移体感翻倍）；
 #    DISPATCH 96/步=比例平价（≈2880/s=60Hz 原口径，反馈不比现状更糟）；
 #    STALE_FRAME_WINDOW 15 帧=0.5s 时间语义守恒（派发亏空有界卸载兜底窗）。
-const SETTLE_BUDGET_T1_30HZ := 96              # tier1 30Hz 档（vc38 真机标定项）
-const SETTLE_BUDGET_T2_30HZ := 192             # tier2 30Hz 档——已定案 192（R4 T8 桌面步耗 FAIL
-                                               # 记档、主控拍板进 T3，vc38 真机终审）
+const SETTLE_BUDGET_T1_30HZ := 192             # tier1 30Hz 档（vc38 真机标定项）
+const SETTLE_BUDGET_T2_30HZ := 384             # tier2 30Hz 档（R4 T8 定案 192、M2-E1(b) 同比例 ×2；
+                                               # vc38 真机终审）
 const SETTLE_STALE_FRAME_30HZ := 6             # 顺延过期窗 30Hz 档（≈0.2s 时间语义守恒）
-# R299 90 档两族（承重终审）：每帧帽族 ÷1.5——BUDGET 48/96→32/64（32×90==48×60
-# =2880/s 每秒总量守恒）；时间窗族 ×1.5——STALE 12→18（18/90==12/60==0.2s 秒值守恒，
-# 沿上方 30Hz 先例时间语义守恒方向）。60/30 档原值不动（r223/r221/r225 直断言）。
-const SETTLE_BUDGET_T1_90HZ := 32              # tier1 90Hz 档（每秒总量守恒族）
-const SETTLE_BUDGET_T2_90HZ := 64              # tier2 90Hz 档（64×90==96×60=5760/s）
+const SETTLE_STALE_FORCE_CAP_30HZ := 192       # 过期强制落地帽 30Hz 档
+# R299 90 档两族（承重终审）：每帧帽族 ×1.5——BUDGET 96/192→64/128（64×90==96×60
+# =5760/s 每秒总量守恒，M2-E1(b) 后）；时间窗族 ×1.5——STALE 12→18（18/90==12/60=0.2s
+# 秒值守恒，沿上方 30Hz 先例时间语义守恒方向）。
+const SETTLE_BUDGET_T1_90HZ := 64              # tier1 90Hz 档（每秒总量守恒族）
+const SETTLE_BUDGET_T2_90HZ := 128             # tier2 90Hz 档（128×90==192×60=11520/s）
 const SETTLE_STALE_FRAME_90HZ := 18            # 顺延过期窗 90Hz 档（时间窗族 ×1.5=0.2s 守恒）
+const SETTLE_STALE_FORCE_CAP_90HZ := 64        # 过期强制落地帽 90Hz 档
 static var settle_budget_override: int = -1    # -1=真机自动门 / -2=强制关 / -3=自动门
                                               # （模拟 mobile——tier 映射分支无头可测）/
                                               # ≥0=强制帽（测试）/ -4=全弃档（R225 分离
@@ -525,11 +639,75 @@ var _pending_fifo: Array[int] = []             # pair_key 先入先出（冲刷�
 static var CTX_REUSE: bool = true
 var _flush_ctx: DamageContext = null           # 冲刷侧复用 ctx（袋→ctx 重建件；顺延路径
                                               # 专用——与弹侧 scratch 无交集，帧界使用）
-var _bag_pool: Array[Dictionary] = []          # 袋对象池（冲刷/丢弃还池；容量=硬帽 256
+var _bag_pool: Array[Dictionary] = []          # 袋对象池（冲刷/丢弃还池；容量=CTX_POOL_CAP，
                                               # 同量级封顶，防驻留膨胀）
 
 
+# ── M2-A2：入队谓词缓存（_settle_cap_now 直算包装） ─────────────────────
+static var queue_cache_override: int = -1      # -1 开 / 0 关（关 = 每次直算，回退臂）
+static var queue_cache_check: bool = false     # 双算对拍开关（测试用）：缓存命中处同步直算
+static var queue_cache_mismatch: int = 0       # 对拍不等计数（普通静态整数，不进 DebugStats/DIAG）
+static var queue_cache_checked: int = 0        # 对拍次数（同上；测试断言真的对拍过）
+static var _qcap_key_budget: int = 0           # 缓存键 8 分量 + 缓存值（_qcap_has 为有效位）
+static var _qcap_key_mobile: int = 0
+static var _qcap_key_fp: bool = false
+static var _qcap_key_tier: int = 0
+static var _qcap_key_sim30: int = 0
+static var _qcap_key_30en: bool = false
+static var _qcap_key_s90c: int = 0
+static var _qcap_key_s90f: bool = false
+static var _qcap_val: int = 0
+static var _qcap_has: bool = false
+
+
 static func _settle_cap_now() -> int:
+	# 直算的缓存包装。键 = _settle_cap_now_direct 的全部 8 个输入（mobile_override /
+	# frame_priority 与 effective_tier 返回值 / sim30_override / SIM_30HZ_ENABLED /
+	# _sim90_cache / _sim90_fallback / settle_budget_override）——给直算加输入而不进
+	# 键 = 读陈旧值，键清单与直算函数体必须同改。
+	if settle_budget_override >= 0:
+		return settle_budget_override
+	if settle_budget_override == -2:
+		return 0
+	if settle_budget_override == -4:
+		return 0
+	# 非手机关态直返：不建缓存键（桌面默认路径每次命中都走到这里）
+	if settle_budget_override != -3 and not GameConfig.is_mobile():
+		return 0
+	if queue_cache_override == 0:
+		return _settle_cap_now_direct()
+	var k_mobile := GameConfig.mobile_override
+	var k_fp := PerfGovernor.frame_priority()
+	var k_tier := PerfGovernor.effective_tier()
+	var k_sim30 := GameLoop.sim30_override
+	var k_30en := GameLoop.SIM_30HZ_ENABLED
+	var k_s90c := GameLoop._sim90_cache
+	var k_s90f := GameLoop._sim90_fallback
+	if _qcap_has and settle_budget_override == _qcap_key_budget \
+			and k_mobile == _qcap_key_mobile and k_fp == _qcap_key_fp \
+			and k_tier == _qcap_key_tier and k_sim30 == _qcap_key_sim30 \
+			and k_30en == _qcap_key_30en and k_s90c == _qcap_key_s90c \
+			and k_s90f == _qcap_key_s90f:
+		if queue_cache_check:
+			queue_cache_checked += 1
+			if _settle_cap_now_direct() != _qcap_val:
+				queue_cache_mismatch += 1
+		return _qcap_val
+	var v := _settle_cap_now_direct()
+	_qcap_key_budget = settle_budget_override
+	_qcap_key_mobile = k_mobile
+	_qcap_key_fp = k_fp
+	_qcap_key_tier = k_tier
+	_qcap_key_sim30 = k_sim30
+	_qcap_key_30en = k_30en
+	_qcap_key_s90c = GameLoop._sim90_cache     # 直算会把 -1 惰性写成 0/1——存直算后的值
+	_qcap_key_s90f = k_s90f
+	_qcap_val = v
+	_qcap_has = true
+	return v
+
+
+static func _settle_cap_now_direct() -> int:
 	# 预算帽解析（每帧一次于 begin_frame；resolve 逐命中直读——门参数会话内短窗稳定，
 	# 逐命中重读保证 tier 档变即时生效）。-3=无头测试的「模拟真机」哨兵：跳过
 	# GameConfig.is_mobile() 检查直入 tier 映射（tier_override 注入即生效）——
@@ -553,9 +731,9 @@ static func _settle_cap_now() -> int:
 			return SETTLE_BUDGET_T1_90HZ
 		return SETTLE_BUDGET_T1
 	# 二cv#8 帧率：tier3 并入 tier2 同帽——深载恰是削峰器最需要在场时（vc48 全程调3
-	# 期间深载单帧 200-400 结算突发完全无帽）。帽表本身不动（const 断言锁 48/96 与
-	# 30Hz 档 96/192），仅 tier3 不再落到恒 0 尾档；预算=DPS 守恒 FIFO 顺延（同对合并
-	# 顺延），数值面零变化只挪时序，跳字/击杀时序后移 ≤0.2s 有 SETTLE_STALE 兜底。
+	# 期间深载单帧 200-400 结算突发完全无帽）。帽表本身不动，仅 tier3 不再落到恒 0
+	# 尾档；预算=DPS 守恒 FIFO 顺延（同对合并顺延），数值面零变化只挪时序，
+	# 跳字/击杀时序后移 ≤0.2s 有 SETTLE_STALE 兜底。
 	if GameLoop.sim30_effective():
 		return SETTLE_BUDGET_T2_30HZ
 	if GameLoop.sim90_effective():
@@ -593,44 +771,851 @@ static func stale_frame_window_now() -> int:
 	return STALE_FRAME_WINDOW
 
 
-static func _pair_key(p_ctx: DamageContext) -> int:
-	# 同对合并键（_idem_key 同风格位拼接，无帧元——跨帧顺延按对合并）
-	return (p_ctx.source_uid & GameConst.UID_MAX) << 20 \
-		| (p_ctx.target_uid & GameConst.UID_MAX)
+# ── M1 统一结算队列：命中当步入队、冲刷位统一落地 ────────────────────
+# 开态（queue_on()）下 resolve/resolve_reaction/enqueue_burst 全部入队并返回占位，
+# 每步冲刷位（game_loop ⑤ 敌 tick 之后、elemental.tick 之前）落地至多「落地帽」条；本步没
+# 时间的留到后续步；过期条目先花过期强制落地帽（不受落地帽与时间闸约束，另受 stale_force_cap），
+# 过期强制落地帽用完后还能花普通落地帽（要过时间闸）；一步合计 ≤ 落地帽 + 过期强制落地帽。
+# 关态不进任何入队分支、直落 _resolve_core（逐位同 HEAD）；旧顺延实现已删，回退=-2 全部当步结算。
+const DamageQueueEntry := preload("res://scripts/core/damage/damage_queue_entry.gd")
+const SettleLanding := preload("res://scripts/core/damage/settle_landing.gd")
+
+const SOURCE_OTHER := 0
+const SOURCE_ARC_SLASH := 1
+const SOURCE_PROJECTILE := 2
+const SOURCE_BURST := 3
+const SOURCE_REACTION := 4
+const SOURCE_FIELD := 5
+
+const FLUSH_COLD_ENTRY_US := 30.0       # 【估】下一条落地耗时的冷启动值（PC 实耗 µs）
+const FLUSH_COLD_POST_US := 1200.0      # 【估】冲刷位到 end_frame 的冷启动值（PC 实耗 µs）
+const Q_RING_INITIAL := 64
+
+static var landing_cap_override: int = -1      # ≥0 时每步落地条数上限取该值（扫落地帽用）
+static var stale_force_cap: int = -1           # -1 = min(落地帽, 档位表值) 保底 1；≥0 直接覆盖
+static var time_gate_override: int = -1        # -1 自动 / 0 强制关 / 1 强制开
+static var time_gate_factor: float = 1.0       # 手机 1.0；门注入 1.5
+static var flush_deadline_us: int = 11000      # 60Hz 基准的手机等效 µs【估】
+static var queue_override: int = -1            # -1 自动 / 0 强制关（不入队、全部当步结算）/ 1 强制开；成对测量用
+static var pending_hard_cap_override: int = -1  # -1 = SETTLE_PENDING_HARD_CAP；标定扫参用
+static var land_probe: bool = false            # 落地分段计时开关（默认关）——键存 _land，不进 _stats
+static var burst_land_override: int = -1       # M2-B1：-1/1 票据走专用落地路径；0 = 强制通用路径（对拍臂）
+static var burst_agg_on: bool = false          # M3-S1（待用户拍板）：一次冲刷里同一敌人的多张迸裂票据合并成一条派发事件
+
+var _q_ring: Array[DamageQueueEntry] = []      # 环形数组：只有队列区间内的槽位持有对象，弹出即置空
+var _q_free: Array[DamageQueueEntry] = []      # 弹出的条目对象处理完才回这里——落地途中还会入队
+var _q_head: int = 0
+var _q_size: int = 0
+var _flushing: bool = false                    # 冲刷重入闸（落地完成可能再入队）
+var _burst_fast: bool = false                  # 本次冲刷票据是否走专用落地路径（flush_queue 每次算一次，_land_entry 只读）
+var _agg_try: bool = false                     # 本次冲刷是否尝试合并迸裂票据（flush_queue 开态段每次算一次）
+var _burst_agg: Dictionary = {}                # 本次冲刷的合并记录：目标 uid → {res, n, mult, compressed, tf, panel, alarm}
+var _burst_agg_fifo: Array[Dictionary] = []    # 同上按记录创建次序（收尾与派发按此序）
+var _ctx_pool: Array[DamageContext] = []       # 拷入 ctx 复用池（还池上限 CTX_POOL_CAP）
+var _ewma_entry_us: float = -1.0               # 下一条落地耗时估计（负值=尚无观测；最近观测占 1/8）
+var _ewma_post_us: float = -1.0                # 冲刷位→end_frame 余量估计（负值=尚无观测）
+var _flush_end_us: int = -1                    # 最近一次冲刷结束墙钟（end_frame 采样余量后置 -1）
+var _last_flush_landed: int = 0                # 上次 flush_queue 真落地条数（逐步探针读口）
+var _last_flush_us: int = 0                    # 上次 flush_queue 调用墙钟 µs（早退为 0）
+var _last_land_real: bool = false              # 冲刷循环传回：本轮落地是否真结算（真结算才占额度）
+var _land_depth: int = 0                       # 落地嵌套层（land_apply_us 只在落地路径内记）
+var _land: Dictionary = {}                     # U4 落地分段计时键（land_probe 开才写；不进 _stats）
+var _queue_peak_window: int = 0                # 本窗步末队列深度峰值（diag_window 拉取即清）
+var _delay_peak_window: int = 0                # 本窗落地条目最大顺延步数（拉取即清）
+var _flush_us_window: int = 0                  # 本窗冲刷位耗时合计 µs（拉取即清）
+var _queue_peak_run: int = 0                   # 进程内队峰（end_frame 落 damage.queue_peak_run）
+var _delay_peak_run: int = 0                   # 进程内落地条目最大顺延步数（落 damage.delay_peak_run）
+var _delay_peak_flush: int = 0                 # 最近一次冲刷里落地条目的最大顺延步数（冲刷开头清零；逐步导出读口）
+var _src_enq_total: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0])   # 来源入队累计（不清零；逐步导出读口）
+var _src_land_total: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0])  # 来源落地累计（含白名单直结；同上）
+var _src_enq_pull: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0])   # 上次 diag_window 拉取时的累计快照
+var _src_land_pull: PackedInt32Array = PackedInt32Array([0, 0, 0, 0, 0, 0])
 
 
-func _defer_settle(p_ctx: DamageContext, p_placeholder: DamageResult, p_key: int = -1) -> void:
-	# 超帽顺延：同对已有积压 → base/flat 累积进既有项（一次冲刷掷骰）；新对建项
-	# 入 FIFO 尾。crit 参数/乘区不合并——同对同源（同武器），逐命中本就同参。
-	# R223 修轮 QA-2：占位同步写入幂等缓存——同 (source,target,frame) 二次 resolve
-	# 折返占位（dropped_dupe），不再并入 base（预算前幂等语义逐位保持——同键双发
-	# = 同命中，不得双计）；缓存随 begin_frame 清空，跨帧同对自然走累积合并路径。
-	# R232 刀1b：CTX_REUSE 时新对存「字段袋」（_bag_acquire——AC-6 完备清单+三池
-	# dict 浅拷贝，解除对 ctx 对象的跨帧持有=弹侧 scratch 复用前提）；同对累积改对袋
-	# 累加（语义等价：原实现对 held ctx 的 base_atk/flat_bonus +=）。false=存 ctx
-	# 对象原路径（一键回退）。R232 刀1d-①：p_key 可选注入（-1=自算）。
-	var key := _pair_key(p_ctx)
-	var e: Dictionary = _pending_pair.get(key, {})
-	if e.is_empty():
-		if CTX_REUSE:
-			_pending_pair[key] = {"bag": _bag_acquire(p_ctx), "frame": p_ctx.frame_stamp}
+static func queue_on() -> bool:
+	# 开态谓词：结算帽档开（mobile/哨兵 ∧ 帧率优先）或 override≥0（含 0=入队零落地档）。
+	# queue_override=0 强制关（成对测量的「改前」臂——结算帽照常、走当步结算）；=1 强制开，
+	# 但 -2 全部当步结算 / -4 全弃两档不越过（_settle_cap_now() 恒非负，不能拿它判档）。
+	if queue_override >= 0:
+		return queue_override == 1 \
+			and settle_budget_override != -2 and settle_budget_override != -4
+	return settle_budget_override >= 0 or _settle_cap_now() > 0
+
+
+static func landing_cap_now() -> int:
+	return landing_cap_override if landing_cap_override >= 0 else _settle_cap_now()
+
+
+static func stale_force_cap_now() -> int:
+	# 缺省取落地帽与档位表值的较小者：落地帽被注入压到表值以下时（md5 臂的 8 与 96）过期强制落地帽
+	# 随之等于落地帽，与改前相同；落地帽=0 档保底 1——过期条目必须能落地，否则只进不出、全靠硬帽丢伤害
+	if stale_force_cap >= 0:
+		return stale_force_cap
+	return maxi(mini(landing_cap_now(), _stale_force_cap_table()), 1)
+
+
+static func _stale_force_cap_table() -> int:
+	# 与落地帽同谓词选表（sim30 / sim90 单源）
+	if GameLoop.sim30_effective():
+		return SETTLE_STALE_FORCE_CAP_30HZ
+	if GameLoop.sim90_effective():
+		return SETTLE_STALE_FORCE_CAP_90HZ
+	return SETTLE_STALE_FORCE_CAP
+
+
+static func time_gate_on() -> bool:
+	# 自动规则：只手机非 headless 开（电脑窗口/headless 测试保持确定）；门与手机行为
+	# 靠注入 time_gate_override/time_gate_factor 对齐
+	if time_gate_override >= 0:
+		return time_gate_override == 1
+	return GameConfig.is_mobile() and DisplayServer.get_name() != "headless"
+
+
+func resolve_direct(p_ctx: DamageContext, p_source: int = SOURCE_OTHER) -> DamageResult:
+	# 白名单直结：不入队、命中当步真结算（占位会让玩法出错的调用点专用——同步读
+	# killed_target/dead/res.killed）。计数面：开态才计 direct_settles 与来源落地；入口被
+	# 丢弃（亡目标 / 非法值，返回 null）或同帧同键折返的都不算——前者已另计
+	# dropped_dead / dropped_invalid，后者已另计 dropped_dupe。
+	if not queue_on():
+		return _resolve_body(p_ctx, false, p_source, false)
+	var dupe0: int = _stats.get("dropped_dupe", 0)
+	var r := _resolve_body(p_ctx, false, p_source, false)
+	if r != null and _stats.get("dropped_dupe", 0) == dupe0:
+		_stats["direct_settles"] += 1
+		_src_land_total[p_source] += 1
+	return r
+
+
+func enqueue_burst(p_source_uid: int, p_target: Enemy, p_target_uid: int, p_frame: int,
+		p_base_atk: float, p_hit_flags: int, p_pos: Vector2) -> DamageResult:
+	# 迸裂票据入口：命中当步只存 7 个标量（不建 ctx 不消费流），落地时才建最小 ctx。
+	if not queue_on():
+		# 关态（只给测试用）：按 trait_effect_hit_burst.gd 里 handle 关态分支同样的 8 字段最小 ctx 走当步结算
+		var ctx := DamageContext.make()
+		ctx.source_uid = p_source_uid
+		ctx.target = p_target
+		ctx.target_uid = p_target_uid
+		ctx.frame_stamp = p_frame
+		ctx.base_atk = p_base_atk
+		ctx.element = GameConst.Element.KIN
+		ctx.hit_flags = p_hit_flags
+		ctx.pos = p_pos
+		return _resolve_body(ctx, false, SOURCE_BURST, true)
+	return _enqueue_burst_ticket(p_source_uid, p_target, p_target_uid, p_frame,
+		p_base_atk, p_hit_flags, p_pos)
+
+
+func _enqueue_burst_ticket(p_source_uid: int, p_target: Enemy, p_target_uid: int, p_frame: int,
+		p_base_atk: float, p_hit_flags: int, p_pos: Vector2) -> DamageResult:
+	# 迸裂票据入队口（enqueue_burst 开态段的拆出件；调用方如 hb.handle 已自证 queue_on，
+	# 直调本口省一次谓词）。逐行同原开态段。
+	if not is_finite(p_base_atk):
+		_stats["dropped_invalid"] += 1
+		return null
+	var atk := maxf(p_base_atk, 0.0)
+	if atk != p_base_atk:
+		_stats["sanitized_negative"] += 1
+	if p_target == null or not is_instance_valid(p_target) or p_target.dead:
+		_stats["dropped_dead"] += 1
+		return null
+	var key := _idem_key_of(p_source_uid, p_target_uid, p_frame)
+	if _idempotent_cache.has(key):
+		_stats["dropped_dupe"] += 1
+		# E2.2.2 折叠归因（按谁先到分键）：先到的是票据占位（全零字段）= 票据晚于票据到
+		# → dropped_dupe_burst；先到的是直击占位（source_uid = 武器 uid，next_uid 从 1 起，
+		# 恒非零）= 票据晚于直击到 → dropped_dupe_direct。反应占位的 source_uid 是独立
+		# 哨兵 uid、键不与票据键相交。直击晚于票据到的情况在 _resolve_body 折叠，
+		# 不经过本口、两个键都不计。
+		var ph := _idempotent_cache[key] as DamageResult
+		if ph != null and ph.source_uid == 0 and ph.target_uid == 0 and ph.frame_stamp == 0 \
+				and ph.pos == Vector2.ZERO and ph.panel_snapshot == 0.0:
+			DebugStats.count(&"damage.dropped_dupe_burst")
 		else:
-			_pending_pair[key] = {"ctx": p_ctx, "frame": p_ctx.frame_stamp}
-		_pending_fifo.append(key)
+			DebugStats.count(&"damage.dropped_dupe_direct")
+		return ph
+	var e := _q_slot_acquire()
+	e.kind = DamageQueueEntry.KIND_BURST
+	e.idem_key = key
+	e.enq_frame = p_frame
+	e.source = SOURCE_BURST
+	e.crit = 0
+	e.b_source_uid = p_source_uid
+	e.b_target = p_target
+	e.b_target_uid = p_target_uid
+	e.b_frame = p_frame
+	e.b_base_atk = atk
+	e.b_hit_flags = p_hit_flags
+	e.b_pos = p_pos
+	e.ph = _burst_placeholder()
+	_idempotent_cache[key] = e.ph
+	_stats["settle_enqueued"] += 1
+	_src_enq_total[SOURCE_BURST] += 1
+	return e.ph
+
+
+func _burst_placeholder() -> DamageResult:
+	# 票据占位直建：旧路径把池内已重置 ctx 交给 _synthetic_deferred，读到的 6 个字段
+	# （source_uid/target_uid/frame_stamp/pos/panel_snapshot/element）全是默认值——
+	# 按同值直建，不再借还 _ctx_pool（只影响池水位，不进任何结果）
+	var r := DamageResult.new()
+	r.deferred_merge = true
+	r.feel_level = GameConst.FeelLevel.HIT
+	r.popup_style = GameConst.PopupStyle.NORMAL
+	return r
+
+
+func set_landing(p_ph: DamageResult, p_landing: RefCounted) -> void:
+	# p_landing 不写类型（settle_landing.gd 无 class_name）；真结果/空参无操作——
+	# 同键折返的第二命中拿到同一占位对象，landings 追加、落地时全部执行
+	if p_ph == null or p_landing == null or not p_ph.deferred_merge:
+		return
+	p_ph.landings.append(p_landing)
+
+
+func flush_queue() -> void:
+	if _flushing:
+		return                                  # 重入：外层冲刷的读数与合并记录还在用，一行都不能动
+	_last_flush_us = 0
+	_delay_peak_flush = 0
+	_burst_fast = false
+	_last_flush_landed = 0                      # 早退的那次冲刷一条没落，读口不能留上一次的数
+	if _q_size == 0 or not _combat_armed:
+		return
+	_flushing = true
+	var t0 := Time.get_ticks_usec()
+	if not queue_on():
+		# 门已关：既有条目一次性全落，不吃预算、不过时间闸
+		while _q_size > 0:
+			_land_entry(_q_pop(), false)
+		_flush_end_us = Time.get_ticks_usec()
+		_last_flush_us = int(_flush_end_us - t0)
+		_flushing = false
+		return
+	_burst_fast = burst_land_override != 0
+	# 合并记录放在重入早退之后才清：嵌套的 flush_queue 早退不能把外层攒到一半的记录清掉
+	# 保帧关不并入：逐事件路径的跳字按每条的值判量级档，并入会改判档与起字次数
+	_agg_try = burst_agg_on and _burst_fast and Enemy.fullload_dim() and PerfGovernor.boost_mode()
+	_burst_agg.clear()
+	_burst_agg_fifo.clear()
+	_settle_left = landing_cap_now()
+	var stale_left := stale_force_cap_now()
+	var n0 := _q_size
+	for i in n0:
+		if _q_size == 0:
+			break
+		var head := _q_ring[_q_head]            # 每轮重取：落地完成可能入队并触发扩容
+		var stale := _cur_frame_stamp >= 0 \
+			and _cur_frame_stamp - head.enq_frame > settle_stale_frame_now()
+		# 过期条先花过期强制落地帽（不过时间闸）；过期强制落地帽用完后的过期条还能花普通落地帽——否则队头一段
+		# 全是过期条时每步只落过期强制落地帽，到达量介于两者之间时队列回不到有界
+		var forced := stale and stale_left > 0
+		if not forced:
+			if _settle_left <= 0:
+				break
+			if time_gate_on() and not _time_gate_allows():
+				_stats["time_gate_stops"] += 1
+				_stats["time_gate_stop_entries"] += _settle_left
+				break
+		var e := _q_pop()
+		if _agg_try and e.kind == DamageQueueEntry.KIND_BURST and _burst_agg_eligible(e):
+			_land_burst_agg(e, stale)
+		else:
+			_land_entry(e, stale)
+		if _last_land_real:
+			if forced:
+				stale_left -= 1
+			else:
+				_settle_left -= 1
+	_burst_agg_close()                          # 循环的三种出口之后都收尾：已扣血的合并事件必须进派发队
+	_flush_end_us = Time.get_ticks_usec()
+	var landed := _last_flush_landed
+	if landed > 0:
+		# 下一条落地耗时估计：循环耗时 ÷ 落地条数（最近一次观测占 1/8）
+		var obs_entry := float(_flush_end_us - t0) / float(landed)
+		_ewma_entry_us = obs_entry if _ewma_entry_us < 0.0 \
+			else _ewma_entry_us + (obs_entry - _ewma_entry_us) * 0.125
+	_flush_us_window += int(_flush_end_us - t0)
+	_last_flush_us = int(_flush_end_us - t0)
+	_flushing = false
+	_queue_maintenance()
+
+
+func queue_depth() -> int:
+	return _q_size
+
+
+func queue_head_age() -> int:
+	# 队首条目已等步数（_cur_frame_stamp − enq_frame）；队空回 0
+	if _q_size == 0:
+		return 0
+	return _cur_frame_stamp - _q_ring[_q_head].enq_frame
+
+
+func reset_run_queue() -> void:
+	# 跨局清空：全部出队丢弃计 settle_reset_drop；未计「顺」的条先补计（守恒式成立）
+	while _q_size > 0:
+		var e := _q_pop()
+		if not e.counted:
+			e.counted = true
+			_stats["settle_deferred"] += 1
+		if e.ctx_from_pool and e.ctx != null:
+			_ctx_release(e.ctx)
+		_stats["settle_reset_drop"] += 1
+		_q_recycle(e)
+	_ewma_entry_us = -1.0
+	_ewma_post_us = -1.0
+	_flush_end_us = -1
+	_last_flush_landed = 0
+	_last_flush_us = 0
+	_queue_peak_window = 0
+	_delay_peak_window = 0
+	_flush_us_window = 0
+	_src_enq_pull = _src_enq_total.duplicate()    # 来源累计不清零（逐步导出读口），窗口读数从新局起算
+	_src_land_pull = _src_land_total.duplicate()
+
+
+func diag_window() -> Dictionary:
+	# 窗口读数拉取即清零（同项目差分口约定）；前 7 键是生效档实时读数（探针开跑横幅整字典打印）
+	var out := {
+		"queue_on": queue_on(),
+		"time_gate_on": time_gate_on(),
+		"N": landing_cap_now(),
+		"stale_cap": stale_force_cap_now(),
+		"deadline_us": flush_deadline_us,
+		"stale_frames": settle_stale_frame_now(),
+		"depth": _q_size,
+		"queue_peak": _queue_peak_window,
+		"delay_peak": _delay_peak_window,
+		"flush_us": _flush_us_window,
+		"arc_enq": _src_enq_total[SOURCE_ARC_SLASH] - _src_enq_pull[SOURCE_ARC_SLASH],
+		"arc_land": _src_land_total[SOURCE_ARC_SLASH] - _src_land_pull[SOURCE_ARC_SLASH],
+		"proj_enq": _src_enq_total[SOURCE_PROJECTILE] - _src_enq_pull[SOURCE_PROJECTILE],
+		"proj_land": _src_land_total[SOURCE_PROJECTILE] - _src_land_pull[SOURCE_PROJECTILE],
+		"burst_enq": _src_enq_total[SOURCE_BURST] - _src_enq_pull[SOURCE_BURST],
+		"burst_land": _src_land_total[SOURCE_BURST] - _src_land_pull[SOURCE_BURST],
+		"rxn_enq": _src_enq_total[SOURCE_REACTION] - _src_enq_pull[SOURCE_REACTION],
+		"rxn_land": _src_land_total[SOURCE_REACTION] - _src_land_pull[SOURCE_REACTION],
+		"field_enq": _src_enq_total[SOURCE_FIELD] - _src_enq_pull[SOURCE_FIELD],
+		"field_land": _src_land_total[SOURCE_FIELD] - _src_land_pull[SOURCE_FIELD],
+		"other_enq": _src_enq_total[SOURCE_OTHER] - _src_enq_pull[SOURCE_OTHER],
+		"other_land": _src_land_total[SOURCE_OTHER] - _src_land_pull[SOURCE_OTHER],
+	}
+	_queue_peak_window = 0
+	_delay_peak_window = 0
+	_flush_us_window = 0
+	_src_enq_pull = _src_enq_total.duplicate()    # 来源累计不在这里清零：窗口读数靠快照差
+	_src_land_pull = _src_land_total.duplicate()
+	return out
+
+
+func last_flush_landed() -> int:
+	return _last_flush_landed
+
+
+func last_flush_us() -> int:
+	return _last_flush_us
+
+
+func land_stats() -> Dictionary:
+	return _land.duplicate()
+
+
+func _enqueue_ctx(p_ctx: DamageContext, p_key: int, p_source: int, p_transfer: bool) -> DamageResult:
+	var e := _q_slot_acquire()
+	e.kind = DamageQueueEntry.KIND_CTX
+	e.idem_key = p_key
+	e.enq_frame = p_ctx.frame_stamp
+	e.source = p_source
+	e.crit = _pre_roll_crit(p_ctx)          # 入队路径上唯一一次管线流 0 消费
+	if p_transfer:
+		e.ctx = p_ctx                        # 所有权转移（调用方此后不复用该 ctx）
+		e.ctx_from_pool = false
 	else:
-		if CTX_REUSE:
-			var bag: Dictionary = e["bag"]
-			bag["base_atk"] = float(bag["base_atk"]) + p_ctx.base_atk
-			bag["flat_bonus"] = float(bag["flat_bonus"]) + p_ctx.flat_bonus
-			bag["last_frame"] = p_ctx.frame_stamp   # AC-6 簿记：最近合并帧随合并刷新
-			                                          #（e["frame"] 同值——过期强冲判定源）
+		e.ctx = _ctx_copy(p_ctx)             # 池化/复用 ctx 拷入
+		e.ctx_from_pool = true
+	e.ph = _synthetic_deferred(p_ctx)
+	_idempotent_cache[p_key] = e.ph          # 落地时 _resolve_core 以同键覆写真结果
+	_stats["settle_enqueued"] += 1
+	_src_enq_total[p_source] += 1
+	return e.ph
+
+
+func _enqueue_reaction(p_snapshot_atk: float, p_coefficient: float,
+		p_ctx: DamageContext, p_key: int) -> DamageResult:
+	# ElementalSystem 的 ctx 是池化件（resolve_reaction 返回后立即还池）——必须拷贝
+	var e := _q_slot_acquire()
+	e.kind = DamageQueueEntry.KIND_RXN
+	e.idem_key = p_key
+	e.enq_frame = p_ctx.frame_stamp
+	e.source = SOURCE_REACTION
+	e.crit = 0
+	e.ctx = _ctx_copy(p_ctx)
+	e.ctx_from_pool = true
+	e.r_snapshot_atk = p_snapshot_atk
+	e.r_coefficient = p_coefficient
+	e.ph = _synthetic_deferred(p_ctx)
+	_idempotent_cache[p_key] = e.ph
+	_stats["settle_enqueued"] += 1
+	_src_enq_total[SOURCE_REACTION] += 1
+	return e.ph
+
+
+func _pre_roll_crit(p_ctx: DamageContext) -> int:
+	# 消费条件与 _roll_crit 逐字相同（0<chance<1 且无 HIT_NO_CRIT 才掷）；0/1 边界不消费
+	if (p_ctx.hit_flags & GameConst.HIT_NO_CRIT) != 0:
+		return 0
+	var chance := clampf(p_ctx.crit_chance, 0.0, 1.0)
+	if chance <= 0.0:
+		return 0
+	if chance >= 1.0:
+		return 1
+	return 1 if _get_rng(p_ctx.rng_stream_id).randf() < chance else 0
+
+
+func _q_slot_acquire() -> DamageQueueEntry:
+	if _q_size == _q_ring.size():
+		_q_grow()
+	var tail := (_q_head + _q_size) % _q_ring.size()
+	var e: DamageQueueEntry = _q_free.pop_back() if not _q_free.is_empty() else DamageQueueEntry.new()
+	_q_ring[tail] = e
+	e.clear()
+	_q_size += 1
+	return e
+
+
+func _q_grow() -> void:
+	# 翻倍并按队头起序重排（_q_head 归 0）；新下标的条目对象首次用到时才建
+	var old: Array[DamageQueueEntry] = _q_ring
+	var grown: Array[DamageQueueEntry] = []
+	grown.resize(old.size() * 2 if old.size() > 0 else Q_RING_INITIAL)
+	for i in _q_size:
+		grown[i] = old[(_q_head + i) % old.size()]
+	_q_ring = grown
+	_q_head = 0
+
+
+func _q_pop() -> DamageQueueEntry:
+	# 弹出的对象离开环：环满时弹出后紧接着入队，新尾正是刚弹出的槽——留在原位会被覆写
+	var e := _q_ring[_q_head]
+	_q_ring[_q_head] = null
+	_q_head = (_q_head + 1) % _q_ring.size()
+	_q_size -= 1
+	return e
+
+
+func _q_recycle(p_e: DamageQueueEntry) -> void:
+	# 条目处理完（落地 / 丢弃）后才回自由表；上限随环长，超出交 GC
+	p_e.clear()
+	if _q_free.size() < _q_ring.size():
+		_q_free.append(p_e)
+
+
+func _ctx_copy(p_src: DamageContext) -> DamageContext:
+	# 22 字段清单与 _ctx_from_bag 一致；三乘区池逐 dict 浅拷贝——池 dict 是缓存件、
+	# 每次命中改写，共享会漂移落定值
+	var out: DamageContext = _ctx_pool.pop_back() if not _ctx_pool.is_empty() else DamageContext.make()
+	out.source_uid = p_src.source_uid
+	out.target_uid = p_src.target_uid
+	out.target = p_src.target
+	out.frame_stamp = p_src.frame_stamp
+	out.rng_stream_id = p_src.rng_stream_id
+	out.base_atk = p_src.base_atk
+	out.flat_bonus = p_src.flat_bonus
+	out.crit_chance = p_src.crit_chance
+	out.crit_mult = p_src.crit_mult
+	out.element = p_src.element
+	out.hit_flags = p_src.hit_flags
+	out.target_resist = p_src.target_resist
+	out.pos = p_src.pos
+	out.kill_backlink = p_src.kill_backlink
+	out.bounce_count = p_src.bounce_count
+	out.pierce_index = p_src.pierce_index
+	out.generation = p_src.generation
+	out.is_first_hit_of_wave = p_src.is_first_hit_of_wave
+	out.player_hp_pct = p_src.player_hp_pct
+	out.add_entries = _copy_pool_dicts(p_src.add_entries)
+	out.mult_pools = _copy_pool_dicts(p_src.mult_pools)
+	out.local_pools = _copy_pool_dicts(p_src.local_pools)
+	return out
+
+
+func _ctx_reset(p_out: DamageContext) -> void:
+	# 只给票据落地建 ctx 和还池用；清单同 elemental_system.gd _reset_ctx（22 字段）
+	p_out.source_uid = 0
+	p_out.target_uid = 0
+	p_out.target = null
+	p_out.frame_stamp = 0
+	p_out.rng_stream_id = 0
+	p_out.base_atk = 0.0
+	p_out.flat_bonus = 0.0
+	p_out.crit_chance = 0.0
+	p_out.crit_mult = 2.0
+	p_out.element = GameConst.Element.KIN
+	p_out.hit_flags = 0
+	p_out.target_resist = 0.0
+	p_out.bounce_count = 0
+	p_out.pierce_index = 0
+	p_out.generation = 0
+	p_out.is_first_hit_of_wave = false
+	p_out.player_hp_pct = 1.0
+	p_out.pos = Vector2.ZERO
+	p_out.kill_backlink = null
+	p_out.add_entries.clear()
+	p_out.mult_pools.clear()
+	p_out.local_pools.clear()
+
+
+func _ctx_release(p_ctx: DamageContext) -> void:
+	if p_ctx == null:
+		return
+	_ctx_reset(p_ctx)
+	if _ctx_pool.size() < CTX_POOL_CAP:
+		_ctx_pool.append(p_ctx)
+
+
+func _time_gate_allows() -> bool:
+	# 判据：本步已耗时 + 下一条预估 + 步尾余量，整体乘系数后与手机等效截止比较
+	#（三项都是 PC 实耗 µs；截止按步率折算 60Hz 11000 / 30Hz 22000 / 90Hz 7333）
+	var est := (float(DebugStats.diag_step_elapsed_us()) + _entry_est_us()
+		+ _post_est_us()) * time_gate_factor
+	return est <= float(flush_deadline_us * 60 / GameLoop.sim_hz_target())
+
+
+func _entry_est_us() -> float:
+	# 两个估计值都带冷启动下限——前几次观测偏保守，观测后不向下击穿下限
+	if _ewma_entry_us < 0.0:
+		return FLUSH_COLD_ENTRY_US
+	return maxf(_ewma_entry_us, FLUSH_COLD_ENTRY_US)
+
+
+func _post_est_us() -> float:
+	if _ewma_post_us < 0.0:
+		return FLUSH_COLD_POST_US
+	return maxf(_ewma_post_us, FLUSH_COLD_POST_US)
+
+
+func _land_entry(p_e: DamageQueueEntry, p_stale: bool) -> void:
+	# 落地单条：取 ctx → 复验 → 真结算 → 击杀回填 → 落地完成 → 还池收尾。
+	# 复验逻辑同 _flush_entry（uid 不符=2 / 亡目标=1），另写一份、不改 _flush_entry。
+	_last_land_real = false
+	var lp := land_probe
+	var t_all := 0
+	if lp:
+		t_all = Time.get_ticks_usec()
+		_land["land_n"] = int(_land.get("land_n", 0)) + 1
+	_land_depth += 1
+	var burst_fast := p_e.kind == DamageQueueEntry.KIND_BURST and _burst_fast
+	var ctx: DamageContext = null
+	var t_seg := 0
+	if lp:
+		t_seg = Time.get_ticks_usec()
+	if p_e.kind == DamageQueueEntry.KIND_BURST and not _burst_fast:
+		ctx = _ctx_pool.pop_back() if not _ctx_pool.is_empty() else DamageContext.make()
+		_ctx_reset(ctx)
+		ctx.source_uid = p_e.b_source_uid
+		ctx.target = p_e.b_target
+		ctx.target_uid = p_e.b_target_uid
+		ctx.frame_stamp = p_e.b_frame
+		ctx.base_atk = p_e.b_base_atk
+		ctx.element = GameConst.Element.KIN
+		ctx.hit_flags = p_e.b_hit_flags
+		ctx.pos = p_e.b_pos
+		p_e.ctx_from_pool = true
+	else:
+		ctx = p_e.ctx                        # KIND_CTX 直取（含所有权转移）；KIND_RXN 用拷贝
+	if lp:
+		_land["land_ctx_us"] = int(_land.get("land_ctx_us", 0)) + (Time.get_ticks_usec() - t_seg)
+	t_seg = Time.get_ticks_usec() if lp else 0
+	var outcome := 0
+	var tgt: Enemy = p_e.b_target if burst_fast else ctx.target
+	var tgt_uid: int = p_e.b_target_uid if burst_fast else ctx.target_uid
+	if tgt != null and is_instance_valid(tgt) and tgt.uid != tgt_uid:
+		outcome = 2
+	elif not _target_alive_of(tgt):
+		outcome = 1
+	if lp:
+		_land["land_check_us"] = int(_land.get("land_check_us", 0)) + (Time.get_ticks_usec() - t_seg)
+	var result: DamageResult = null
+	if outcome == 0:
+		var t_core := 0
+		if lp:
+			t_core = Time.get_ticks_usec()
+		var tf := 0
+		if SETTLE_PROBE:
+			tf = Time.get_ticks_usec()
+		if p_e.kind == DamageQueueEntry.KIND_RXN:
+			result = _resolve_reaction_core(p_e.r_snapshot_atk, p_e.r_coefficient, ctx, p_e.idem_key)
+		elif burst_fast:
+			result = _resolve_burst(p_e)
 		else:
-			var held: DamageContext = e["ctx"]
-			held.base_atk += p_ctx.base_atk
-			held.flat_bonus += p_ctx.flat_bonus
-		e["frame"] = p_ctx.frame_stamp
-	_idempotent_cache[p_key if p_key >= 0 else _idem_key(p_ctx)] = p_placeholder
-	_stats["settle_deferred"] += 1
+			result = _resolve_core(ctx, p_e.idem_key, p_e.crit)
+		if result != null and _cur_frame_stamp >= 0:
+			# 派发过期守卫按「入派发队帧」算年龄：顺延超过派发窗的结果不能一落地就被丢弃
+			result.dispatch_enq_frame = _cur_frame_stamp
+		if SETTLE_PROBE:
+			_settle_us_total += Time.get_ticks_usec() - tf
+		if lp:
+			_land["land_core_n"] = int(_land.get("land_core_n", 0)) + 1
+			_land["land_core_us"] = int(_land.get("land_core_us", 0)) \
+				+ (Time.get_ticks_usec() - t_core)
+			if burst_fast:
+				_land["land_fast_n"] = int(_land.get("land_fast_n", 0)) + 1
+		var t_done := 0
+		if lp:
+			t_done = Time.get_ticks_usec()
+		# 击杀回填（同 _flush_entry——回链对象存活才回写，防归池弹晚到污染）；
+		# 专用路径不建 ctx（票据无 kill_backlink），ctx 为 null 时条件恒假
+		if result != null and result.killed and ctx != null and ctx.kill_backlink != null:
+			var proj: Object = ctx.kill_backlink.get_ref()
+			if proj != null and is_instance_valid(proj) and bool(proj.get(&"_live")):
+				proj.set(&"killed_target", true)
+		# 落地完成：占位上登记的附着记录统一执行（击杀回填之后、还池之前）
+		if p_e.ph != null:
+			for l in p_e.ph.landings:
+				if is_instance_valid(l):
+					l.run(tgt, result)
+		_last_land_real = true
+		_last_flush_landed += 1
+		_src_land_total[p_e.source] += 1
+		if _cur_frame_stamp >= 0 and p_e.enq_frame < _cur_frame_stamp:
+			_stats["settle_flush"] += 1
+			if p_stale:
+				_stats["settle_stale_flush"] += 1
+			var waited := _cur_frame_stamp - p_e.enq_frame
+			if waited > _delay_peak_window:
+				_delay_peak_window = waited
+			if waited > _delay_peak_flush:
+				_delay_peak_flush = waited
+		else:
+			_stats["settle_land_fresh"] += 1
+		if lp:
+			_land["land_done_us"] = int(_land.get("land_done_us", 0)) \
+				+ (Time.get_ticks_usec() - t_done)
+	else:
+		# 丢弃且该条未计入顺（入队当步即弃）→ 先补计顺再计弃（守恒式：顺 = 冲 + 弃）
+		if not p_e.counted:
+			p_e.counted = true
+			_stats["settle_deferred"] += 1
+		if outcome == 1:
+			_stats["settle_flush_dead"] += 1
+		else:
+			_stats["settle_flush_reuse"] += 1
+		if lp:
+			_land["land_drop_n"] = int(_land.get("land_drop_n", 0)) + 1
+	var t_rel := 0
+	if lp:
+		t_rel = Time.get_ticks_usec()
+	if p_e.ctx_from_pool and ctx != null:
+		_ctx_release(ctx)                    # 拷入/票据/反应的池件 reset 后还池；转移件只随 clear 置空
+	_q_recycle(p_e)
+	_land_depth -= 1
+	if lp:
+		_land["land_release_us"] = int(_land.get("land_release_us", 0)) \
+			+ (Time.get_ticks_usec() - t_rel)
+		_land["land_all_us"] = int(_land.get("land_all_us", 0)) + (Time.get_ticks_usec() - t_all)
+
+
+func _burst_agg_eligible(p_e: DamageQueueEntry) -> bool:
+	# 只读判定：全部成立才并入合并事件，否则该票据走逐条路径
+	var tgt: Enemy = p_e.b_target
+	if tgt == null or not is_instance_valid(tgt) or tgt.uid != p_e.b_target_uid or tgt.dead:
+		return false
+	if not tgt.burst_agg_ok() or tgt.is_elem_immune(GameConst.Element.KIN):
+		return false
+	# 只有普通样式的票据并入：反应/持续伤样式的感受级与跳字样式不同
+	if (p_e.b_hit_flags & GameConst.HIT_IS_REACTION) != 0 or (p_e.b_hit_flags & GameConst.HIT_IS_DOT) != 0:
+		return false
+	if not is_finite(p_e.b_base_atk):
+		return false
+	# 带落地记录的票据不并入：SettleLanding.run 读 result 的 panel_snapshot / final_value，
+	# 合并路径下这两个值在该票据落地那一刻不是逐条口径
+	return p_e.ph == null or p_e.ph.landings.is_empty()
+
+
+func _land_burst_agg(p_e: DamageQueueEntry, p_stale: bool) -> void:
+	# 迸裂票据的合并落地：每张票据的伤害算式与扣血同 _resolve_burst（逐张扣血），结果对象
+	# 每个目标只建一个，攒到 _burst_agg_close 统一派发；记账同 _land_entry
+	_last_land_real = false
+	var lp := land_probe
+	var t_all := 0
+	if lp:
+		t_all = Time.get_ticks_usec()
+		_land["land_n"] = int(_land.get("land_n", 0)) + 1
+	_land_depth += 1
+	var tgt: Enemy = p_e.b_target
+	var t_seg := 0
+	if lp:
+		t_seg = Time.get_ticks_usec()
+	var outcome := 0
+	if tgt != null and is_instance_valid(tgt) and tgt.uid != p_e.b_target_uid:
+		outcome = 2
+	elif not _target_alive_of(tgt):
+		outcome = 1
+	if lp:
+		_land["land_check_us"] = int(_land.get("land_check_us", 0)) + (Time.get_ticks_usec() - t_seg)
+	var result: DamageResult = null
+	if outcome == 0:
+		var t_core := 0
+		var tf := 0
+		if lp:
+			t_core = Time.get_ticks_usec()
+		if SETTLE_PROBE:
+			tf = Time.get_ticks_usec()
+		var bal := _balance()
+		var mult := minf(1.0, bal.cap_prod)
+		var panel := p_e.b_base_atk * (1.0 + 0.0) + 0.0
+		var target_factor: float = (1.0 - _read_resist_of(tgt, GameConst.Element.KIN, 0.0)) * (1.0 + _read_status_vuln_of(tgt))
+		var raw := panel * mult * 1.0 * 1.0 * target_factor
+		var alarm_ratio := bal.r_alarm_ratio
+		var v := clampf(raw, 0.0, maxf(p_e.b_base_atk * alarm_ratio, 0.0))
+		if not is_finite(v):
+			v = 0.0
+		var rec: Dictionary = _burst_agg.get(p_e.b_target_uid, {})
+		var killed := false
+		if rec.is_empty():
+			# 第一张走 take_result（刷闪白/抖动计时）；目标此刻活着，目标相关字段都在扣血前读
+			#（目标被本张打死会被归池，归池会清 tags 等字段）
+			result = DamageResult.new()
+			result.final_value = v
+			result.pos = p_e.b_pos
+			result.source_uid = p_e.b_source_uid
+			result.target_uid = p_e.b_target_uid
+			result.frame_stamp = p_e.b_frame
+			result.target_tags = int(tgt.get("tags"))
+			killed = _apply_to_target_node(tgt, result)
+			rec = {"res": result, "n": 0, "mult": mult, "compressed": 1.0 > bal.cap_prod,
+				"tf": target_factor, "panel": 0.0, "alarm": false}
+			_burst_agg[p_e.b_target_uid] = rec
+			_burst_agg_fifo.append(rec)
+		else:
+			# 同一目标之后的票据：闪白计时在同一冲刷内刷新与否无差别，不再调 take_result
+			result = rec["res"] as DamageResult
+			var t_apply := Time.get_ticks_usec() if lp else 0
+			killed = tgt.apply_damage(v)
+			if lp:
+				_land["land_apply_us"] = int(_land.get("land_apply_us", 0)) + (Time.get_ticks_usec() - t_apply)
+			result.final_value += v
+		result.killed = result.killed or killed
+		rec["n"] = int(rec["n"]) + 1
+		rec["panel"] = float(rec["panel"]) + panel
+		if p_e.b_base_atk > 0.0 and panel * mult * 1.0 * 1.0 / p_e.b_base_atk > alarm_ratio:
+			rec["alarm"] = true
+			_stats["alarms"] += 1
+		_cache_key(p_e.idem_key, result)
+		_stats["settles"] += 1
+		_stats["settle_burst_fast"] += 1
+		DebugStats.count(&"burst_agg_tickets")
+		if SETTLE_PROBE:
+			_settle_us_total += Time.get_ticks_usec() - tf
+		if lp:
+			_land["land_core_n"] = int(_land.get("land_core_n", 0)) + 1
+			_land["land_core_us"] = int(_land.get("land_core_us", 0)) + (Time.get_ticks_usec() - t_core)
+			_land["land_fast_n"] = int(_land.get("land_fast_n", 0)) + 1
+		var t_done := 0
+		if lp:
+			t_done = Time.get_ticks_usec()
+		_last_land_real = true
+		_last_flush_landed += 1
+		_src_land_total[p_e.source] += 1
+		if _cur_frame_stamp >= 0 and p_e.enq_frame < _cur_frame_stamp:
+			_stats["settle_flush"] += 1
+			if p_stale:
+				_stats["settle_stale_flush"] += 1
+			var waited := _cur_frame_stamp - p_e.enq_frame
+			if waited > _delay_peak_window:
+				_delay_peak_window = waited
+			if waited > _delay_peak_flush:
+				_delay_peak_flush = waited
+		else:
+			_stats["settle_land_fresh"] += 1
+		if lp:
+			_land["land_done_us"] = int(_land.get("land_done_us", 0)) + (Time.get_ticks_usec() - t_done)
+	else:
+		# 丢弃分支同 _land_entry（调用方已过 _burst_agg_eligible，这里只防直接调用）
+		if not p_e.counted:
+			p_e.counted = true
+			_stats["settle_deferred"] += 1
+		if outcome == 1:
+			_stats["settle_flush_dead"] += 1
+		else:
+			_stats["settle_flush_reuse"] += 1
+		if lp:
+			_land["land_drop_n"] = int(_land.get("land_drop_n", 0)) + 1
+	var t_rel := 0
+	if lp:
+		t_rel = Time.get_ticks_usec()
+	_q_recycle(p_e)
+	_land_depth -= 1
+	if lp:
+		_land["land_release_us"] = int(_land.get("land_release_us", 0)) + (Time.get_ticks_usec() - t_rel)
+		_land["land_all_us"] = int(_land.get("land_all_us", 0)) + (Time.get_ticks_usec() - t_all)
+
+
+func _burst_agg_close() -> void:
+	# 把本次冲刷攒下的合并事件补齐字段并入派发队（按记录创建次序）；没攒下时直接返回
+	if _burst_agg_fifo.is_empty():
+		return
+	for rec in _burst_agg_fifo:
+		var result: DamageResult = rec["res"]
+		var mult: float = rec["mult"]
+		var audit := DamageAudit.new()
+		audit.compressed = bool(rec["compressed"])
+		audit.pool_count = 0
+		audit.mult_product = mult
+		result.panel_snapshot = float(rec["panel"])
+		result.mult_product = mult
+		result.local_product = 1.0
+		result.is_crit = false
+		result.element = GameConst.Element.KIN
+		result.target_factor = float(rec["tf"])
+		result.feel_level = GameConst.FeelLevel.HIT
+		result.popup_style = GameConst.PopupStyle.NORMAL
+		if result.panel_snapshot > 0.0:
+			audit.ratio = result.panel_snapshot * result.mult_product * result.local_product * 1.0 / result.panel_snapshot
+		else:
+			audit.ratio = 0.0
+		audit.alarm = bool(rec["alarm"])
+		result.audit = audit
+		result.merged_hits = int(rec["n"])
+		if _cur_frame_stamp >= 0:
+			result.dispatch_enq_frame = _cur_frame_stamp
+		DebugStats.count(&"burst_agg_merged")
+		_broadcast(result)
+	_burst_agg.clear()
+	_burst_agg_fifo.clear()
+
+
+func _count_carry() -> void:
+	# 顺延记账（幂等）：条目按入队步序单调追加、未计数的条恒是队尾一段——
+	# 从尾向前扫到已计数即停；begin_frame 与 end_frame 各调一次
+	var i := _q_size - 1
+	while i >= 0:
+		var e := _q_ring[(_q_head + i) % _q_ring.size()]
+		if e == null or e.counted:
+			break
+		e.counted = true
+		_stats["settle_deferred"] += 1
+		i -= 1
+
+
+func _pending_hard_cap_now() -> int:
+	return pending_hard_cap_override if pending_hard_cap_override >= 0 else SETTLE_PENDING_HARD_CAP
+
+
+func _queue_maintenance() -> void:
+	# 硬帽只裁冲刷之后仍滞留的积压：队头是当步入队的条即停（入队当步的条不裁）；
+	# 帧号未知（_cur_frame_stamp < 0，测试直构）不设豁免——同现行 _end_frame_pending_maintenance
+	while _q_size > _pending_hard_cap_now():
+		if _cur_frame_stamp >= 0 and _q_ring[_q_head].enq_frame >= _cur_frame_stamp:
+			break
+		var e := _q_pop()
+		if not e.counted:
+			e.counted = true
+			_stats["settle_deferred"] += 1
+		if e.ctx_from_pool and e.ctx != null:
+			_ctx_release(e.ctx)
+		_stats["settle_overload_drop"] += 1
+		_q_recycle(e)
 
 
 func _flush_frame_agg() -> void:
@@ -715,7 +1700,7 @@ func _bag_release(p_e: Dictionary) -> void:
 		return
 	var bag: Dictionary = p_e["bag"]
 	bag.clear()
-	if _bag_pool.size() < SETTLE_PENDING_HARD_CAP:
+	if _bag_pool.size() < CTX_POOL_CAP:
 		_bag_pool.append(bag)
 	p_e.erase("bag")
 
@@ -863,7 +1848,7 @@ func _end_frame_pending_maintenance() -> void:
 	# 帧末积压维护：① 硬帽修剪（>256 丢最老+计数——持续超载诚实卸载）② 过期强冲
 	#（顺延 >12 帧仍排不上预算：伤害必须落地）。位于 stats 增量落账之前——本帧维护
 	# 计数当帧可见。
-	while _pending_fifo.size() > SETTLE_PENDING_HARD_CAP:
+	while _pending_fifo.size() > OVERKILL_FIFO_HARD_CAP:
 		var key: int = _pending_fifo.pop_front()
 		var e_drop: Dictionary = _pending_pair.get(key, {})
 		_pending_pair.erase(key)
@@ -946,15 +1931,19 @@ func _check_idempotent(p_ctx: DamageContext, p_key: int = -1) -> DamageResult:
 
 
 func _target_alive(p_ctx: DamageContext) -> bool:
+	return _target_alive_of(p_ctx.target)
+
+
+func _target_alive_of(p_target: Variant) -> bool:
 	# 2. 目标存活（死亡短路 E-06）：null / dead → false
 	# R232 刀1a：Enemy 类型分支直读 dead 字段（原 .get("dead") String 反射——R220 刀4
 	# 漏网第 1 处，每命中 1 次属性查，ARM 放大）；else 保留 Variant 路径供测试桩
 	# （R210 双轨先例）。
-	if p_ctx.target == null:
+	if p_target == null:
 		return false
-	if p_ctx.target is Enemy:
-		return not (p_ctx.target as Enemy).dead
-	var d: Variant = p_ctx.target.get("dead")
+	if p_target is Enemy:
+		return not (p_target as Enemy).dead
+	var d: Variant = p_target.get("dead")
 	if d != null:
 		return not bool(d)
 	return true
@@ -1123,9 +2112,15 @@ func _cache_key(p_key: int, p_result: DamageResult) -> void:
 static func _idem_key(p_ctx: DamageContext) -> int:
 	# §4.1 幂等键位拼接：source_uid:20bit << 44 | target_uid:20bit << 24 | frame_stamp:24bit
 	# （UID/帧号位宽由 GameConst 分配器与 GameConfig.advance_frame 层面钳制回绕）
-	return (p_ctx.source_uid & GameConst.UID_MAX) << 44 \
-		| (p_ctx.target_uid & GameConst.UID_MAX) << 24 \
-		| (p_ctx.frame_stamp & 0xFFFFFF)
+	return _idem_key_of(p_ctx.source_uid, p_ctx.target_uid, p_ctx.frame_stamp)
+
+
+static func _idem_key_of(p_source_uid: int, p_target_uid: int, p_frame: int) -> int:
+	# 票据与 ctx 共用同一键空间——同 (source,target,frame) 的直击与迸裂次级结算
+	# 在现行代码里本就同键折返（迸裂建的也是 ctx 走 resolve）
+	return (p_source_uid & GameConst.UID_MAX) << 44 \
+		| (p_target_uid & GameConst.UID_MAX) << 24 \
+		| (p_frame & 0xFFFFFF)
 
 
 func _get_rng(p_stream_id: int) -> RandomNumberGenerator:
@@ -1138,29 +2133,37 @@ func _get_rng(p_stream_id: int) -> RandomNumberGenerator:
 
 
 func _read_resist(p_ctx: DamageContext) -> float:
+	return _read_resist_of(p_ctx.target, p_ctx.element, p_ctx.target_resist)
+
+
+func _read_resist_of(p_target: Variant, p_elem: int, p_fallback: float) -> float:
 	# Enemy（包 2 在途）窄接口 duck-typing（§2.11）：get_resist(element) 方法 →
-	# resist[element] 数组快照 → ctx.target_resist（来源侧快照，含超导削抗后值）；
+	# resist[element] 数组快照 → 来源侧抗性快照（含超导削抗后值）；
 	# 均缺省 → 0.0（因子 1.0 中性）。
 	# R220 刀4：Enemy 类型分支直调（原 has_method("get_resist") String 字面量反射——
 	# 真机命中链 ARM 代价放大）；else 保留旧 Variant 路径供测试桩（R210 双轨先例）。
-	if p_ctx.target != null:
-		if p_ctx.target is Enemy:
-			return (p_ctx.target as Enemy).get_resist(p_ctx.element)
-		if p_ctx.target.has_method("get_resist"):
-			return float(p_ctx.target.call("get_resist", p_ctx.element))
-		var arr: Variant = p_ctx.target.get("resist")
-		if arr is Array and p_ctx.element >= 0 and p_ctx.element < (arr as Array).size():
-			return float((arr as Array)[p_ctx.element])
-	return p_ctx.target_resist
+	if p_target != null:
+		if p_target is Enemy:
+			return (p_target as Enemy).get_resist(p_elem)
+		if p_target.has_method("get_resist"):
+			return float(p_target.call("get_resist", p_elem))
+		var arr: Variant = p_target.get("resist")
+		if arr is Array and p_elem >= 0 and p_elem < (arr as Array).size():
+			return float((arr as Array)[p_elem])
+	return p_fallback
 
 
 func _read_status_vuln(p_ctx: DamageContext) -> float:
+	return _read_status_vuln_of(p_ctx.target)
+
+
+func _read_status_vuln_of(p_target: Variant) -> float:
 	# 目标状态易伤快照（B_spec §2.1 状态修正项，如冰冻易伤 +0.25）；
 	# 字段不存在 → 0.0（因子 1.0 中性）。
 	# R232 刀1a 披露（分析 R9）：Enemy 全文无 status_vuln 字段——typed 直读落空，
 	# 维持 .get 反射路径（对真敌恒 0.0 中性与改造前逐位一致；桩/未来字段扩展仍可达）。
-	if p_ctx.target != null:
-		var v: Variant = p_ctx.target.get("status_vuln")
+	if p_target != null:
+		var v: Variant = p_target.get("status_vuln")
 		if v != null:
 			return float(v)
 	return 0.0
@@ -1173,6 +2176,19 @@ func _apply_to_target(p_ctx: DamageContext, p_result: DamageResult) -> bool:
 
 
 func _apply_to_target_node(p_target: Variant, p_result: DamageResult) -> bool:
+	# U4：落血分段计时包口（land_apply_us 只在落地路径内记——_land_depth 认层；
+	# 多出口的主体挪 _apply_to_target_node_inner，原语句逐位不动）。
+	var t_apply := 0
+	if land_probe and _land_depth > 0:
+		t_apply = Time.get_ticks_usec()
+	var killed := _apply_to_target_node_inner(p_target, p_result)
+	if land_probe and _land_depth > 0:
+		_land["land_apply_us"] = int(_land.get("land_apply_us", 0)) \
+			+ (Time.get_ticks_usec() - t_apply)
+	return killed
+
+
+func _apply_to_target_node_inner(p_target: Variant, p_result: DamageResult) -> bool:
 	# R299 T3：9b 主体（批臂按目标节点直调——弹侧 scratch 复用不持 ctx）。
 	# R220 刀4：Enemy 类型分支直调（原 has_method("take_result") String 字面量反射）；
 	# else 保留旧 Variant 路径供测试桩（R210 双轨先例）。

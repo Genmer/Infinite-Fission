@@ -500,6 +500,15 @@ static func frame_busy_us() -> int:
 	return frame_busy_override_us if frame_busy_override_us >= 0 else _diag_frame_busy_us
 
 
+static func diag_step_elapsed_us() -> int:
+	# R301 M1：物理步入口→现在的墙钟 µs（冲刷位时间闸判据的「本步已耗时」项）。
+	# 无在飞步回 0；不借用 frame_busy_us——那个口会随 frame_busy_override_us 翻转。
+	# 只在时间闸开时被调用（关态零成本）。
+	if _diag_step_open_us < 0:
+		return 0
+	return maxi(Time.get_ticks_usec() - _diag_step_open_us, 0)
+
+
 func diag_flush_sentinel_early(p_enqueued_us: int) -> void:
 	# R271 P2：延早µs 收（步入口哨兵——入队→执行延迟 = 我方整步工作+冲刷窗；
 	# 延早−延 ≈ 步µs 为自洽锚；若 延早≈延≫0 且步µs 小 → 窗口在步前即已积压，指向 H1/H5）
@@ -946,6 +955,28 @@ func _diag_format_line(p_gl: Node, p_now_ms: int) -> String:
 		# R301 R4：反应N=反应结算数差分（真做一次计一次、顺延的在冲刷时才计）——行尾新段
 		# 先例，既有子串逐位保持；qa_r228_diagfreeze 尾锚正则同批放宽
 		parts.append("反应%d" % int(counts.get(&"settles_reaction", 0)))
+		# R301 M1：行尾新段（同 反应N 先例），关态恒 0；「直结」=白名单直结条数，六组「X入N落N」=六类来源
+		# 各自的入队与落地数
+		parts.append(" 入%d 队峰%d 延峰%d 冲µs%d 时间闸停%d 直结%d 弧斩入%d落%d 弹入%d落%d 迸裂入%d落%d 反应入%d落%d 力场入%d落%d 其他入%d落%d" % [
+			int(counts.get(&"settles_enqueued", 0)), int(counts.get(&"queue_peak", 0)),
+			int(counts.get(&"delay_peak", 0)), int(counts.get(&"flush_us", 0)),
+			int(counts.get(&"time_gate_stops", 0)), int(counts.get(&"direct_settles", 0)),
+			int(counts.get(&"arc_enq", 0)), int(counts.get(&"arc_land", 0)),
+			int(counts.get(&"proj_enq", 0)), int(counts.get(&"proj_land", 0)),
+			int(counts.get(&"burst_enq", 0)), int(counts.get(&"burst_land", 0)),
+			int(counts.get(&"rxn_enq", 0)), int(counts.get(&"rxn_land", 0)),
+			int(counts.get(&"field_enq", 0)), int(counts.get(&"field_land", 0)),
+			int(counts.get(&"other_enq", 0)), int(counts.get(&"other_land", 0))])
+		# M2-E2：行尾累计段（同 反应N 先例，无条件、键序冻结）；缺读口的 累队峰/累延峰/累专用落/队深 恒 0（land/hit 任务补）。
+		# 判读按「 空格+键名」取首个匹配——新键全部以「累」开头，既有键的首匹配位置不变。
+		parts.append(" 累入%d 累落%d 累冲%d 累弃%d 累顺%d 累直结%d 累闸停%d 累超载%d 累派顺%d 累派弃%d 累队峰%d 累延峰%d 累专用落%d 队深%d" % [
+			get_counter(&"damage.settle_enqueued"), get_counter(&"damage.settle_flush") + get_counter(&"damage.settle_land_fresh"),
+			get_counter(&"damage.settle_flush"), get_counter(&"damage.settle_flush_dead") + get_counter(&"damage.settle_flush_reuse")
+				+ get_counter(&"damage.settle_reset_drop") + get_counter(&"damage.settle_overload_drop"),
+			get_counter(&"damage.settle_deferred"), get_counter(&"damage.direct_settles"), get_counter(&"damage.time_gate_stops"),
+			get_counter(&"damage.settle_overload_drop"), get_counter(&"dispatch_deferred"), get_counter(&"dispatch_stale_drop"),
+			get_counter(&"damage.queue_peak_run"), get_counter(&"damage.delay_peak_run"), get_counter(&"damage.settle_burst_fast"),
+			int(counts.get(&"queue_depth", 0))])
 		if p_gl.has_method("diag_reset_stage_win_sums"):
 			p_gl.call("diag_reset_stage_win_sums")
 		# R206 秒内尖峰：stage_probe_us 逐帧重建看不见 1Hz 采样间隙的单帧尖峰（真机

@@ -20,6 +20,7 @@ var _fail: int = 0
 var _failures: Array[String] = []
 var _gl: GameLoop = null
 var _host: Node2D = null                      # 演出/探针件宿主（与 GL 子树隔离）
+var _meta_backup: Dictionary = {}               # 进套件前的 Meta._settings（_cleanup 整份还原并落盘）
 
 
 class DiagStub extends Node:
@@ -39,11 +40,15 @@ class DiagStub extends Node:
 func run(p_tree: SceneTree) -> void:
 	tree = p_tree
 	seed(42)
+	_meta_backup = Meta._settings.duplicate(true)
 	_boot_game_loop()
 	await tree.process_frame
 	await tree.process_frame
 	PerfGovernor.set_process(false)             # 引擎侧停走——tier 真值不被采样漂移（r223 先例）
 	PerfGovernor.boost_override = -1            # B 轨键面默认 boost 关（b5 内显式开）
+	# 「保帧」设置在测试档里会被别的套件改成开并落盘（写即存）——boost_override=-1 时它就是真值，
+	# 所以先在内存里钉成关，b4 促0 / b5 关路径才确定；下一行写即存会把它一起落盘，收尾整份还原
+	Meta._settings["perf_boost"] = 0
 	Meta.set_setting("fx_quality", 2)           # r230 先例：档位钉高防跨套件 user:// 残留漂门
 	_gl.state = GameConst.GameStatus.MENU       # 静止环境（真武器零开火零自然事件）
 	_host = Node2D.new()
@@ -226,8 +231,10 @@ func _test_b4_line_format() -> void:
 	# 与 $ 不可达→整锚失配（QA 实跑 34/35 红定谳；此前「既有无害笔误」披露有误——
 	# r289/r290 电池绿时正则尚无 R286/R287 组，坏组不在场）。改回 ( 回µs\d+)，与
 	# qa_r228_diagfreeze_cases.gd:175 逐组同形。
+	# M2-E2 补迁：入队段之后追加十四键累计段「累入N … 队深N」（无条件段）——同 qa_r228
+	# 迁移协议，+1 可选组；桩下新键全 0 确定值。
 	var rx_tail := RegEx.new()
-	rx_tail.compile("补0 裁0 快0 结µs0 插µs0 插模拟µs0 派deferred0 派drop0 物步µs\\d+ 派µs0 渲ms\\d+\\.\\d( 挡\\d+)?( 死µs\\d+)?( 警µs\\d+)?( 桶µs\\d+)?( 延µs\\d+)?( 释\\d+)?( 敌弹\\d+)?( 拒\\d+)?( 促\\d+)?( 步µs\\d+)?( 隙µs\\d+)?( 延早µs\\d+)?( 延渲µs\\d+)?( 延峰µs\\d+)?( 加\\d+)?( 摘\\d+)?( 绘µs\\d+)?( 渲帧\\d+)?( 呈帧\\d+)?( 渲峰ms\\d+\\.\\d+)?( 命µs\\d+)?( 提µs\\d+)?( 灭µs\\d+)?( 回µs\\d+)?( ipµs\\d+)?( 段和µs\\d+)?( 弹段µs\\d+)?( 网段µs\\d+)?( 敌段µs\\d+)?( 跳段µs\\d+)?( 玩段µs\\d+)?( 特段µs\\d+)?( UI段µs\\d+)?( 他段µs\\d+)?( 派段µs\\d+)?( 武1µs\\d+)?( 武2µs\\d+)?( 武3µs\\d+)?( 武4µs\\d+)?( 武5µs\\d+)?( 武6µs\\d+)?( 武7µs\\d+)?( 武8µs\\d+)?( 武9µs\\d+)?( 副武µs\\d+)?( 深\\d+)?( 武跳\\d+)?( 弹拒\\d+)?( drawcalls\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?$")
+	rx_tail.compile("补0 裁0 快0 结µs0 插µs0 插模拟µs0 派deferred0 派drop0 物步µs\\d+ 派µs0 渲ms\\d+\\.\\d( 挡\\d+)?( 死µs\\d+)?( 警µs\\d+)?( 桶µs\\d+)?( 延µs\\d+)?( 释\\d+)?( 敌弹\\d+)?( 拒\\d+)?( 促\\d+)?( 步µs\\d+)?( 隙µs\\d+)?( 延早µs\\d+)?( 延渲µs\\d+)?( 延峰µs\\d+)?( 加\\d+)?( 摘\\d+)?( 绘µs\\d+)?( 渲帧\\d+)?( 呈帧\\d+)?( 渲峰ms\\d+\\.\\d+)?( 命µs\\d+)?( 提µs\\d+)?( 灭µs\\d+)?( 回µs\\d+)?( ipµs\\d+)?( 段和µs\\d+)?( 弹段µs\\d+)?( 网段µs\\d+)?( 敌段µs\\d+)?( 跳段µs\\d+)?( 玩段µs\\d+)?( 特段µs\\d+)?( UI段µs\\d+)?( 他段µs\\d+)?( 派段µs\\d+)?( 武1µs\\d+)?( 武2µs\\d+)?( 武3µs\\d+)?( 武4µs\\d+)?( 武5µs\\d+)?( 武6µs\\d+)?( 武7µs\\d+)?( 武8µs\\d+)?( 武9µs\\d+)?( 副武µs\\d+)?( 深\\d+)?( 武跳\\d+)?( 弹拒\\d+)?( drawcalls\\d+)( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?(  入\\d+ 队峰\\d+ 延峰\\d+ 冲µs\\d+ 时间闸停\\d+ 直结\\d+ 弧斩入\\d+落\\d+ 弹入\\d+落\\d+ 迸裂入\\d+落\\d+ 反应入\\d+落\\d+ 力场入\\d+落\\d+ 其他入\\d+落\\d+)?(  累入\\d+ 累落\\d+ 累冲\\d+ 累弃\\d+ 累顺\\d+ 累直结\\d+ 累闸停\\d+ 累超载\\d+ 累派顺\\d+ 累派弃\\d+ 累队峰\\d+ 累延峰\\d+ 累专用落\\d+ 队深\\d+)?$")
 	_check("b4尾锚正则全匹配（r229/r230/qa_r228/R271/R288/R289/R293 迁移后兼容形状）",
 		rx_tail.search(line) != null, "tail=%s" % line.right(96))
 
@@ -341,6 +348,10 @@ func _test_b6_reflect_team1_count() -> void:
 # ── 收尾 ───────────────────────────────────────────────────────────
 
 func _cleanup() -> void:
+	if not _meta_backup.is_empty():              # 设置表回到进套件前并落盘：本套件写过的键不留给后面的套件
+		Meta._settings = _meta_backup
+		Meta._save()
+		_meta_backup = {}
 	PerfGovernor.boost_override = -1
 	PerfGovernor.set_process(true)
 	PerfGovernor._test_reset()

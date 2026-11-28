@@ -195,6 +195,7 @@ func elite_dmg_bonus(p_target: Node2D) -> float:
 # R301 B-T6c：命中时点乘区注入按预先建好的清单逐项算贡献（省去每次命中的持有表重查与逐项去重）。
 # owned 是公开数组、测试会直写：条数或逐件实例变了就重建清单；建成后原位改效果号/参数不跟踪（注册表件不改）。
 static var hit_plan: bool = true                # 回滚开关（false=每次直查，改前行为）
+static var hit_plan_unrolled_override: int = -1  # M2-A1-2：-1 直线展开 / 0 = 保留原 match 循环
 const HIT_ELITE := 0
 const HIT_FRENZY := 1
 const HIT_TAP := 2
@@ -217,10 +218,12 @@ const HIT_FX: Array[StringName] = [
 const HIT_SEEN_MARK := -1                     # 「ctx 已有池名已记过」记号（池名不会是整数）
 var _hit_plan: Array[_HitEntry] = []          # 按注入顺序排好的持有项
 var _hit_plan_hash: int = 0                   # 清单对应的 owned 指纹（条数 + 逐件实例）
+var _hit_slots: Array[_HitEntry] = []         # HIT_FX 序定长槽位（[j] = 该 fx 的清单项或 null）
 
 
 class _HitEntry:
 	var kind: int = 0
+	var fx_index: int = 0                       # HIT_FX 序号（= _hit_slots 槽位）
 	var pool: StringName
 	var a: float = 0.0                          # 主参数：贡献 / 步长 / 血线阈值 / 概率 / 每层加成
 	var b: float = 0.0                          # 次参数：双重节拍贡献 / 贪婪步长 / 裂颅步长
@@ -237,12 +240,16 @@ class _HitEntry:
 
 func _hit_plan_rebuild() -> void:
 	_hit_plan.clear()
-	for fx: StringName in HIT_FX:
-		var data := _owned_effect(fx)
+	_hit_slots.clear()
+	_hit_slots.resize(HIT_FX.size())
+	for j in HIT_FX.size():
+		var data := _owned_effect(HIT_FX[j])
 		if data == null:
 			continue
-		var e := _hit_entry_make(fx, data)
+		var e := _hit_entry_make(HIT_FX[j], data)
 		if e != null:
+			e.fx_index = j
+			_hit_slots[j] = e
 			_hit_plan.append(e)
 	_hit_plan_hash = owned.hash()                # 建完再记指纹：建项中途出错时不把残缺清单固化
 
@@ -334,7 +341,7 @@ func inject_hit_mult_pools(p_ctx: DamageContext, p_target: Node2D) -> void:
 	if not hit_plan:
 		_inject_hit_pools_scan(p_ctx, p_target)
 		return
-	if _hit_plan_hash != owned.hash():
+	if _hit_slots.size() != HIT_FX.size() or _hit_plan_hash != owned.hash():
 		_hit_plan_rebuild()
 	var t_valid: bool = p_target != null and is_instance_valid(p_target)
 	# GUILLOTINE uid 记忆：damage_resolved 载荷无 target 实体，命中时点捕获 uid → 引用
@@ -344,64 +351,162 @@ func inject_hit_mult_pools(p_ctx: DamageContext, p_target: Node2D) -> void:
 			_uid_target_refs.clear()
 		_uid_target_refs[int((p_target as Enemy).uid)] = p_target
 	var seen: Dictionary = {}                  # 本次调用已见的池名（头一项要去重时才记 ctx 已有的）
-	for e in _hit_plan:
-		var c := -INF                            # -INF = 本项不触发
-		match e.kind:
-			HIT_ELITE:
-				if t_valid and (int(p_target.get("tags")) & e.cap) != 0:
-					c = e.a
-			HIT_FRENZY:
-				if _frenzy_stacks > 0 and _frenzy_left > 0.0:
-					c = e.a * float(_frenzy_stacks)
-			HIT_TAP:
-				if rng.randf() < e.a:
-					c = e.b
-			HIT_GLASS:
-				c = e.a
-			HIT_MOMENTUM:
-				if p_ctx.bounce_count > 0:
-					c = e.a * float(mini(p_ctx.bounce_count, e.cap))
-			HIT_GREED:
-				if player != null and is_instance_valid(player):
-					c = e.b * float(mini(int(floor(float(player.get("gold")) / e.a)), e.cap))
-			HIT_FAULTLESS:
-				if _faultless_stacks > 0:
-					c = e.a * float(_faultless_stacks)
-			HIT_VANGUARD:
-				if t_valid:
-					var v_max: float = p_target.get("max_hp")
-					if v_max > 0.0 and float(p_target.get("hp")) >= v_max:
+	if hit_plan_unrolled_override == 0:
+		for e in _hit_plan:
+			var c := -INF                            # -INF = 本项不触发
+			match e.kind:
+				HIT_ELITE:
+					if t_valid and (int(p_target.get("tags")) & e.cap) != 0:
 						c = e.a
-			HIT_CRIMSON:
-				if p_ctx.player_hp_pct > 0.0 and p_ctx.player_hp_pct < e.a:
-					c = e.b
-			HIT_WINDOW:
-				if _elite_window_left > 0.0:
+				HIT_FRENZY:
+					if _frenzy_stacks > 0 and _frenzy_left > 0.0:
+						c = e.a * float(_frenzy_stacks)
+				HIT_TAP:
+					if rng.randf() < e.a:
+						c = e.b
+				HIT_GLASS:
 					c = e.a
-			HIT_FOCUS:
-				if t_valid:
-					var iid := p_target.get_instance_id()
-					if _mark_target_iid == iid:
-						_mark_steps = mini(_mark_steps + 1, e.cap)
-					else:
-						_mark_target_iid = iid
-						_mark_steps = 1
-					c = e.a * float(_mark_steps)
-			HIT_TITHE:
-				if _tithe_paid_wave:
-					c = e.a
-			HIT_RESONANT:
-				if _resonant_stacks > 0 and _resonant_left > 0.0:
-					c = e.a * float(_resonant_stacks)
-		if c <= e.min_c:
-			continue
-		if e.dedupe:
-			if not seen.has(HIT_SEEN_MARK):
-				_hit_seen_build(p_ctx, seen)
-			if seen.has(e.pool):
-				continue
-		seen[e.pool] = true
-		p_ctx.mult_pools.append(e.pool_of(c))
+				HIT_MOMENTUM:
+					if p_ctx.bounce_count > 0:
+						c = e.a * float(mini(p_ctx.bounce_count, e.cap))
+				HIT_GREED:
+					if player != null and is_instance_valid(player):
+						c = e.b * float(mini(int(floor(float(player.get("gold")) / e.a)), e.cap))
+				HIT_FAULTLESS:
+					if _faultless_stacks > 0:
+						c = e.a * float(_faultless_stacks)
+				HIT_VANGUARD:
+					if t_valid:
+						var v_max: float = p_target.get("max_hp")
+						if v_max > 0.0 and float(p_target.get("hp")) >= v_max:
+							c = e.a
+				HIT_CRIMSON:
+					if p_ctx.player_hp_pct > 0.0 and p_ctx.player_hp_pct < e.a:
+						c = e.b
+				HIT_WINDOW:
+					if _elite_window_left > 0.0:
+						c = e.a
+				HIT_FOCUS:
+					if t_valid:
+						var iid := p_target.get_instance_id()
+						if _mark_target_iid == iid:
+							_mark_steps = mini(_mark_steps + 1, e.cap)
+						else:
+							_mark_target_iid = iid
+							_mark_steps = 1
+						c = e.a * float(_mark_steps)
+				HIT_TITHE:
+					if _tithe_paid_wave:
+						c = e.a
+				HIT_RESONANT:
+					if _resonant_stacks > 0 and _resonant_left > 0.0:
+						c = e.a * float(_resonant_stacks)
+			_hit_entry_inject(e, c, seen, p_ctx)
+		return
+	# M2-A1-2 直线展开：_hit_slots[j] 与 HIT_FX[j] 一一对应，逐段执行原 match 分支的语句，
+	# 次序 = _hit_plan 构建序（HIT_TAP 掷骰位置不变）；公共尾抽到 _hit_entry_inject
+	var en: Enemy = null
+	if t_valid and p_target is Enemy:
+		en = p_target as Enemy
+	var e: _HitEntry = _hit_slots[0]
+	if e != null:
+		var c := -INF
+		if t_valid and ((en.tags if en != null else int(p_target.get("tags"))) & e.cap) != 0:
+			c = e.a
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[1]
+	if e != null:
+		var c := -INF
+		if _frenzy_stacks > 0 and _frenzy_left > 0.0:
+			c = e.a * float(_frenzy_stacks)
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[2]
+	if e != null:
+		var c := -INF
+		if rng.randf() < e.a:
+			c = e.b
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[3]
+	if e != null:
+		var c := -INF
+		c = e.a
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[4]
+	if e != null:
+		var c := -INF
+		if p_ctx.bounce_count > 0:
+			c = e.a * float(mini(p_ctx.bounce_count, e.cap))
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[5]
+	if e != null:
+		var c := -INF
+		if player != null and is_instance_valid(player):
+			c = e.b * float(mini(int(floor(float(player.get("gold")) / e.a)), e.cap))
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[6]
+	if e != null:
+		var c := -INF
+		if _faultless_stacks > 0:
+			c = e.a * float(_faultless_stacks)
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[7]
+	if e != null:
+		var c := -INF
+		if t_valid:
+			var v_max: float = en.max_hp if en != null else p_target.get("max_hp")
+			var hp_now: float = en.hp if en != null else p_target.get("hp")
+			if v_max > 0.0 and hp_now >= v_max:
+				c = e.a
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[8]
+	if e != null:
+		var c := -INF
+		if p_ctx.player_hp_pct > 0.0 and p_ctx.player_hp_pct < e.a:
+			c = e.b
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[9]
+	if e != null:
+		var c := -INF
+		if _elite_window_left > 0.0:
+			c = e.a
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[10]
+	if e != null:
+		var c := -INF
+		if t_valid:
+			var iid := p_target.get_instance_id()
+			if _mark_target_iid == iid:
+				_mark_steps = mini(_mark_steps + 1, e.cap)
+			else:
+				_mark_target_iid = iid
+				_mark_steps = 1
+			c = e.a * float(_mark_steps)
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[11]
+	if e != null:
+		var c := -INF
+		if _tithe_paid_wave:
+			c = e.a
+		_hit_entry_inject(e, c, seen, p_ctx)
+	e = _hit_slots[12]
+	if e != null:
+		var c := -INF
+		if _resonant_stacks > 0 and _resonant_left > 0.0:
+			c = e.a * float(_resonant_stacks)
+		_hit_entry_inject(e, c, seen, p_ctx)
+
+
+func _hit_entry_inject(p_e: _HitEntry, p_c: float, p_seen: Dictionary, p_ctx: DamageContext) -> void:
+	# 单项注入公共尾（原循环的门槛/去重/入池段直排）
+	if p_c <= p_e.min_c:
+		return
+	if p_e.dedupe:
+		if not p_seen.has(HIT_SEEN_MARK):
+			_hit_seen_build(p_ctx, p_seen)
+		if p_seen.has(p_e.pool):
+			return
+	p_seen[p_e.pool] = true
+	p_ctx.mult_pools.append(p_e.pool_of(p_c))
 
 
 func _hit_seen_build(p_ctx: DamageContext, p_seen: Dictionary) -> void:
@@ -974,10 +1079,11 @@ func _process_damage_resolved(p_result: DamageResult) -> void:
 		var heal_pct := float(_effect_param(&"REL_EF_CRIT_LIFESTEAL", "heal_pct_max_hp", 0.02))
 		var mhp2: float = player.get("max_hp")
 		player.set("hp", minf(float(player.get("hp")) + mhp2 * heal_pct, mhp2))
-	if p_result.pool_breakdown.has(&"elite_dmg"):
-		elite_dmg_hits += 1
-	if p_result.pool_breakdown.has(&"bounce_dmg"):
-		momentum_hits += 1
+	if not p_result.pool_breakdown.is_empty():   # 绝大多数结算不带乘区：空表免两次查找
+		if p_result.pool_breakdown.has(&"elite_dmg"):
+			elite_dmg_hits += 1
+		if p_result.pool_breakdown.has(&"bounce_dmg"):
+			momentum_hits += 1
 	# R252 断头台协议：结算（落血）后查目标血线 < 阈值 → 处决（apply_damage 走死亡
 	# 管线唯一入口；已死/顺延占位结果短路；精英 12% / 首领 6% 双阈值）
 	if has_guillotine and not p_result.deferred_merge \

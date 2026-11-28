@@ -2,9 +2,9 @@
 # R233 T3+T4 用例体（入口 test_r233_tiers.gd 运行时 load——-s 编译期禁引工程类名纪律）。
 # 覆盖矩阵：
 # ① A 组 AC-6 五参数两态对拍（选择器直读——GameLoop.sim30_effective() 为唯一变量）：
-#    60Hz 态（headless 真值）= 原档逐位（48/96/12/48/30/24）；30Hz 态（-3 哨兵注入）=
-#    新档逐位（96/192/6/96/15/48）；原六 const 两态均不改写（决策6 const 断言保护策略
-#    的套件级锁定——r223 直断言 48/96/12、r221 直断言 48/30、r225 字面量 24 全兼容）；
+#    60Hz 态（headless 真值）= 落地帽 M2-E1(b) ×2 后（96/192/12/48/30/24）；30Hz 态（-3 哨兵注入）=
+#    新档（192/384/6/96/15/48）；原六 const 两态均不改写（决策6 const 断言保护策略
+#    的套件级锁定——r223 直断言 96/192/12、r221 直断言 48/30、r225 字面量 24 全兼容）；
 #    override ≥0 仍最高优先否决（r223 既有口径不破）；回退档（-3+ENABLED=false）五参数
 #    全回原值（单开关全联动防半回退态）；收尾复位无泄漏。
 # ② B 组 30Hz 档位常量值锁定（新 const 逐位——防手滑改值）。
@@ -12,10 +12,10 @@
 #    `sim30_effective() or _redraw_ctr % 2 == 0`）+ orbit 两态行为对拍（60Hz 态隔帧
 #    阈值逐位 / 30Hz 态每 tick 直驱）+ headless 两态直驱相位计数器零递减（OS 门先于
 #    谓词——桌面/headless 口径两态零扰动）+ label_ctr 披露项未动 + 磁吸帽源级接线。
-# ④ D 组 派发行为两态对拍（DamagePipeline 直构——r221 Fix C 同构）：帽 48/96 派延对拍
+# ④ D 组 派发行为两态对拍（DamagePipeline 直构——r221 Fix C 同构）：派发帽 48/96 派延对拍
 #    + 过期窗 30/15 边界对拍（stale_drop 计数）。
 # ⑤ E 组 结算顺延过期强冲两态对拍（真件管线 + 敌夹具——r223 ⑤ 同构）：12 帧 vs 6 帧
-#    强冲边界（settle_stale_flush 计数 + FIFO 清空）。
+#    强冲边界（settle_stale_flush 计数 + 队列清空——M1 冲刷位落地，R4 迁移）。
 extends RefCounted
 
 const MAIN_SCENE := "res://scenes/main.tscn"
@@ -89,10 +89,10 @@ func _test_a_five_params_two_state() -> void:
 	GameLoop.sim30_override = -1
 	GameLoop.SIM_30HZ_ENABLED = true
 	_check("A1 60Hz 态谓词 false（headless 真值门）", not GameLoop.sim30_effective(), "")
-	_check("A2 60Hz tier1 帽 48（原档逐位）", DamagePipeline._settle_cap_now() == 48,
+	_check("A2 60Hz tier1 帽 96（M2-E1(b) 落地帽 ×2）", DamagePipeline._settle_cap_now() == 96,
 		"cap=%d" % DamagePipeline._settle_cap_now())
 	PerfGovernor.tier_override = 2
-	_check("A3 60Hz tier2 帽 96（原档逐位）", DamagePipeline._settle_cap_now() == 96,
+	_check("A3 60Hz tier2 帽 192（M2-E1(b) 落地帽 ×2）", DamagePipeline._settle_cap_now() == 192,
 		"cap=%d" % DamagePipeline._settle_cap_now())
 	_check("A4 60Hz SETTLE_STALE 12（原档逐位）", DamagePipeline.settle_stale_frame_now() == 12,
 		"v=%d" % DamagePipeline.settle_stale_frame_now())
@@ -102,8 +102,8 @@ func _test_a_five_params_two_state() -> void:
 		"v=%d" % DamagePipeline.stale_frame_window_now())
 	_check("A7 60Hz MAGNET 24（原档逐位——r225 口径）", GameLoop.magnet_absorb_cap_now() == 24,
 		"v=%d" % GameLoop.magnet_absorb_cap_now())
-	_check("A8 60Hz 态原六 const 锁定（const 断言保护——值不改写）",
-		DamagePipeline.SETTLE_BUDGET_T1 == 48 and DamagePipeline.SETTLE_BUDGET_T2 == 96
+	_check("A8 60Hz 态六 const 锁定（落地帽为 M2-E1(b) ×2 后的值，其余不改写）",
+		DamagePipeline.SETTLE_BUDGET_T1 == 96 and DamagePipeline.SETTLE_BUDGET_T2 == 192
 			and DamagePipeline.SETTLE_STALE_FRAME == 12
 			and DamagePipeline.DISPATCH_FRAME_CAP == 48
 			and DamagePipeline.STALE_FRAME_WINDOW == 30
@@ -111,10 +111,10 @@ func _test_a_five_params_two_state() -> void:
 	GameLoop.sim30_override = -3           # -3 哨兵：模拟 mobile（headless 驱真值臂）
 	_check("A9 30Hz 态谓词 true（-3 注入）", GameLoop.sim30_effective(), "")
 	PerfGovernor.tier_override = 1
-	_check("A10 30Hz tier1 帽 96（决策6 档）", DamagePipeline._settle_cap_now() == 96,
+	_check("A10 30Hz tier1 帽 192（决策6 档 ×2）", DamagePipeline._settle_cap_now() == 192,
 		"cap=%d" % DamagePipeline._settle_cap_now())
 	PerfGovernor.tier_override = 2
-	_check("A11 30Hz tier2 帽 192（决策6 定案值）", DamagePipeline._settle_cap_now() == 192,
+	_check("A11 30Hz tier2 帽 384（决策6 定案值 ×2）", DamagePipeline._settle_cap_now() == 384,
 		"cap=%d" % DamagePipeline._settle_cap_now())
 	_check("A12 30Hz SETTLE_STALE 6（0.2s 时间语义守恒）", DamagePipeline.settle_stale_frame_now() == 6,
 		"v=%d" % DamagePipeline.settle_stale_frame_now())
@@ -124,8 +124,8 @@ func _test_a_five_params_two_state() -> void:
 		"v=%d" % DamagePipeline.stale_frame_window_now())
 	_check("A15 30Hz MAGNET 48（≈1440/s 对齐）", GameLoop.magnet_absorb_cap_now() == 48,
 		"v=%d" % GameLoop.magnet_absorb_cap_now())
-	_check("A16 30Hz 态原六 const 仍锁定（两态均不改写——套件级锁定条款）",
-		DamagePipeline.SETTLE_BUDGET_T1 == 48 and DamagePipeline.SETTLE_BUDGET_T2 == 96
+	_check("A16 30Hz 态六 const 仍锁定（两态同一组值——落地帽为 M2-E1(b) ×2 后的值）",
+		DamagePipeline.SETTLE_BUDGET_T1 == 96 and DamagePipeline.SETTLE_BUDGET_T2 == 192
 			and DamagePipeline.SETTLE_STALE_FRAME == 12
 			and DamagePipeline.DISPATCH_FRAME_CAP == 48
 			and DamagePipeline.STALE_FRAME_WINDOW == 30
@@ -138,9 +138,9 @@ func _test_a_five_params_two_state() -> void:
 	GameLoop.SIM_30HZ_ENABLED = false      # 回退档：-3 哨兵保持 + 开关注入 false
 	_check("A18 回退档谓词 false（单开关全联动）", not GameLoop.sim30_effective(), "")
 	PerfGovernor.tier_override = 1
-	_check("A19 回退 tier1 帽 48（回退档全等）", DamagePipeline._settle_cap_now() == 48, "")
+	_check("A19 回退 tier1 帽 96（回退档全等）", DamagePipeline._settle_cap_now() == 96, "")
 	PerfGovernor.tier_override = 2
-	_check("A20 回退 tier2 帽 96（回退档全等）", DamagePipeline._settle_cap_now() == 96, "")
+	_check("A20 回退 tier2 帽 192（回退档全等）", DamagePipeline._settle_cap_now() == 192, "")
 	_check("A21 回退 SETTLE_STALE 12", DamagePipeline.settle_stale_frame_now() == 12, "")
 	_check("A22 回退 DISPATCH 48", DamagePipeline.dispatch_frame_cap_now() == 48, "")
 	_check("A23 回退 WINDOW 30", DamagePipeline.stale_frame_window_now() == 30, "")
@@ -157,9 +157,9 @@ func _test_a_five_params_two_state() -> void:
 
 func _test_b_tier_consts() -> void:
 	print("── ② 30Hz 档位常量值锁定（新 const 逐位） ──")
-	_check("B1 结算档（T1_30HZ=96 ∧ T2_30HZ=192 ∧ STALE_30HZ=6——决策6 供给算术）",
-		DamagePipeline.SETTLE_BUDGET_T1_30HZ == 96
-			and DamagePipeline.SETTLE_BUDGET_T2_30HZ == 192
+	_check("B1 结算档（T1_30HZ=192 ∧ T2_30HZ=384 ∧ STALE_30HZ=6——决策6 供给算术 ×2）",
+		DamagePipeline.SETTLE_BUDGET_T1_30HZ == 192
+			and DamagePipeline.SETTLE_BUDGET_T2_30HZ == 384
 			and DamagePipeline.SETTLE_STALE_FRAME_30HZ == 6,
 		"%d/%d/%d" % [DamagePipeline.SETTLE_BUDGET_T1_30HZ,
 			DamagePipeline.SETTLE_BUDGET_T2_30HZ, DamagePipeline.SETTLE_STALE_FRAME_30HZ])
@@ -416,8 +416,8 @@ func _mk_ctx(p_source: int, p_target: Enemy, p_base: float, p_frame: int) -> Dam
 	return ctx
 
 
-func _fifo_size() -> int:
-	return (_gl.pipeline.get(&"_pending_fifo") as Array).size()
+func _q_depth() -> int:
+	return int(_gl.pipeline.call(&"queue_depth"))
 
 
 func _stat(p_key: String) -> int:
@@ -425,70 +425,78 @@ func _stat(p_key: String) -> int:
 
 
 func _stale_probe(p_frame: int) -> void:
-	# 过期强冲探针：一对 begin/end——帧头按预算冲 + 帧末维护扫 SETTLE_STALE 窗
-	# （r223 ⑤ 同构：预算 1/帧 持续欠账 → 积压整批老化越窗后一次性强冲）
+	# 过期强冲探针：一对 begin/冲刷/end——帧界记账 + 冲刷位按落地帽 1/步推进 + 帧末维护
+	# （r223 ⑤ 同构：预算 1/步 持续欠账 → 积压老化越窗后强冲）
 	_gl.pipeline.call(&"begin_frame", p_frame)
+	_gl.pipeline.call(&"flush_queue")
 	_gl.pipeline.call(&"end_frame")
 
 
 func _test_e_settle_stale_behavior() -> void:
 	print("── ⑤ 结算顺延过期强冲两态对拍（12 帧 vs 6 帧） ──")
-	# 60Hz 档（12 帧窗原口径）：override=1 → 30 发中 1 真结算 + 29 顺延 @F；
-	# F+1..F+12 每帧预算冲 1（stale 零增——老化未越 12 帧窗）→ F+13 帧头再冲 1
-	# + 帧末强冲余 16（1+13+16=30 守恒；settle_flush 含强冲=13+16=29）。
+	# 60Hz 档（12 帧窗）：override=1 → 落地帽 1/步。30 发 @F 全入队、冲刷落 1（当步
+	# settle_land_fresh）+ 帧末记顺 29；F+1..F+12 每步冲刷落 1（settle_flush，stale
+	# 零增——老化未越 12 帧窗）→ 深度 17；F+13 队首越窗，注入 stale_force_cap 一次
+	# 性强冲余 17（1+12+17=30 守恒；settle_flush 含强冲=12+17=29）。
 	GameLoop.sim30_override = -1
 	GameLoop.SIM_30HZ_ENABLED = true
 	DamagePipeline.settle_budget_override = 1
 	var e := _spawn_enemy(&"E_R233_T1")
 	_gl.pipeline.call(&"begin_frame", 2000)
-	for i in range(30):
-		_gl.pipeline.call(&"resolve", _mk_ctx(7900 + i, e, 10.0, 2000))
-	_gl.pipeline.call(&"end_frame")
 	var fl0 := _stat("settle_flush")
 	var st0 := _stat("settle_stale_flush")
+	var fr0 := _stat("settle_land_fresh")
+	for i in range(30):
+		_gl.pipeline.call(&"resolve", _mk_ctx(7900 + i, e, 10.0, 2000))
+	_gl.pipeline.call(&"flush_queue")
+	_gl.pipeline.call(&"end_frame")
 	for k in range(1, 13):
 		_stale_probe(2000 + k)
-	_check("E1 60Hz 态 12 探针帧 stale 零增（12 帧窗原口径）∧ 预算冲 12 ∧ FIFO 17",
+	_check("E1 60Hz 态 12 探针步 stale 零增（12 帧窗原口径）∧ 冲刷 12 ∧ 深度 17 ∧ 当步落地 1",
 		_stat("settle_stale_flush") == st0 and _stat("settle_flush") - fl0 == 12
-			and _fifo_size() == 17,
-		"stale+%d drain+%d fifo=%d" % [_stat("settle_stale_flush") - st0,
-			_stat("settle_flush") - fl0, _fifo_size()])
+			and _stat("settle_land_fresh") - fr0 == 1 and _q_depth() == 17,
+		"stale+%d 冲%d 当步落%d 深度%d" % [_stat("settle_stale_flush") - st0,
+			_stat("settle_flush") - fl0, _stat("settle_land_fresh") - fr0, _q_depth()])
+	DamagePipeline.stale_force_cap = 64
 	_stale_probe(2013)
-	_check("E2 60Hz 态 F+13 强冲 16（预算冲合计 13 + stale 16 = 29 守恒 · FIFO 清空）",
-		_stat("settle_stale_flush") - st0 == 16 and _stat("settle_flush") - fl0 == 29
-			and _fifo_size() == 0,
-		"stale+%d drain+%d fifo=%d" % [_stat("settle_stale_flush") - st0,
-			_stat("settle_flush") - fl0, _fifo_size()])
+	DamagePipeline.stale_force_cap = -1
+	_check("E2 60Hz 态 F+13 越窗强冲 17（冲刷合计 29 + 当步落地 1 = 30 守恒 · 队列清空）",
+		_stat("settle_stale_flush") - st0 == 17 and _stat("settle_flush") - fl0 == 29
+			and _stat("settle_land_fresh") - fr0 == 1 and _q_depth() == 0,
+		"stale+%d 冲%d 深度%d" % [_stat("settle_stale_flush") - st0,
+			_stat("settle_flush") - fl0, _q_depth()])
 	DamagePipeline.settle_budget_override = -1
-	_gl.pipeline.get(&"_pending_pair").clear()
-	(_gl.pipeline.get(&"_pending_fifo") as Array).clear()
-	# 30Hz 档（6 帧窗——0.2s 时间语义守恒）：F+1..F+6 stale 零增 → F+7 帧头冲 1
-	# + 帧末强冲余 22（1+7+22=30 守恒）。
+	_gl.pipeline.call(&"reset_run_queue")
+	# 30Hz 档（6 帧窗——0.2s 时间语义守恒）：F+1..F+6 stale 零增 → F+7 越窗强冲余 23
+	# （1+6+23=30 守恒）。
 	GameLoop.sim30_override = -3
 	DamagePipeline.settle_budget_override = 1
 	var e2 := _spawn_enemy(&"E_R233_T2")
 	_gl.pipeline.call(&"begin_frame", 3000)
-	for i in range(30):
-		_gl.pipeline.call(&"resolve", _mk_ctx(8900 + i, e2, 10.0, 3000))
-	_gl.pipeline.call(&"end_frame")
 	fl0 = _stat("settle_flush")
 	st0 = _stat("settle_stale_flush")
+	fr0 = _stat("settle_land_fresh")
+	for i in range(30):
+		_gl.pipeline.call(&"resolve", _mk_ctx(8900 + i, e2, 10.0, 3000))
+	_gl.pipeline.call(&"flush_queue")
+	_gl.pipeline.call(&"end_frame")
 	for k in range(1, 7):
 		_stale_probe(3000 + k)
-	_check("E3 30Hz 态 6 探针帧 stale 零增（恰 6 帧窗边界——0.2s 语义）∧ 预算冲 6 ∧ FIFO 23",
+	_check("E3 30Hz 态 6 探针步 stale 零增（恰 6 帧窗边界——0.2s 语义）∧ 冲刷 6 ∧ 深度 23 ∧ 当步落地 1",
 		_stat("settle_stale_flush") == st0 and _stat("settle_flush") - fl0 == 6
-			and _fifo_size() == 23,
-		"stale+%d drain+%d fifo=%d" % [_stat("settle_stale_flush") - st0,
-			_stat("settle_flush") - fl0, _fifo_size()])
+			and _stat("settle_land_fresh") - fr0 == 1 and _q_depth() == 23,
+		"stale+%d 冲%d 当步落%d 深度%d" % [_stat("settle_stale_flush") - st0,
+			_stat("settle_flush") - fl0, _stat("settle_land_fresh") - fr0, _q_depth()])
+	DamagePipeline.stale_force_cap = 64
 	_stale_probe(3007)
-	_check("E4 30Hz 态 F+7 强冲 22（预算冲合计 7 + stale 22 = 29 守恒 · FIFO 清空——击杀后移体感不翻倍）",
-		_stat("settle_stale_flush") - st0 == 22 and _stat("settle_flush") - fl0 == 29
-			and _fifo_size() == 0,
-		"stale+%d drain+%d fifo=%d" % [_stat("settle_stale_flush") - st0,
-			_stat("settle_flush") - fl0, _fifo_size()])
+	DamagePipeline.stale_force_cap = -1
+	_check("E4 30Hz 态 F+7 越窗强冲 23（冲刷合计 29 + 当步落地 1 = 30 守恒 · 队列清空——击杀后移体感不翻倍）",
+		_stat("settle_stale_flush") - st0 == 23 and _stat("settle_flush") - fl0 == 29
+			and _stat("settle_land_fresh") - fr0 == 1 and _q_depth() == 0,
+		"stale+%d 冲%d 深度%d" % [_stat("settle_stale_flush") - st0,
+			_stat("settle_flush") - fl0, _q_depth()])
 	DamagePipeline.settle_budget_override = -1
-	_gl.pipeline.get(&"_pending_pair").clear()
-	(_gl.pipeline.get(&"_pending_fifo") as Array).clear()
+	_gl.pipeline.call(&"reset_run_queue")
 	GameLoop.sim30_override = -1
 
 
@@ -497,6 +505,7 @@ func _test_e_settle_stale_behavior() -> void:
 func _cleanup() -> void:
 	GameLoop.SIM_30HZ_ENABLED = true       # 注入态复位（前置防呆——用例内已各自复位）
 	GameLoop.sim30_override = -1
+	DamagePipeline.stale_force_cap = -1    # E 组注入态复位（防呆）
 	PerfGovernor.mode_override = -1
 	PerfGovernor.tier_override = -1
 	_release_all()

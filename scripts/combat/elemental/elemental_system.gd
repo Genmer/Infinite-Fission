@@ -88,6 +88,8 @@ var _hosts_iter: Array[Node2D] = []
 static var typed_host_read: bool = true
 # R301 R4：空闲宿主免调用（false=原路径逐位）——consume_* 在前置标志不满足时无副作用
 static var idle_host_guard: bool = true
+static var spread_slice_on: bool = false         # M3-T2（待用户拍板）：反应扩散每步最多结算 spread_slice_n 个目标
+static var spread_slice_n: int = 16              # 每个物理步最多逐目标结算数（含触发当步；多次扩散共用）
 
 var _reaction_mults: Dictionary = {}           # source_uid -> mult（ELE_REACTION_VOID ×1.8 聚合）
 var _uid_dot: int = 0                          # DOT 结算幂等键 source_uid（分流）
@@ -99,6 +101,14 @@ var _ctx_pool: Array[DamageContext] = []
 const CTX_POOL_MAX := 32
 var _frame_rxn_hits: Dictionary = {}
 var _rxn_hit_frame_stamp: int = -1
+
+# M3-T2：反应扩散顺延任务（先到先处理）。一条 = 一次 _spread_reaction 留下的候选数组 + 游标 + 触发时
+# uid 数组（与候选同序同长；消化时复验——归池复用的敌 uid 已换，旧反应不得打到新怪）
+# + snapshot / coef / rxn + 触发时 GameConfig.frame_stamp
+var _spread_pending: Array[Dictionary] = []
+var _slice_frame: int = -1                     # _slice_left 所属物理帧（换物理步重置为每步额度，下限 1）
+var _slice_left: int = 0                       # 本物理步剩余的逐目标结算额度（同一步内多次扩散共用）
+var _spread_wait_max: int = 0                  # 顺延候选最长等待物理步数（只读口 spread_wait_max）
 
 
 func _acquire_ctx() -> DamageContext:
@@ -223,6 +233,16 @@ func clear_reaction_mults() -> void:
 	_reaction_mults.clear()
 
 
+func clear_spread_pending() -> void:
+	# M3-T2 局清空：顺延任务持的是上一局的敌引用，随 clear_reaction_mults 同点清（最长等待步数保留）
+	_spread_pending.clear()
+
+
+func spread_wait_max() -> int:
+	# M3-T2 只读口：顺延候选最长等待物理步数（成员域即实例生命周期）
+	return _spread_wait_max
+
+
 func reaction_mult() -> float:
 	# 反应强化聚合（多源连乘）。R297 乘区护栏级钳：∏ ≤ REACTION_MULT_CAP=24——补
 	# R183 注释自认的「全表连乘无钳」缺口（多武器复合注册滚雪球无上界）；单武器任意
@@ -271,6 +291,11 @@ func tick(p_game_delta: float) -> void:
 	var lambdas: Array[float] = LAMBDA_FALLBACK
 	if GameConfig.balance != null:
 		lambdas = GameConfig.balance.element_decay_lambda
+	var facs := PackedFloat64Array()             # 每步一次算好因子，逐宿主按槽乘（操作数逐位同旧式）
+	facs.resize(7)
+	for i in range(7):
+		var lam: float = lambdas[i] if i < lambdas.size() else 0.35
+		facs[i] = maxf(1.0 - lam * p_game_delta, 0.0)
 	_hosts_iter.clear()
 	_hosts_iter.append_array(_hosts)             # R202 ⑦：复用缓冲快照（倒序索引遍历）
 	for i in range(_hosts_iter.size() - 1, -1, -1):
@@ -284,7 +309,7 @@ func tick(p_game_delta: float) -> void:
 			st = host.get("elemental") as ElementalState
 		if st == null:
 			continue
-		st.tick(p_game_delta, lambdas)
+		st.tick(p_game_delta, lambdas, facs)
 		# 三处守卫：守开时前置标志不满足的宿主免调用（_dot_tick 对 burn_timer<=0 是空操作）
 		if not idle_host_guard or st.burn_timer > 0.0:
 			_dot_tick(host, st)
@@ -300,6 +325,7 @@ func detect_reactions() -> void:
 	# ★ 帧末统一检测（敌人阶段末调用，E-07）：优先级 RXN_ORDER 20 序；一帧一反应（每敌）。
 	# R192：检测改元素位掩码 → 有序候选短表（线性 20 检/宿主/帧是被禁形态；掩码表
 	# k≤1 宿主零候选——稳态开销与 3 反应期同量级）。CD/清槽/幂等语义不变。
+	_digest_spread_pending()                     # M3-T2：先消化顺延任务（置于空宿主早退之前——无宿主帧也要收尾）
 	if _hosts.is_empty():
 		return
 	var cd_rxn := 2.0
@@ -581,6 +607,9 @@ func _spread_reaction(p_center: Node2D, p_radius: float, p_snapshot: float, p_co
 	var center: Vector2 = (p_center as Node2D).global_position
 	var candidates: Array[Node2D] = []
 	candidates.append_array(enemy_grid.query_circle(center, p_radius))
+	if _spread_slicing():
+		_spread_sliced(candidates, p_center, center, p_radius, p_snapshot, p_coef, p_rxn)
+		return
 	for cand in candidates:
 		if cand == p_center or bool(cand.get("dead")):
 			continue
@@ -589,6 +618,82 @@ func _spread_reaction(p_center: Node2D, p_radius: float, p_snapshot: float, p_co
 		if (cand as Node2D).global_position.distance_to(center) > reach:
 			continue
 		_settle_reaction(cand, p_snapshot, p_coef, p_rxn)
+
+
+func _spread_slicing() -> bool:
+	# M3-T2 分片条件：开关开 ∧ 有管线 ∧ 反应入队的同一条件（结算帽开 DamagePipeline.queue_on() ∧
+	# 保帧模式开 PerfGovernor.boost_mode()，同 damage_pipeline.gd resolve_reaction 入队判定）
+	return spread_slice_on and pipeline != null and DamagePipeline.queue_on() and PerfGovernor.boost_mode()
+
+
+func _slice_left_now() -> int:
+	# 本物理步剩余额度：按 GameConfig.frame_stamp 计，换物理步重置为 spread_slice_n；
+	# 额度下限 1（同过期强制落地帽的保底 1）——注入成 ≤0 会让顺延任务只进不出
+	if _slice_frame != GameConfig.frame_stamp:
+		_slice_frame = GameConfig.frame_stamp
+		_slice_left = maxi(spread_slice_n, 1)
+	return _slice_left
+
+
+func _spread_sliced(p_candidates: Array[Node2D], p_center: Node2D, p_center_pos: Vector2,
+		p_radius: float, p_snapshot: float, p_coef: float, p_rxn: int) -> void:
+	# M3-T2 分片臂：窄相照旧出全部合格候选（候选与触发时 uid 同一遍生成），只结算本步剩余额度内的
+	# 前几个，其余整段进顺延任务
+	var qualified: Array[Node2D] = []
+	var uids: Array[int] = []
+	for cand in p_candidates:
+		if cand == p_center or bool(cand.get("dead")):
+			continue
+		var hr: Variant = cand.get("hitbox_r")
+		var reach := p_radius + (float(hr) if hr != null else 0.0)
+		if (cand as Node2D).global_position.distance_to(p_center_pos) > reach:
+			continue
+		qualified.append(cand)
+		uids.append(int(cand.get("uid")))
+	var take := mini(qualified.size(), _slice_left_now())
+	_slice_left -= take
+	for i in range(take):
+		_settle_reaction(qualified[i], p_snapshot, p_coef, p_rxn)
+	if take < qualified.size():
+		_spread_pending.append({
+			"cands": qualified, "uids": uids, "cur": take,
+			"snap": p_snapshot, "coef": p_coef, "rxn": p_rxn,
+			"stamp": GameConfig.frame_stamp,
+		})
+		DebugStats.count(&"reaction_slice_deferred", qualified.size() - take)
+
+
+func _digest_spread_pending() -> void:
+	# M3-T2 顺延任务消化（detect_reactions 入口）：先到先处理，分片时每步不超剩余额度。
+	# 已释放 / 已死 / uid 已换（归池复用）的候选跳过：不占额度、不计等待步数。
+	# 分片条件已不成立时（关态 / 保帧关 / 开关关）忽略额度一次消化完，不留顺延任务。
+	if _spread_pending.is_empty():
+		return
+	var slicing := _spread_slicing()
+	while not _spread_pending.is_empty():
+		var task: Dictionary = _spread_pending[0]
+		var cands: Array = task["cands"]
+		var uids: Array = task["uids"]
+		var cur := int(task["cur"])
+		while cur < cands.size():
+			if slicing and _slice_left_now() <= 0:
+				break
+			var cand: Variant = cands[cur]
+			var born_uid := int(uids[cur])
+			cur += 1
+			if (not is_instance_valid(cand) or bool(cand.get("dead"))
+					or int(cand.get("uid")) != born_uid):
+				continue
+			_settle_reaction(cand, float(task["snap"]), float(task["coef"]), int(task["rxn"]))
+			if slicing:
+				_slice_left -= 1
+			var waited := (GameConfig.frame_stamp - int(task["stamp"])) & 0xFFFFFF
+			DebugStats.count(&"reaction_slice_wait_steps", waited)
+			_spread_wait_max = maxi(_spread_wait_max, waited)
+		task["cur"] = cur
+		if cur < cands.size():
+			return                                  # 额度用尽：任务留队，下一物理步续
+		_spread_pending.remove_at(0)
 
 
 func _spread_attach(p_center: Node2D, p_radius: float, p_targets: int, p_snapshot: float,
@@ -645,6 +750,7 @@ func _dot_tick(p_enemy: Node2D, p_state: ElementalState) -> void:
 	# 保底后每层每跳至少烧 1，火卡前期即可读）
 	if pipeline == null:
 		return
+	var pipe := pipeline as DamagePipeline
 	while p_state.consume_dot_due():
 		var dot := maxf(p_state.burn_dot_ratio * p_state.burn_snapshot_atk
 			* float(p_state.burn_layers), float(p_state.burn_layers))
@@ -659,7 +765,9 @@ func _dot_tick(p_enemy: Node2D, p_state: ElementalState) -> void:
 		ctx.crit_chance = 0.0
 		ctx.pos = (p_enemy as Node2D).global_position
 		_inject_relic_pools(ctx, p_enemy)       # R199 D07：DOT 通道遗物乘区（管线⑤主通道直消费）
-		if pipeline.has_method(&"resolve"):
+		if pipe != null and DamagePipeline.queue_on():
+			pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, false)
+		elif pipeline.has_method(&"resolve"):
 			pipeline.call(&"resolve", ctx)
 		_release_ctx(ctx)
 		EventBus.emit_elemental_dot_fired((p_enemy as Node2D).global_position)   # 表现层火星
@@ -779,7 +887,10 @@ func _settle_chain_jump(p_target: Node2D, p_damage: float) -> void:
 	ctx.crit_chance = 0.0
 	ctx.pos = (p_target as Node2D).global_position
 	_inject_relic_pools(ctx, p_target)          # R199 D07：连锁通道遗物乘区（管线⑤主通道直消费）
-	if pipeline.has_method(&"resolve"):
+	var pipe := pipeline as DamagePipeline
+	if pipe != null and DamagePipeline.queue_on():
+		pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, false)
+	elif pipeline.has_method(&"resolve"):
 		pipeline.call(&"resolve", ctx)
 	_release_ctx(ctx)
 	DebugStats.count(&"shock_chain_jump")

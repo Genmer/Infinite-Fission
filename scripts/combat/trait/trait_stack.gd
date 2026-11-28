@@ -33,6 +33,11 @@ var _dispatching: bool = false
 var _current_event: int = -1                  # 重入保护：同事件递归派发拦截
 var _fused_count: int = 0                     # 熔断计数
 var _hooked_cache: Dictionary = {}            # R210 event→bool 静态挂钩缓存（attach/clear 失效）
+# ── M2-A1-3：派发清单与 MULT 清单（挂载序子序列；attach/clear 失效 + traits.size() 守卫）──
+static var dispatch_list_override: int = -1   # -1 清单派发 / 0 = 遍历全部 traits（回退臂）
+var _dispatch_lists: Dictionary = {}          # event → {"list": Array[TraitBase], "n": int}
+var _mult_list: Array[TraitBase] = []         # MULT 池词条（挂载序）；与 _pre_built 同面失效
+var _mult_n: int = -1                          # 清单对应的 traits.size()；-1 = 未建（绕过 attach 直改 traits 时按它重建）
 
 # ── R220 刀5：运行栈池化借还（主栈侧借出池 + 运行栈侧归池回指） ──────────
 static var POOLING_ENABLED: bool = true       # 池化开关（R220 修轮开启：弹侧归还口
@@ -178,7 +183,9 @@ func attach(p_data: TraitData) -> bool:
 	if p_data == null:
 		return false
 	_hooked_cache.clear()                     # R210：叠层/MULT 取优换定义均可变挂钩面
+	_dispatch_lists.clear()                   # M2-A1-3：派发清单随词条面失效（同 _hooked_cache 口径）
 	_pre_built = false                        # R232 刀1c：词条面变化 → 贡献缓存失效重建
+	_mult_n = -1                                # M2-A1-3：MULT 清单随词条面失效
 	_live_read_cache = -1                     # R299 T3：载体元数据随词条面直失（attach 直清口）
 	_panel_cache.clear()                      # R262b M3：ADD append 不走世代 bump（历史设计
 	_panel_cache_gen = -1                     # ——_runtime_pool 不清），面板缓存须在此直失
@@ -226,8 +233,12 @@ func dispatch(p_event: int, p_ctx: TraitContext) -> bool:
 	var prev_dispatching := _dispatching
 	_current_event = p_event
 	_dispatching = true
-	for mounted in traits:
-		mounted.on_event(p_event, p_ctx)    # 挂载序 = 派发序（AC-07.2）
+	if dispatch_list_override != 0:
+		for mounted in _dispatch_list_for(p_event):
+			mounted.on_event(p_event, p_ctx)    # 挂载序 = 派发序（AC-07.2）
+	else:
+		for mounted in traits:
+			mounted.on_event(p_event, p_ctx)    # 挂载序 = 派发序（AC-07.2）
 	_dispatching = prev_dispatching
 	_current_event = prev_event
 	_depth -= 1
@@ -306,9 +317,9 @@ func collect_mult_pools(p_ctx: TraitContext) -> Array[Dictionary]:
 				d["contrib"] = float(pre["base"]) * float(maxi(pi - 1, 0))
 			out.append(d)
 		return out
-	for mounted in traits:
-		if mounted.data.pool != GameConst.PoolClass.MULT:
-			continue
+	if _mult_n != traits.size():
+		_mult_list_build()
+	for mounted in _mult_list:
 		# R297 MULT 层边际：取优池叠层从只注单份贡献 → 贡献×(1+0.15×(layers−1))
 		# 真边际（入区后受单区 cap_pool_p/top-N/cap_prod 既有护栏管束）
 		var contrib := mounted.get_contribution(p_ctx) \
@@ -352,6 +363,38 @@ func _pre_build_cache() -> void:
 			},
 		})
 	_pre_built = true
+
+
+func _mult_list_build() -> void:
+	# M2-A1-3：MULT 清单（挂载序子序列）——原 collect_mult_pools 循环对非 MULT 词条
+	# 唯一动作是 continue；随 attach/clear 失效重建
+	_mult_list.clear()
+	for mounted in traits:
+		if mounted.data == null or mounted.data.pool != GameConst.PoolClass.MULT:
+			continue
+		_mult_list.append(mounted)
+	_mult_n = traits.size()
+
+
+func _dispatch_list_for(p_event: int) -> Array[TraitBase]:
+	# M2-A1-3：派发清单（挂载序子序列）。排除项在 on_event 里本就在掷骰之前返回
+	#（多重池 / hooks 空 / 不监听本事件且 proc≥1 都不掷骰不写状态）；不监听但 proc<1
+	# 的词条留在清单里（can_trigger 掷骰照旧，D13-3）。n=traits.size() 守卫测试直改
+	var ent: Variant = _dispatch_lists.get(p_event)
+	if ent != null and int(ent["n"]) == traits.size():
+		return ent["list"]
+	var list: Array[TraitBase] = []
+	for mounted in traits:
+		var d := mounted.data
+		if d == null or mounted.effect == null or d.pool == GameConst.PoolClass.MULT:
+			continue
+		if d.event_hooks.is_empty():
+			continue
+		if not d.event_hooks.has(p_event) and d.proc_chance >= 1.0:
+			continue
+		list.append(mounted)
+	_dispatch_lists[p_event] = {"list": list, "n": traits.size()}
+	return list
 
 
 func aggregate_panel() -> Dictionary:
@@ -425,7 +468,9 @@ func clear() -> void:
 	# 归还清零（池断言前置）
 	traits.clear()
 	_hooked_cache.clear()                     # R210：挂钩面随词条清空失效
+	_dispatch_lists.clear()                   # M2-A1-3：派发清单随词条清空失效
 	_pre_built = false                        # R232 刀1c：词条面清空 → 贡献缓存失效
+	_mult_n = -1                                # M2-A1-3：MULT 清单随词条面失效
 	_live_read_cache = -1                     # R299 T3：载体元数据随词条面失效
 	_panel_cache.clear()                      # R262b M3：面板聚合缓存随词条面失效
 	_panel_cache_gen = -1

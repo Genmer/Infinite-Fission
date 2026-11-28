@@ -338,8 +338,8 @@ func _test_1_cap_semantics() -> void:
 		_gl2._physics_process(DT)
 		if _gl2.stage_probe_us.has(&"__qa_sentinel__"):
 			sentinel_ok = false
-		if _gl2.stage_probe_us.size() != 17:   # R244 冲刷桶批：+entry（帧入口键——不印
-			size_ok = false                    # 行/不进 DIAG_STAGE_ORDER，16→17）
+		if _gl2.stage_probe_us.size() != 18:   # R244 冲刷桶批：+entry（帧入口键——不印
+			size_ok = false                    # 行/不进 DIAG_STAGE_ORDER，16→17）；R301 M1：+flush_slot（冲刷位耗时，17→18）
 		var other_us := int(_gl2.stage_probe_us.get(&"other", -1))
 		if other_us < 0:
 			frames_ok = false
@@ -355,7 +355,7 @@ func _test_1_cap_semantics() -> void:
 			order_ok = fo_eq
 	_check("①d 10 帧连续驱动：探针段逐帧重建（哨兵键每帧被 clear——无残留无累积）",
 		sentinel_ok, "")
-	_check("①d2 每帧恒 17 键（R244 +entry 帧入口键——卡/特/跳/派/entry 键不缺位不增键；R235 ③ 派发段常驻后 15→16，R244 16→17）", size_ok,
+	_check("①d2 每帧恒 18 键（R244 +entry 帧入口键、R301 M1 +flush_slot 冲刷位——卡/特/跳/派/entry/冲刷位 键不缺位不增键；R235 ③ 派发段常驻后 15→16，R244 16→17，R301 M1 17→18）", size_ok,
 		"末帧 size=%d" % _gl2.stage_probe_us.size())
 	_check("①d3 帧序契约：frame_order 七步序（①输入→②玩家→④网格投射→⑤敌→⑥波→⑦感→⑧UI）",
 		order_ok, str(_gl2.frame_order))

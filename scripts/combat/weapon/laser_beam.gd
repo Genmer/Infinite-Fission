@@ -31,6 +31,9 @@
 class_name LaserBeam
 extends Node2D
 
+# 落地完成记录（无 class_name 文件——preload 作类型；占位结果上的附着补做）
+const SettleLanding := preload("res://scripts/core/damage/settle_landing.gd")
+
 const SCORCH_LAYER_INTERVAL := 0.25            # 叠层节拍（1 层/0.25s，架构 §2.8.3）
 const POPUP_HZ := 15.0                         # 跳字节流上限（AC-04.2）
 # R301 B-T1 光束缓存（仅手机 ∧ 降载档位≥1 生效；beam_cache_override 0=原路径）
@@ -658,11 +661,29 @@ func _settle_one_tick(p_hit: Node2D, p_ordinal: int = 1) -> void:
 		weapon.inject_relic_pools(ctx, ctx.target)   # 遗物乘区接线（激光跳伤路径此前绕过）
 	if trait_stack != null:
 		trait_stack.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
-	var result: DamageResult = damage_pipeline.call(&"resolve", ctx)
+	var pipe := damage_pipeline as DamagePipeline
+	var result: DamageResult = null
+	if pipe != null and DamagePipeline.queue_on():
+		result = pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+	else:
+		result = damage_pipeline.call(&"resolve", ctx)
 	# R223 修轮（评审#4 附带）：顺延占位不计 settle_count（武器自计数防深载虚高）
 	var result_deferred := result != null and result.deferred_merge
 	if not result_deferred:
 		settle_count += 1
+	# R223 修轮（评审#2）：占位 final=0 的 hit_damage 会让感电连锁 0 伤空放（R199 D16 复发），
+	# 所以占位不能当场提交附着。开态占位改在落地完成时提交附着（冲刷位补做，快照取
+	# 登记值、hit_damage 取落地真结果）；关态/桩管线的占位照旧跳过
+	if result_deferred and pipe != null and DamagePipeline.queue_on() \
+			and not tctx.attach_request.is_empty() and not overlap_fallback \
+			and weapon != null and weapon.elemental != null:
+		var lreq: Dictionary = tctx.attach_request
+		var landing := SettleLanding.new()
+		landing.elemental = weapon.elemental
+		landing.add(int(lreq["element"]), float(lreq["value"]),
+			ctx.base_atk * tick_rate * 0.5, 0.0, lreq.get("overrides", {}),
+			SettleLanding.SNAP_FIXED, SettleLanding.HD_FINAL)
+		pipe.set_landing(result, landing)
 	# R223 修轮（评审#2）：顺延占位跳过附着提交——占位 final=0 的 hit_damage 会让
 	# 感电连锁 0 伤空放（R199 D16 复发）；跳过=该跳 gauge 暂停（深载 tier≤2 限定）
 	if not result_deferred and not tctx.attach_request.is_empty() and not overlap_fallback \

@@ -209,6 +209,7 @@ func _blast_secondaries(p_primary: Node2D) -> void:
 	# 护栏（敌侧 fuse_detonate_guard_left 通道）内不二次追加。
 	if blast_radius <= 0.0 or enemy_grid == null or damage_pipeline == null:
 		return
+	var pipe := damage_pipeline as DamagePipeline
 	var det_layers := 0
 	var det_value := 0.0
 	if trait_stack is TraitStack:
@@ -235,7 +236,11 @@ func _blast_secondaries(p_primary: Node2D) -> void:
 		var ctx := _build_damage_ctx(cand)
 		ctx.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
 		ctx.base_atk = splash_base * scale * _fuse_amp_mult(cand)
-		var result: DamageResult = damage_pipeline.call(&"resolve", ctx)
+		var result: DamageResult = null
+		if pipe != null and DamagePipeline.queue_on():
+			result = pipe.resolve(ctx, DamagePipeline.SOURCE_PROJECTILE, false)
+		else:
+			result = damage_pipeline.call(&"resolve", ctx)
 		_apply_result_to(cand, result)
 		if det_layers > 0 and _fuse_mark_left(cand) > 0.0:
 			var guard: Variant = cand.get("fuse_detonate_guard_left")
@@ -249,7 +254,11 @@ func _blast_secondaries(p_primary: Node2D) -> void:
 			actx.source_uid = _det_uid
 			actx.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
 			actx.base_atk = float(panel_snapshot.get("base_atk", 0.0)) * det_value * float(det_layers)
-			var aresult: DamageResult = damage_pipeline.call(&"resolve", actx)
+			var aresult: DamageResult = null
+			if pipe != null and DamagePipeline.queue_on():
+				aresult = pipe.resolve(actx, DamagePipeline.SOURCE_PROJECTILE, false)
+			else:
+				aresult = damage_pipeline.call(&"resolve", actx)
 			_apply_result_to(cand, aresult)
 			_aftershock_aoe(cand, det_value, det_layers)
 
@@ -266,6 +275,7 @@ func _aftershock_aoe(p_center: Node2D, p_det_value: float, p_det_layers: int) ->
 		return
 	var pos := (p_center as Node2D).global_position
 	var atk := float(panel_snapshot.get("base_atk", 0.0)) * p_det_value * float(p_det_layers)
+	var pipe := damage_pipeline as DamagePipeline
 	for cand2 in enemy_grid.query_circle(pos, radius):
 		if cand2 == null or cand2 == p_center or bool(cand2.get("dead")):
 			continue
@@ -273,7 +283,11 @@ func _aftershock_aoe(p_center: Node2D, p_det_value: float, p_det_layers: int) ->
 		actx2.source_uid = _det_uid
 		actx2.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
 		actx2.base_atk = maxf(atk, 0.0)
-		var aresult2: DamageResult = damage_pipeline.call(&"resolve", actx2)
+		var aresult2: DamageResult = null
+		if pipe != null and DamagePipeline.queue_on():
+			aresult2 = pipe.resolve(actx2, DamagePipeline.SOURCE_PROJECTILE, false)
+		else:
+			aresult2 = damage_pipeline.call(&"resolve", actx2)
 		_apply_result_to(cand2, aresult2)
 
 

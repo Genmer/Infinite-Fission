@@ -51,6 +51,9 @@
 class_name ArcSlash
 extends Node2D
 
+# 落地完成记录（无 class_name 文件——preload 作类型；占位结果上的附着补做）
+const SettleLanding := preload("res://scripts/core/damage/settle_landing.gd")
+
 const STYLE_SABER := &"saber"                 # 旋风刀式（缺省）：深弯月弧刃
 const STYLE_GREATSWORD := &"greatsword"       # 阔剑式（w2-melee W13 消费）：宽刃巨剑
 const SABER_TINT := Color(0.35, 0.92, 0.55)           # 青绿（旋风刀身份色，§2.1）
@@ -498,6 +501,7 @@ var _keep_buf: Array[ArcSlash] = []              # R301 A-T9：_tick_children �
 var _elem_pool: Array[int] = []                  # R301 A-T9：宿主元素池缓存（_elem_gen/_elem_owner 为锚）
 var _elem_gen: int = -1
 var _elem_owner: int = 0
+var _reuse_cur: bool = false                     # M2-A1-5：reuse 每次 _judge_arc 算一次存成员
 
 const NULLIFY_QUERY_CAP := 8                  # 深载单次消弹查询结算弹数帽（超帽弹不掷骰
                                               # 不 nullify 不发 EventBus 涟漪——纯披露降载）
@@ -585,6 +589,10 @@ func _judge_arc(p_center: Vector2) -> void:
 	# ≈20 帧 × 池槽驱动）——复制语义保持（结算链内内部缓冲会被再查覆写）
 	if enemy_grid == null or weapon == null:
 		return
+	# M2-A1-5：reuse 每次 _judge_arc 算一次存成员（_slash_hit 逐目标直读）——两条臂产出的
+	# TraitContext 字段值相同，纯性能开关
+	_reuse_cur = ctx_reuse_override != 0 \
+		and (ctx_reuse_override == 1 or (GameConfig.is_mobile() and PerfGovernor.weapon_lod_on()))
 	# R291 峰值刀：深载命中帽减半——命中管线是事件率税（build_damage_context+词条
 	# 派发每命中数百 µs，dt 折算省不掉；vc89 真机 武9µs 占整步 32-43%），帽减半=该
 	# 税按扇内候选溢出程度折半。DPS 披露：溢出时 0~50%（被帽截断目标不入 _struck，
@@ -657,21 +665,17 @@ static func _dup_hit(p_weapon: Node, p_target_uid: int) -> bool:
 func _hit_ctx_acquire() -> TraitContext:
 	# R301 A-T9：上一份词条上下文没被词条留引用（引用计数回到 1）时复位复用；字段全清。
 	# 引用计数须在取局部引用之前判（局部引用自身 +1）。
+	# M2-A1-5：只清 _slash_hit :709-714 不会覆写的 7 项（event/weapon/melee/target/
+	# damage_ctx/host_elements 随后无条件覆写）
 	if _hit_ctx != null and _hit_ctx.get_reference_count() == 1:
 		var tctx: TraitContext = _hit_ctx
-		tctx.event = 0
 		tctx.projectile = null
 		tctx.beam = null
-		tctx.melee = null
-		tctx.weapon = null
-		tctx.target = null
-		tctx.damage_ctx = null
 		tctx.game_delta = 0.0
 		tctx.split_request = {}
 		tctx.attach_request = {}
 		tctx.melee_split_request = {}
 		tctx.attach_requests.clear()
-		tctx.host_elements.clear()
 		return tctx
 	_tctx_news += 1
 	return TraitContext.new()
@@ -698,24 +702,24 @@ func _slash_hit(p_target: Node2D, p_center: Vector2) -> void:
 	# 挥斩结算（武器面板快照展开 → 管线；§4.4 同构时序）
 	var ctx := weapon.build_damage_context(p_target)
 	ctx.base_atk *= atk_mult                     # ⑧ 子斩伤害比（缺省 1.0 恒等）
-	var reuse := ctx_reuse_override != 0 \
-		and (ctx_reuse_override == 1 or (GameConfig.is_mobile() and PerfGovernor.weapon_lod_on()))
-	var tctx: TraitContext = _hit_ctx_acquire() if reuse else TraitContext.new()
-	if reuse:
+	var tctx: TraitContext = _hit_ctx_acquire() if _reuse_cur else TraitContext.new()
+	if _reuse_cur:
 		_hit_ctx = tctx                        # 先占缓冲：本次派发中引用计数 ≥ 2，下次判定自见分晓
 	tctx.event = GameConst.TraitEvent.ON_HIT
 	tctx.weapon = weapon
 	tctx.melee = self
 	tctx.target = p_target
 	tctx.damage_ctx = ctx
-	tctx.host_elements = _host_elements() if reuse else weapon._element_pool()  # ⑦ 宿主元素全集（§6.4 守卫输入；空池=无限制）
-	if weapon.trait_stack != null:
-		for pool in weapon.trait_stack.collect_mult_pools(tctx):
-			ctx.mult_pools.append(pool)
-	if weapon.trait_stack != null:
-		weapon.trait_stack.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
+	tctx.host_elements = _host_elements() if _reuse_cur else weapon._element_pool()  # ⑦ 宿主元素全集（§6.4 守卫输入；空池=无限制）
+	var ts := weapon.trait_stack
+	if ts != null:
+		ctx.mult_pools.append_array(ts.collect_mult_pools(tctx))
+		ts.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
 	var result: DamageResult = null
-	if weapon.damage_pipeline != null:
+	var pipe := weapon.damage_pipeline as DamagePipeline
+	if pipe != null and DamagePipeline.queue_on():
+		result = pipe.resolve(ctx, DamagePipeline.SOURCE_ARC_SLASH, true)
+	elif weapon.damage_pipeline != null:
 		result = weapon.damage_pipeline.call(&"resolve", ctx)
 	# 落血口径双轨（同 weapon_base.settle_aoe 审查修复）：真件 DamagePipeline 九步 9b
 	# 在 resolve 内部已 take_result 落血（_apply_to_target——killed 判定/死亡广播唯一
@@ -725,12 +729,22 @@ func _slash_hit(p_target: Node2D, p_center: Vector2) -> void:
 			and p_target.has_method(&"take_result"):
 		p_target.call(&"take_result", result)
 	# ⑦ 元素附着消费（§6.4，inert）：逐 attach_requests apply_attach（数组空=零行为；
-	# 快照取当跳结算结果——免疫怪拒附着在 apply_attach 内部自带）
+	# 快照取当跳结算结果——免疫怪拒附着在 apply_attach 内部自带）；开态占位改挂落地
+	# 完成（冲刷位补做——快照/终值取落地真结果）
 	if weapon.elemental != null and not tctx.attach_requests.is_empty():
-		for request in tctx.attach_requests:
-			weapon.elemental.call(&"apply_attach", p_target,
-				int(request.get("element", 0)), float(request.get("value", 0.0)),
-				{"snapshot": result.final_value if result != null else 0.0})
+		if result != null and result.deferred_merge and pipe != null \
+				and DamagePipeline.queue_on():
+			var landing := SettleLanding.new()
+			landing.elemental = weapon.elemental
+			for request in tctx.attach_requests:
+				landing.add(int(request.get("element", 0)), float(request.get("value", 0.0)),
+					0.0, 0.0, {}, SettleLanding.SNAP_FINAL, SettleLanding.HD_FINAL)
+			pipe.set_landing(result, landing)
+		else:
+			for request in tctx.attach_requests:
+				weapon.elemental.call(&"apply_attach", p_target,
+					int(request.get("element", 0)), float(request.get("value", 0.0)),
+					{"snapshot": result.final_value if result != null else 0.0})
 	_apply_knockback(p_target, p_center)
 	DebugStats.count(&"arc_slash_hit")
 
@@ -1550,6 +1564,13 @@ static func weapon_icon_tex(p_transcended: bool) -> ImageTexture:
 		TextureFactory._shade(_icon_layers(p_transcended)))
 	_icon_cache[key] = tex
 	return tex
+
+
+static func weapon_icon_store(p_transcended: bool, p_tex: ImageTexture) -> void:
+	# M2-D3：后台线程焙好的图标由 TextureFactory 在主线程经本口落账（_icon_cache 的写者仍是本脚本）；已有同键不覆盖。
+	var key := "t2" if p_transcended else "base"
+	if not _icon_cache.has(key):
+		_icon_cache[key] = p_tex
 
 
 static func _icon_layers(p_transcended: bool) -> Array:

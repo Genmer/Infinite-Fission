@@ -277,6 +277,11 @@ static func weapon_icon_tex(p_transcended: bool) -> ImageTexture:
 	# 二cu 重画（用户「目前的阔剑给灵剑（再细点，发点光即可）」）：刃身 = 旧 W13 阔剑
 	# 宽刃轮廓 ×0.6 宽（细版），银蓝配色 + 外辉光层（发点光——剑光武器读感）；56px 画布
 	# 朝上 -Y 口径不变（化身 +90° 朝向补偿）。质变万剑诀 = 鎏金 + 暖辉。
+	return TextureFactory._render(56, 56, TextureFactory._shade(_icon_layers(p_transcended)))
+
+
+static func _icon_layers(p_transcended: bool) -> Array:
+	# 图标图层装配（M2-D3 抽出：后台焙时取计划口在主线程调它，weapon_icon_tex 同步路径同用）
 	var blue := PopPalette.PLAYER
 	var deep := blue.lerp(PopPalette.OUTLINE, 0.32)
 	var blade := blue.lerp(Color.WHITE, 0.55)              # 银蓝剑身
@@ -322,7 +327,7 @@ static func weapon_icon_tex(p_transcended: bool) -> ImageTexture:
 		layers.append({"sd": TextureFactory._circle_at(Vector2(5.5, 15.0), 1.3),
 			"fill": PopPalette.GOLD, "ow": 0.0})
 	CrystalBladeFactory.note_icon_built(&"W11_spirit_sword")   # R267 c′ 机制标记
-	return TextureFactory._render(56, 56, TextureFactory._shade(layers))
+	return layers
 
 
 # ── 飞剑弹体贴图（projectile_base._VIS_SWORD 消费——static func，勿动共享 TextureFactory） ──

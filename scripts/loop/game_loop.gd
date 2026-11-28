@@ -502,6 +502,13 @@ func diag_counts() -> Dictionary:
 			tinted_cnt += 1
 		tint_groups["%s|%.2f" % [te.sprite_modulate_key(), te.modulate.a]] = true
 	var popup_cnt := int((pools[&"popup"] as ObjectPool).stats()["live"])
+	# M1：结N=真结算差分 − 冲差分（结=入队当步落地 + 白名单直结；_diag_pipe_delta 每次调用
+	# 都推进基线——同一个键的差分只在字典字面量之前取一次存局部变量，settles/settles_flushed
+	# 共用）。M1 窗口读数（队列峰值/来源入落 12 键）拉取即清零。
+	var flushed_now := _diag_pipe_delta("settle_flush")
+	var m1_win: Dictionary = {}
+	if pipeline is DamagePipeline:
+		m1_win = (pipeline as DamagePipeline).diag_window()
 	return {
 		&"enemies": spawner.active.size(),
 		&"projectiles": _projectile_pool.active_projectiles().size(),
@@ -521,12 +528,37 @@ func diag_counts() -> Dictionary:
 		# R223 修轮（评审#4）：顺/冲/弃=结算预算三轴差分（顺=超帽顺延数 / 冲=冲刷真结算数
 		# 含过期强冲 / 弃=诚实丢弃=亡目标+uid复用+超载修剪）——vc 真机判读关键轴：
 		# 结N≈帽×帧率为预期稳态，「顺高冲稳弃低」=刀健康，「弃高」=真实 DPS 损失形态。
-		&"settles": _diag_settles_delta(),
+		&"settles": _diag_settles_delta() - flushed_now,
 		&"settles_deferred": _diag_pipe_delta("settle_deferred"),
-		&"settles_flushed": _diag_pipe_delta("settle_flush"),
+		&"settles_flushed": flushed_now,
 		&"settles_dropped": _diag_pipe_delta("settle_flush_dead")
 			+ _diag_pipe_delta("settle_flush_reuse")
-			+ _diag_pipe_delta("settle_overload_drop"),
+			+ _diag_pipe_delta("settle_overload_drop")
+			+ _diag_pipe_delta("settle_reset_drop"),
+		# R301 M1：队列窗口读数与来源计数（diag_window 拉取即清零——重复拉取得 0 合法）；
+		# _stats 差分键与 _diag_pipe_delta 同通道（关态全 0，既有读数不漂移）
+		&"settles_enqueued": _diag_pipe_delta("settle_enqueued"),
+		&"settles_land_fresh": _diag_pipe_delta("settle_land_fresh"),
+		&"time_gate_stops": _diag_pipe_delta("time_gate_stops"),
+		&"time_gate_stop_entries": _diag_pipe_delta("time_gate_stop_entries"),
+		&"direct_settles": _diag_pipe_delta("direct_settles"),
+		&"queue_peak": int(m1_win.get("queue_peak", 0)),
+		&"delay_peak": int(m1_win.get("delay_peak", 0)),
+		&"flush_us": int(m1_win.get("flush_us", 0)),
+		&"arc_enq": int(m1_win.get("arc_enq", 0)),
+		&"arc_land": int(m1_win.get("arc_land", 0)),
+		&"proj_enq": int(m1_win.get("proj_enq", 0)),
+		&"proj_land": int(m1_win.get("proj_land", 0)),
+		&"burst_enq": int(m1_win.get("burst_enq", 0)),
+		&"burst_land": int(m1_win.get("burst_land", 0)),
+		&"rxn_enq": int(m1_win.get("rxn_enq", 0)),
+		&"rxn_land": int(m1_win.get("rxn_land", 0)),
+		&"field_enq": int(m1_win.get("field_enq", 0)),
+		&"field_land": int(m1_win.get("field_land", 0)),
+		&"other_enq": int(m1_win.get("other_enq", 0)),
+		&"other_land": int(m1_win.get("other_land", 0)),
+		# 队深=采样时刻的队列深度直读（不推进任何差分基线；关态恒 0）
+		&"queue_depth": (pipeline as DamagePipeline).queue_depth() if pipeline is DamagePipeline else 0,
 		# R301 R4：反应N=反应结算数差分（真做一次计一次、顺延的在冲刷时才计——_diag_pipe_delta 每键独立基线）
 		&"settles_reaction": _diag_pipe_delta("reaction_settles"),
 		&"homing_projectiles": _homing_pool.active_projectiles().size() if _homing_pool != null else 0,
@@ -1117,7 +1149,9 @@ func _physics_process(p_raw_delta: float) -> void:
 				# 双计——debug_stats 既有两处段和口径 :375/:485 同款跳过），不入段和µs。
 				if not stage_probe_us.is_empty():
 					for _win_k in stage_probe_us:
-						if _win_k == &"player_mv" or _win_k == &"player_wp":
+						# M1：flush_slot 是 enemy 段的子集键（冲刷位耗时已含在敌段墙钟内）——
+						# 同 移/火 子集键处理，不入段和防双计
+						if _win_k == &"player_mv" or _win_k == &"player_wp" or _win_k == &"flush_slot":
 							continue
 						_stage_win_sum_us += int(stage_probe_us[_win_k])
 					_stage_win_proj_us += int(stage_probe_us.get(&"grid_projectile", 0))
@@ -1236,6 +1270,11 @@ func _physics_process(p_raw_delta: float) -> void:
 					if is_instance_valid(enemy):
 						enemy.tick(gd)
 					eidx -= 1
+			# 冲刷位放 ⑤ 之后：本步落地的击杀能进同一步的 detect_reactions 和 _flush_deaths；桩管线无此方法则跳过
+			if pipeline != null and pipeline.has_method(&"flush_queue"):
+				pipeline.call(&"flush_queue")
+			if stage_probe_enabled and pipeline is DamagePipeline:
+				stage_probe_us[&"flush_slot"] = (pipeline as DamagePipeline).last_flush_us()
 			elemental.tick(gd)
 			elemental.detect_reactions()
 			# E-10 敌间软分离（R256 序2：10Hz 全量单帧尖峰→分片轮转；网格为 ④ 阶段
@@ -1423,7 +1462,8 @@ func _physics_process(p_raw_delta: float) -> void:
 		# 物理帧内执行原被他键独吞 → 物步残差双计；三表同步：debug_stats 物步减项/余值段和）
 		var _seg_sum := 0
 		for key in stage_probe_us:
-			if key != &"player_mv" and key != &"player_wp":
+			# flush_slot 是 enemy 段的子集键（M1 冲刷位），同 移/火 跳过防双计
+			if key != &"player_mv" and key != &"player_wp" and key != &"flush_slot":
 				_seg_sum += int(stage_probe_us[key])
 		var _other_us := maxi(int(Time.get_ticks_usec() - _phys_t0) - _seg_sum, 0)
 		# 修轮#3（评审）：段测量各自取时/写字典开销错位下段和可虚高超全函数——钳 0
@@ -2153,6 +2193,7 @@ func start_run(p_daily_seed: int = -1) -> bool:
 	player.set_difficulty(_difficulty)             # R73 风险回报（经验侧乘区镜像）
 	player.unlocked_slots = GameConst.difficulty_slot_default(_difficulty)   # R183 开局默认 2/3/3
 	elemental.clear_reaction_mults()             # R183 反应乘区局清空（武器全量重建 uid 全换，旧注册作废——根治既有跨局慢性泄漏）
+	elemental.clear_spread_pending()             # M3-T2：反应扩散顺延任务局清空（持上一局敌引用）
 	Meta.set_run_difficulty(_difficulty)           # E11：结算分档记录 + 结晶乘区（二dc 兼难度门武装）
 	player.revives_left += GameConst.difficulty_revives(_difficulty)
 	_grant_random_dual_loadout(_active_daily_seed)   # R186：echo 随机双武装（非 echo 入口清残留行）
@@ -2843,6 +2884,9 @@ static func magnet_absorb_cap_now() -> int:
 	return MAGNET_ABSORB_PER_FRAME
 
 const BOSS_PREWARM_IDLE_S := 3.0              # R215 修：boss 双面预热挂机门（MENU 停留秒阈值）
+const TEX_PREWARM_BAKE_WINDOW := 8            # M2-D3：前瞻窗——开态已提交给后台、尚未落账的项数上限
+const TEX_PREWARM_OP_POLL := 8                # M2-D3：预热队列占位项的 op——队列已空、后台还有在焙项时
+                                              # 留在队首，让 PLAYING 调用点（队列非空才调泵）继续调到落账
 const DescPrewarm := preload("res://scripts/cards/card_desc_prewarm.gd")   # R222 Fix P：折臂纯函数复用
 
 
@@ -3457,27 +3501,71 @@ func _boot_prewarm_textures() -> void:
 	# R225 跳字位图化：伤害数字字形图集逐 cell 入队（R216 碎片星逐项拆粒同款）——
 	# R227 前移队首（见上）；未消化完即开局的局由 ensure_runstart_bake 新局兜底，
 	# ready() 为假 → bitmap 门自动回退 Label 路径（表现不劣化于现状）
+	var boss_jobs: Array = []
 	for i in range(1, 8):
 		# boss1~7 双面（boss 位=波表 TAG_BOSS 注入，registry tags 触不到——显式补）
 		var bk := StringName("boss%d" % i)
-		_tex_prewarm_queue.append({&"op": 0, &"kind": bk, &"angry": false})
-		_tex_prewarm_queue.append({&"op": 0, &"kind": bk, &"angry": true})
+		boss_jobs.append({&"op": 0, &"kind": bk, &"angry": false})
+		boss_jobs.append({&"op": 0, &"kind": bk, &"angry": true})
 	# R252D P3：图鉴域贴图并入本队列（op:7，排 boss 段后——boss 3s 挂机门语义不变，
 	# 门未放行时队列暂停在其首项、图鉴域随后消化；页签点击零首生成，M1 首建上限的
 	# 贴图支撑。每贴图一队列项=拆粒口径，预算名实相符；队列复用不加新通道）
+	# M2-D3 段首优先：所选角色的技能图标与初始武器的图标挪到本段段首（取值口同开局：
+	# Meta.character_id / _starting_weapon_id），消 HUD 开局帧的惰性首焙；只挪位，不重复入队。
+	var lead_char: StringName = Meta.character_id
+	var lead_weapon: StringName = _starting_weapon_id(lead_char)
+	var lead_has_weapon: bool = registry.weapons.has(lead_weapon)
+	var lead_has_char := false
+	for cd_v: Variant in CharacterTable.CHARACTERS:
+		if cd_v.id == lead_char:
+			lead_has_char = true
+	var lead_jobs: Array = []
+	if lead_has_weapon:
+		lead_jobs.append({&"op": 7, &"tex": &"weapon", &"id": lead_weapon})
+	if lead_has_char:
+		lead_jobs.append({&"op": 7, &"tex": &"skill", &"id": lead_char})
+	var domain_jobs: Array = []
+	var bake_on := TextureFactory.bake_enabled()
 	for wid_v: Variant in registry.weapons:
-		_tex_prewarm_queue.append({&"op": 7, &"tex": &"weapon", &"id": wid_v})
-	for cid_v: Variant in CharacterTable.CHARACTERS:
-		_tex_prewarm_queue.append({&"op": 7, &"tex": &"skill", &"id": cid_v.id})
+		if lead_has_weapon and wid_v == lead_weapon:
+			continue
+		domain_jobs.append({&"op": 7, &"tex": &"weapon", &"id": wid_v})
+	if bake_on:
+		# 质变图标（武器升满级那一刻 HUD 换图）：只有后台焙开着才入队，关态队列不变
+		for wid_v: Variant in registry.weapons:
+			if not TextureFactory._plan_weapon_icon(wid_v, true).is_empty():
+				domain_jobs.append({&"op": 7, &"tex": &"weapon_t2", &"id": wid_v})
+	for cd_v: Variant in CharacterTable.CHARACTERS:
+		if lead_has_char and cd_v.id == lead_char:
+			continue
+		domain_jobs.append({&"op": 7, &"tex": &"skill", &"id": cd_v.id})
 	var pools_seen: Dictionary = {}
 	for td_v: Variant in registry.traits:
 		var td_row: TraitData = registry.traits[td_v]
 		if td_row != null and not pools_seen.has(int(td_row.pool)):
 			pools_seen[int(td_row.pool)] = true
-			_tex_prewarm_queue.append({&"op": 7, &"tex": &"type", &"pool": int(td_row.pool)})
-	_tex_prewarm_queue.append({&"op": 7, &"tex": &"gem"})
+			domain_jobs.append({&"op": 7, &"tex": &"type", &"pool": int(td_row.pool)})
+	domain_jobs.append({&"op": 7, &"tex": &"gem"})
 	for fill_v: Variant in PopPalette.ELEMENT_COLORS.values():
-		_tex_prewarm_queue.append({&"op": 7, &"tex": &"ring", &"fill": fill_v})
+		domain_jobs.append({&"op": 7, &"tex": &"ring", &"fill": fill_v})
+	if bake_on:
+		# 后台焙开着：图标项排在常规 kind 之前（两张开局图标在整队最前）。常规段里混着以 boss 开头的 kind、
+		# boss 段有 3 秒挂机门，图标排在它们后面的话进菜单 3 秒内轮不到，开局帧仍会在主线程同步焙。关态顺序不动。
+		var first_kind := 0
+		while first_kind < _tex_prewarm_queue.size() \
+				and int((_tex_prewarm_queue[first_kind] as Dictionary).get(&"op", 0)) != 0:
+			first_kind += 1
+		var kind_jobs: Array = _tex_prewarm_queue.slice(first_kind)     # 常规 kind + 精英皇冠
+		_tex_prewarm_queue.resize(first_kind)
+		_tex_prewarm_queue.append_array(domain_jobs)
+		_tex_prewarm_queue.append_array(kind_jobs)
+		_tex_prewarm_queue.append_array(boss_jobs)
+		for i in range(lead_jobs.size() - 1, -1, -1):
+			_tex_prewarm_queue.push_front(lead_jobs[i])
+	else:
+		_tex_prewarm_queue.append_array(boss_jobs)
+		_tex_prewarm_queue.append_array(lead_jobs)
+		_tex_prewarm_queue.append_array(domain_jobs)
 	DebugStats.count(&"tex_prewarm_kinds", _tex_prewarm_queue.size())
 
 
@@ -3495,7 +3583,24 @@ func _process_tex_prewarm(p_budget_us: int, p_playing: bool = false) -> void:
 	#     「Boss 出场帧」挪到「出场前一波低强度窗」）；未放行**跳过不 break**——
 	#     其后廉价项照常消化（v2 评审①：整队停摆是 v1 处方的确定性破面）；
 	#   · MENU 口径（p_playing=false）原样：dwell 挂机门 break 语义/预算/还账不动。
+	# M2-D3 开态（TextureFactory.bake_enabled()）：可后台焙的 op 改成「取计划 + bake_submit + 出队」，
+	# 像素循环在工作线程，主线程每帧先落账（bake_poll）；在焙数到前瞻窗就 break，项留在队列。
+	# 关态（无头 / override 0）不进这些分支，走原同步路径。
+	var bake_on := TextureFactory.bake_enabled()
+	if bake_on:
+		TextureFactory.bake_poll()
+		var inflight := TextureFactory.bake_inflight()
+		if not _tex_prewarm_queue.is_empty():
+			var top_op := int((_tex_prewarm_queue[0] as Dictionary).get(&"op", 0))
+			if top_op == TEX_PREWARM_OP_POLL:
+				if inflight == 0:
+					_tex_prewarm_queue.remove_at(0)      # 在焙项已全部落账 → 占位项出队
+				elif _tex_prewarm_queue.size() == 1:
+					return                                # 只剩占位项：本帧落完账就结束
 	if _tex_prewarm_queue.is_empty():
+		# 占位项：队列已空而后台还有在焙项——PLAYING 调用点只在队列非空时调泵，留一项保住落账
+		if bake_on and TextureFactory.bake_inflight() > 0:
+			_tex_prewarm_queue.append({&"op": TEX_PREWARM_OP_POLL})
 		return
 	if _tex_prewarm_skip > 0:
 		_tex_prewarm_skip -= 1
@@ -3513,6 +3618,8 @@ func _process_tex_prewarm(p_budget_us: int, p_playing: bool = false) -> void:
 				var jop := int(jt.get(&"op", 0))
 				if jop == 6:
 					continue
+				if jop == TEX_PREWARM_OP_POLL:
+					continue
 				if jop == 0 and String(jt.get(&"kind", &"")).begins_with("boss"):
 					var bfw := int(jt.get(&"wave", -1))
 					if bfw < 0 or wave_director == null \
@@ -3529,6 +3636,27 @@ func _process_tex_prewarm(p_budget_us: int, p_playing: bool = false) -> void:
 				and String(job.get(&"kind", &"")).begins_with("boss") \
 				and _menu_dwell_s < BOSS_PREWARM_IDLE_S:
 			break
+		if bake_on and int(job.get(&"op", 0)) == TEX_PREWARM_OP_POLL:
+			_tex_prewarm_queue.remove_at(pick)           # 占位项（只有 MENU 口径会走到）：出队继续
+			continue
+		if bake_on:
+			# M2-D3 开态：在焙数到前瞻窗 → 停在本项不出队；取计划提交成功 → 出队，主线程不焙。
+			# 计划为空（仍同步焙的 op）→ 落到下面的同步 match
+			var plan := _tex_prewarm_plan(job)
+			if not plan.is_empty():
+				if TextureFactory.bake_inflight_or_cached(String(plan[&"key"])):
+					# 同键已在焙或已落账（队列里的重复项）：出队即可，不在主线程再焙一遍
+					_tex_prewarm_queue.remove_at(pick)
+					continue
+				if TextureFactory.bake_inflight() >= TEX_PREWARM_BAKE_WINDOW:
+					break
+				it0 = Time.get_ticks_usec()
+				if TextureFactory.bake_submit(plan):
+					_tex_prewarm_queue.remove_at(pick)
+					last_us = int(Time.get_ticks_usec() - it0)
+					if Time.get_ticks_usec() - t0 >= p_budget_us:
+						break
+					continue
 		it0 = Time.get_ticks_usec()
 		match int(job.get(&"op", 0)):
 			0:
@@ -3551,6 +3679,8 @@ func _process_tex_prewarm(p_budget_us: int, p_playing: bool = false) -> void:
 				match String(job.get(&"tex", &"")):
 					&"weapon":
 						TextureFactory.weapon_icon(job[&"id"])
+					&"weapon_t2":
+						TextureFactory.weapon_icon_t2(job[&"id"])
 					&"skill":
 						TextureFactory.skill_icon(job[&"id"])
 					&"type":
@@ -3570,6 +3700,33 @@ func _process_tex_prewarm(p_budget_us: int, p_playing: bool = false) -> void:
 		# 根治的设计诚实声明判读源）
 		DebugStats.count(&"tex_prewarm_atom_overruns")
 		_tex_prewarm_skip = DescPrewarm.skip_frames_for(last_us, p_budget_us)
+	if bake_on and _tex_prewarm_queue.is_empty() and TextureFactory.bake_inflight() > 0:
+		_tex_prewarm_queue.append({&"op": TEX_PREWARM_OP_POLL})
+
+
+func _tex_prewarm_plan(p_job: Dictionary) -> Dictionary:
+	# M2-D3：预热队列项 → 贴图计划。只给后台焙的 op（0/2/3/5 与 op:7 的 weapon/weapon_t2/skill/ring）
+	# 出计划，其余（共享域 / 底影 / 字形 cell / type / gem）→ {}，调用方照旧同步焙。
+	match int(p_job.get(&"op", 0)):
+		0:
+			return TextureFactory._plan_enemy_tex(p_job[&"kind"], bool(p_job[&"angry"]))
+		2:
+			return TextureFactory._plan_bead(p_job[&"fill"], int(p_job.get(&"size", 64)),
+				bool(p_job.get(&"hl", true)))
+		3:
+			return TextureFactory._plan_star(44, p_job.get(&"fill", Color.WHITE))
+		5:
+			return TextureFactory._plan_crown()
+		7:
+			match String(p_job.get(&"tex", &"")):
+				&"weapon", &"weapon_t2":
+					return TextureFactory._plan_weapon_icon(p_job[&"id"],
+						String(p_job[&"tex"]) == "weapon_t2")
+				&"skill":
+					return TextureFactory._plan_skill_icon(p_job[&"id"])
+				&"ring":
+					return TextureFactory._plan_ring_tex(p_job[&"fill"], 36, 5.0)
+	return {}
 
 
 func _reorder_tex_prewarm_wave_first() -> void:
@@ -3987,6 +4144,8 @@ func _notification(p_what: int) -> void:
 	# 走 OS 事件可达）。幂等纯评估，零分配
 	if p_what == NOTIFICATION_WM_SIZE_CHANGED:
 		apply_stretch_aspect_clamp()
+	if p_what == NOTIFICATION_EXIT_TREE:
+		TextureFactory.bake_shutdown()           # M2-D3：收后台焙像素的工作线程
 
 
 func apply_stretch_aspect_clamp() -> void:
@@ -4356,6 +4515,7 @@ func continue_run() -> bool:
 	wave_director.difficulty = _difficulty       # R72 继续局保持织入口径
 	player.set_difficulty(_difficulty)             # R73 继续局保持风险回报
 	elemental.clear_reaction_mults()             # R183 反应乘区局清空（恢复流程武器重建 uid 全换，重挂卡自然重注册）
+	elemental.clear_spread_pending()             # M3-T2：反应扩散顺延任务局清空（恢复局同口径）
 	Meta.set_run_difficulty(_difficulty)           # E11：继续局结算分档
 	Meta.set_run_map(current_map_id)
 	var is_daily := bool(data.get("daily", false))

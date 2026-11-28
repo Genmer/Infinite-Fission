@@ -35,6 +35,12 @@ const CA_QUALITY_WINDOW := [1.0, 0.5, 1.0]     # 色差衰减窗口档缩放：�
 const CRIT_STOP_DENSE_WINDOW := 1.0            # CRIT 顿帧密集场判定窗口 s（raw 通道时钟）
 const CRIT_STOP_DENSE_LIMIT := 6               # 窗口内 CRIT 顿帧申请达限 → 自动关（密集场近连续顿帧）
 const CRIT_STOP_DENSE_ENEMY_MIN := 40          # R189c：密集场敌数门（§4.4「敌 >N 自动关」——非密集战顿帧保留）
+const FEEL_VIEW_RECT := Rect2(-64.0, -64.0, 848.0, 1408.0)   # boost 门内的可见判定框（720×1280 各向外扩 64）
+
+static var settings_cache: bool = true         # false = 每次直读 Meta.settings（回退臂）
+var _fx_q_cache: int = 2                       # fx_quality 缓存（setup 读初值，settings_changed 刷新）
+var _shake_on_cache: bool = true               # shake_on 缓存（同上）
+var _settings_cache_ready: bool = false        # 未经 setup 的实例（测试直构）不持缓存，每次直读
 
 var _crit_stop_times: Array[float] = []        # CRIT 顿帧申请时刻滚动窗（raw elapsed；密集场判据）
 
@@ -99,6 +105,8 @@ func setup(p_deps: Dictionary) -> void:
 		merge_window = float(feel_config.hit_stop_merge_ms) / 1000.0
 	shake.setup(max_px, max_rot, decay)
 	_setup_chromatic_rect(p_deps.get("chromatic_host"))
+	_refresh_settings_cache()
+	Meta.settings_changed.connect(_on_setting_changed)      # 缓存只认 set_setting 写口
 	# 事件订阅（仅 Node 派生类可订阅，E-12；本类 extends Node ✓）
 	EventBus.damage_resolved.connect(on_damage_resolved)
 	EventBus.reaction_triggered.connect(on_reaction_triggered)
@@ -114,10 +122,10 @@ static var slim_feel: bool = true               # R301 B-T6 回滚开关（false
 func on_damage_resolved(p_result: DamageResult) -> void:
 	# feel_level 分级入口（0/30/50ms 顿帧 + trauma + 色差；粒子按 CRIT/HIT 优先级）。
 	if PerfGovernor.boost_mode():
-		if not Rect2(-64.0, -64.0, 720.0 + 128.0, 1280.0 + 128.0).has_point(p_result.pos):
+		if not FEEL_VIEW_RECT.has_point(p_result.pos):
 			return
 	# R301 B-T6：fx_quality 一次查表三处共用；低档色差恒 0（CA_QUALITY_INTENSITY[0]）免算
-	var q0 := clampi(int(Meta.settings("fx_quality")), 0, 2) if slim_feel else -1
+	var q0 := _fx_quality_now() if slim_feel else -1
 	# R19 特效质量档位：低=仅暴击粒子 / 中=隔次粒子（高频命中减负——buff 叠多层卡顿主源之一）。
 	# R188 档2：CRIT 顿帧密集场自动关（滚动窗内申请达限即停发——密集场 30ms 顿帧近连续
 	# 拖慢游戏时钟；Boss/精英路径走 on_enemy_killed 直发不经此处，保留不受影响）
@@ -137,7 +145,7 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 		# 色差在门之前已施加不受影响；敌数回落自动恢复）
 		if Enemy.fullload_dim() and not p_result.is_crit:
 			return
-		var q := clampi(int(Meta.settings("fx_quality")), 0, 2) if q0 < 0 else q0
+		var q := _fx_quality_now() if q0 < 0 else q0
 		# R204：mobile 门内高档降中档（命中粒子是每击都出的持续流——怪海×高频
 		# 武器下发射器池软限 64 恒满，与敌状态件同口径减半）
 		if GameConfig.is_mobile():
@@ -159,6 +167,32 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 		if p_result.is_crit:
 			pri = ParticleDirector.PRIORITY_CRIT
 		particles.burst(EMITTER_SCENE_ID, p_result.pos, pri)
+
+
+func _refresh_settings_cache() -> void:
+	_fx_q_cache = clampi(int(Meta.settings("fx_quality")), 0, 2)
+	_shake_on_cache = bool(Meta.settings("shake_on"))
+	_settings_cache_ready = true
+
+
+func _on_setting_changed(p_key: String) -> void:
+	match p_key:
+		"fx_quality":
+			_fx_q_cache = clampi(int(Meta.settings("fx_quality")), 0, 2)
+		"shake_on":
+			_shake_on_cache = bool(Meta.settings("shake_on"))
+
+
+func _fx_quality_now() -> int:
+	if not settings_cache or not _settings_cache_ready:
+		return clampi(int(Meta.settings("fx_quality")), 0, 2)
+	return _fx_q_cache
+
+
+func _shake_on_now() -> bool:
+	if not settings_cache or not _settings_cache_ready:
+		return bool(Meta.settings("shake_on"))
+	return _shake_on_cache
 
 
 func on_boss_death_feel() -> void:
@@ -255,7 +289,7 @@ func add_trauma_for_level(p_level: int) -> void:
 	# 设置页震屏开关（P3）：入口短路——只关震动，顿帧/色差/粒子打击感全保留
 	if shake == null or feel_config == null:
 		return
-	if not bool(Meta.settings("shake_on")):
+	if not _shake_on_now():
 		return
 	var idx := clampi(p_level, 0, feel_config.shake_trauma.size() - 1)
 	shake.add(feel_config.shake_trauma[idx])

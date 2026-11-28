@@ -45,7 +45,8 @@ var _r289_re: RegEx
 var _r301_re: RegEx
 # R301 续迁：行尾再并入包 C 八键段（载/刀窗/砍/跳字N/跳活/排N/绘分/加首——drawcalls 之后、尖峰之前）
 # R301 R4：其后再追加「反应N」（无条件，八键段关着也在）——两段皆可选，空匹配时残段不动
-const R301_TAIL_PATTERN := "^( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?"
+# M2-E2：入队段之后再追加 M2 累计段「累入N … 队深N」（无条件段——可选组，空缺不失配）
+const R301_TAIL_PATTERN := "^( 载\\d+ 刀窗\\d+ 砍\\d+ 跳字N\\d+ 跳活\\d+ 排N\\d+ 绘分[^ ]+ 加首[^ ]+)?( 反应\\d+)?(  入\\d+ 队峰\\d+ 延峰\\d+ 冲µs\\d+ 时间闸停\\d+ 直结\\d+ 弧斩入\\d+落\\d+ 弹入\\d+落\\d+ 迸裂入\\d+落\\d+ 反应入\\d+落\\d+ 力场入\\d+落\\d+ 其他入\\d+落\\d+)?(  累入\\d+ 累落\\d+ 累冲\\d+ 累弃\\d+ 累顺\\d+ 累直结\\d+ 累闸停\\d+ 累超载\\d+ 累派顺\\d+ 累派弃\\d+ 累队峰\\d+ 累延峰\\d+ 累专用落\\d+ 队深\\d+)?"
 
 
 func run(p_tree: SceneTree) -> void:
@@ -248,7 +249,7 @@ func _f_line_format() -> void:
 	var m301 := _r301_re.search(rest_after289)     # R301 八键续段（可选）
 	if m301 != null and m301.get_start() == 0:
 		rest_after289 = rest_after289.substr(m301.get_end())
-	_check("F2 位序：十五键段起点在 渲峰ms 之后；段尾后仅允许 R289 十三键续段 + R293 drawcallsN + R301 八键续段 + 尖峰 标记或行尾",
+	_check("F2 位序：十五键段起点在 渲峰ms 之后；段尾后仅允许 R289 十三键续段 + R293 drawcallsN + R301 八键续段 + M1 行尾新段 + M2 累计段 + 尖峰 标记或行尾",
 		i_peak >= 0 and m.get_start() > i_peak and m289 != null
 			and (rest_after289.is_empty() or rest_after289.begins_with(" 尖峰")),
 		"渲峰ms@%d 段起@%d 段后残='%s' 289残='%s'" % [i_peak, m.get_start(),

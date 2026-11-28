@@ -106,10 +106,6 @@ func _stat(p_key: String) -> int:
 	return int((_gl.pipeline.call(&"stats") as Dictionary).get(p_key, 0))
 
 
-func _fifo_size() -> int:
-	return (_gl.pipeline.get(&"_pending_fifo") as Array).size()
-
-
 # ── ① -4 全弃哨兵 × 反应通道（G3 盲区计数实证） ────────────────────
 
 func _test_1_drop_sentinel_vs_reaction_channel() -> void:
@@ -156,30 +152,28 @@ func _test_2_override_switch_pending_flush() -> void:
 	print("── ② -4 × R223 预算切换边 ──")
 	var e := _spawn_enemy(&"E_QA225_FIFO")
 	var hp0 := e.hp
-	# 前置：override=2 强制帽——3 发提交 2 真结算（预算逐发扣）+ 1 顺延积压
+	# 前置：override=2 开态——3 发全入队（M1 无当步直结）
 	DamagePipeline.settle_budget_override = 2
 	var set0 := _stat("settles")
-	var def0 := _stat("settle_deferred")
 	_gl.pipeline.call(&"begin_frame", 3200)
 	_gl.pipeline.call(&"resolve", _mk_ctx(9201, e, 10.0, 3200))
 	_gl.pipeline.call(&"resolve", _mk_ctx(9202, e, 10.0, 3200))
 	_gl.pipeline.call(&"resolve", _mk_ctx(9203, e, 10.0, 3200))
-	_check("②前置：帽 2 下 2 真结算 + 1 顺延（FIFO=1）",
-		_stat("settles") == set0 + 2 and _stat("settle_deferred") == def0 + 1
-			and _fifo_size() == 1,
-		"settles+%d def+%d fifo=%d" % [_stat("settles") - set0,
-			_stat("settle_deferred") - def0, _fifo_size()])
-	# 切换边：≥0 → -4，begin_frame 触发 _drain_pending_budget——cap=0 走
-	# _flush_all_pending（damage_pipeline.gd:398-403）：残留积压真冲刷而非弃档
+	_check("②前置：开态 3 发全入队（深度 3 · settles 不增）",
+		_stat("settles") == set0 and int(_gl.pipeline.call(&"queue_depth")) == 3,
+		"settles+%d 深度%d" % [_stat("settles") - set0,
+			int(_gl.pipeline.call(&"queue_depth"))])
+	# 切换边：≥0 → -4，冲刷位走门关分支——残留积压真落地而非弃档
 	var flush0 := _stat("settle_flush")
 	DamagePipeline.settle_budget_override = -4
 	_gl.pipeline.call(&"begin_frame", 3201)
-	_check("②切换边实证：-4 不拦既有积压——begin_frame 真冲刷（settles+1 · flush+1 · FIFO 清空）",
-		_stat("settles") == set0 + 3 and _stat("settle_flush") == flush0 + 1
-			and _fifo_size() == 0,
-		"settles+%d flush+%d fifo=%d" % [_stat("settles") - set0,
-			_stat("settle_flush") - flush0, _fifo_size()])
-	_check("②冲刷落血（顺延伤害照常入账）", e.hp <= hp0 - 30.0, "hp=%.1f（期望 ≤%.1f）"
+	_gl.pipeline.call(&"flush_queue")                # 门关冲刷位：既有条目一次性全落
+	_check("②切换边实证：-4 不拦既有积压——冲刷位真落地（settles+3 · flush+3 · 深度 0）",
+		_stat("settles") == set0 + 3 and _stat("settle_flush") == flush0 + 3
+			and int(_gl.pipeline.call(&"queue_depth")) == 0,
+		"settles+%d flush+%d 深度%d" % [_stat("settles") - set0,
+			_stat("settle_flush") - flush0, int(_gl.pipeline.call(&"queue_depth"))])
+	_check("②冲刷落血（落地伤害照常入账）", e.hp <= hp0 - 30.0, "hp=%.1f（期望 ≤%.1f）"
 		% [e.hp, hp0 - 30.0])
 	_gl.pipeline.call(&"end_frame")
 	# 负对照：纯净 -4 帧序无幻影冲刷（探针 -2 前置冲刷帧后 G3 窗口干净的前提）
@@ -190,8 +184,9 @@ func _test_2_override_switch_pending_flush() -> void:
 	_gl.pipeline.call(&"end_frame")
 	_gl.pipeline.call(&"begin_frame", 3301)
 	_gl.pipeline.call(&"end_frame")
-	_check("②负对照：纯净 -4 帧序零冲刷零积压（flush 不增 · FIFO=0）",
-		_stat("settle_flush") == flush1 and _fifo_size() == 0, "")
+	_check("②负对照：纯净 -4 帧序零冲刷零积压（flush 不增 · 深度 0）",
+		_stat("settle_flush") == flush1
+			and int(_gl.pipeline.call(&"queue_depth")) == 0, "")
 	DamagePipeline.settle_budget_override = -1
 
 

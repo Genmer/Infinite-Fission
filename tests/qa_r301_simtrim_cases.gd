@@ -130,6 +130,42 @@ func _check(p_ok: bool, p_name: String, p_detail: String = "") -> void:
 
 # ── 台架 ────────────────────────────────────────────────────────────────────
 
+# ── 局外状态钉「新档」（带绝对参考值的整局 md5 套件用：qa_r301_r4_md5arms / qa_r302_f1_openmd5）──
+# T6E 这类整局驱动的仿真结果跟测试档的局外养成/祝福/图鉴/成就/设置走，而测试档各套件共用、
+# 会被改写落盘——不钉的话 md5 参考值随之前跑过哪些套件而变。
+const META_PIN: Array[String] = [
+	"codex_kills", "codex_first_met", "codex_weapons", "codex_traits", "codex_relics", "reaction_seen",
+	"boost_intro_seen", "achievements_done", "records", "maps_cleared", "map_records", "daily_records",
+	"crystals", "stardust", "stardust_total", "upgrades", "character_id", "unlocked_characters",
+	"custom_weapon_id", "blessing_trait_id",
+]
+
+
+func meta_pin_defaults() -> Dictionary:
+	# 开局前调用：只在内存里换成新档默认值（设置表清空 = 逐键回退默认表），返回备份给 meta_restore
+	var fresh: Node = (load("res://scripts/meta/meta_manager.gd") as GDScript).new()
+	var backup: Dictionary = {"_settings": Meta._settings.duplicate(true)}
+	for key in META_PIN:
+		var cur: Variant = Meta.get(key)
+		if cur is Dictionary:
+			backup[key] = (cur as Dictionary).duplicate(true)
+		else:
+			backup[key] = cur
+		Meta.set(key, fresh.get(key))
+	fresh.free()
+	Meta._settings = {}
+	Meta._persist_dirty = false
+	return backup
+
+
+func meta_restore(p_backup: Dictionary) -> void:
+	# 收尾：整份还原后落盘一次，盘档回到进套件前的样子（驱动期间台架会写盘，写即存）
+	for key in META_PIN:
+		Meta.set(key, p_backup[key])
+	Meta._settings = p_backup["_settings"]
+	Meta._save()
+
+
 func _boot() -> void:
 	var main: Node = load(MAIN_SCENE).instantiate()
 	tree.root.add_child(main)

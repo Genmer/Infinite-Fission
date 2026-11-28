@@ -11,6 +11,9 @@
 class_name ProjectileBase
 extends Node2D
 
+# 落地完成记录（无 class_name 文件——preload 作类型；占位结果上的附着补做）
+const SettleLanding := preload("res://scripts/core/damage/settle_landing.gd")
+
 var uid: int = 0                              # GameConst.next_uid()
 # R285 T1：弹运行序号（spawn 递增、单调不清——_reset_state 不复位的刻意例外）。
 # 冲刷序守卫真源：命中对落缓冲时记录落对时刻的 serial，冲刷时 serial≠现值=该节点已
@@ -59,6 +62,8 @@ static var trail_halffreq_override: int = -1
 # 面 + 默认零短路；弹 tick 早退=纯注入态，产品默认逐位现状；计数仅供台架断言）
 static var shortcircuit_tick: bool = false
 static var tick_skip_count: int = 0
+# 载体弹直结开关（成对测量用，只在 queue_on() 为真的分支里读）：0 = 载体弹也入队
+static var kill_blast_direct: int = 1
 var generation: int = 0                       # 分裂代数（≤3，E-01）
 var hitbox_radius: float = 6.0
 var element: int = GameConst.Element.KIN
@@ -95,6 +100,9 @@ var _panel_add_entries: Array = []            # add_entries 引用持有（不�
 # ctx.crit_chance 置 1.0——纯面板 crit 闸会静默丢该交互）|| (TH_CRIT_SHARD 声明且
 # 弹冻结面板 crit_rate ≥ 阈值)。
 var _crit_shard_armed: bool = false
+# 载体弹标记（词条栈挂 MEC_KILL_BLAST）：死亡新星在 ON_EXPIRE 回收派发时同步读
+# killed_target（trait_effect_mech.gd:30），顺延占位拿不到当步击杀 → 这类弹直结。
+var _kill_blast_armed: bool = false
 # R220 刀9：敌弹内联快路径缓存——team==1 且全判据过（见 spawn 期赋值处清单）时
 # game_loop._tick_one_pool 分流走 _tick_fast；_fast_radius = effective_radius() spawn
 # 快照（敌弹无词条通道 → size_mult 生命周期内不变）。
@@ -128,6 +136,11 @@ var _hit_uids: Dictionary = {}
 # 前提=分析 AC-3：全仓唯一跨帧持有者 pending 已同步袋化解除；词条 handle 九族全部
 # 派发期内只读；嵌套 resolve（hit_burst/crit_shard/size nova）自建新 ctx 不碰 scratch。
 var _ctx_scratch: DamageContext = null
+# M2-A1-6：命中链每次成本——weakref 惰性建一次（弹对象池复用身份不变，消费点只调 get_ref）；
+# _prepare_hit_traits 载荷字典复用（每次命中改两键，_build_trait_ctx 只读不留引用）
+var _self_weak: WeakRef = null
+var _hit_extra: Dictionary = {}
+static var hit_ctx_flat_override: int = -1    # -1 复用臂平写 22 项 / 0 = _reset_ctx_scratch 回退臂
 var enemy_grid: SpaceGrid = null              # 注入（碰撞查询）
 var pool: ProjectilePool = null               # 注入（回收归属）
 # 包 3 收口：ElementalSystem 真件类型收紧（§4.4 ⑤ 附着通道）
@@ -324,6 +337,7 @@ func spawn(p_params: Dictionary) -> void:
 			if not crit_th.is_empty() \
 					and _panel_crit_rate >= float(crit_th.get("threshold", 0.6)):
 				_crit_shard_armed = true
+	_kill_blast_armed = _stack_has_trait_id(&"MEC_KILL_BLAST")
 	# R220 刀9：敌弹快路径判据（spawn 期一次；false 回落慢路径保语义）。逐条=敌弹
 	# spawn 点（enemy.gd:1006-1014 / :1581-1587）参数域已核实的 no-op 项：
 	#   bounces==0（edge bounce 双调无分支命中）/ 非 boomerang（回旋运动不可达）/
@@ -975,7 +989,14 @@ func _submit_hit(p_target: Node2D) -> void:
 	# 包 3 收口（§4.4 ②）：TraitStack 真件乘区预聚合 + 目标易伤乘区注入（A2 §1.8）
 	var tctx := _prepare_hit_traits(ctx, p_target)
 	var result: DamageResult = null
-	if damage_pipeline != null and damage_pipeline.has_method(&"resolve"):
+	var pipe := damage_pipeline as DamagePipeline
+	if pipe != null and DamagePipeline.queue_on():
+		if _kill_blast_armed and kill_blast_direct == 1:
+			result = pipe.resolve_direct(ctx, DamagePipeline.SOURCE_PROJECTILE)
+			DebugStats.count(&"proj_direct_hit")
+		else:
+			result = pipe.resolve(ctx, DamagePipeline.SOURCE_PROJECTILE, false)
+	elif damage_pipeline != null and damage_pipeline.has_method(&"resolve"):
 		result = damage_pipeline.call(&"resolve", ctx)
 	else:
 		result = DamageResult.new()          # 无管线防御：零伤害直通（集成期注入后不可达）
@@ -988,8 +1009,9 @@ func _prepare_hit_traits(p_ctx: DamageContext, p_target: Node2D) -> TraitContext
 	# 包 3 收口（§4.4 ②③）：乘区预聚合（collect_mult_pools 条件自评注入 mult_pools）
 	# + 易伤乘区（vuln 池）+ ON_HIT 派发（TraitStack 真件通道 / 直挂数组兼容通道）
 	# + 集成包 B.2：遗物命中时点独立乘区（经 weapon_ref 的 RelicHandler 通道）
-	var tctx := _build_trait_ctx(GameConst.TraitEvent.ON_HIT,
-		{"target": p_target, "damage_ctx": p_ctx})
+	_hit_extra["target"] = p_target
+	_hit_extra["damage_ctx"] = p_ctx
+	var tctx := _build_trait_ctx(GameConst.TraitEvent.ON_HIT, _hit_extra)
 	inject_hit_relic_pools(p_ctx, p_target, weapon_ref)
 	if trait_stack is TraitStack:
 		for pool in (trait_stack as TraitStack).collect_mult_pools(tctx):
@@ -1023,6 +1045,16 @@ func _stack_has_effect(p_effect_id: StringName) -> bool:
 		for tb in (trait_stack as TraitStack).traits:
 			var td: Variant = tb.get("data")
 			if td != null and StringName(str(td.get("effect_id"))) == p_effect_id:
+				return true
+	return false
+
+
+func _stack_has_trait_id(p_id: StringName) -> bool:
+	# 运行时栈是否已挂指定 id 的词条卡（MEC_KILL_BLAST 载体弹判定——tb.data.id 直读，
+	# 同 homing_projectile MEC_FUSE_DETONATE 扫描先例；spawn 期算一次）。
+	if trait_stack is TraitStack:
+		for tb in (trait_stack as TraitStack).traits:
+			if tb.data != null and tb.data.id == p_id:
 				return true
 	return false
 
@@ -1070,14 +1102,26 @@ func _build_damage_ctx(p_target: Node2D) -> DamageContext:
 	if DamagePipeline.CTX_REUSE:
 		if _ctx_scratch == null:
 			_ctx_scratch = DamageContext.new()
-		_reset_ctx_scratch()
 		ctx = _ctx_scratch
+		if hit_ctx_flat_override != 0:
+			# M2-A1-6 平写臂：rng_stream_id/target_resist 与三池无 build 侧必写口
+			#（target_resist 仅在 Enemy/有 get_resist 时覆写），在此兜住跨命中残留
+			#（_reset_ctx_scratch 留给回退臂）——其余 18 项随后逐一覆写
+			ctx.rng_stream_id = 0
+			ctx.target_resist = 0.0
+			ctx.add_entries.clear()
+			ctx.mult_pools.clear()
+			ctx.local_pools.clear()
+		else:
+			_reset_ctx_scratch()
 	else:
 		ctx = DamageContext.make()
 	ctx.source_uid = uid
 	ctx.target_uid = int(p_target.get("uid"))
 	ctx.target = p_target
-	ctx.kill_backlink = weakref(self)          # R223 修轮：预算顺延冲刷击杀时回填
+	if _self_weak == null:
+		_self_weak = weakref(self)
+	ctx.kill_backlink = _self_weak             # R223 修轮：预算顺延冲刷击杀时回填
 	                                             # killed_target（死亡新星消费面）——弹侧
 	                                             # ctx 构建唯一口，Homing 经 super 同链
 	ctx.frame_stamp = GameConfig.frame_stamp
@@ -1197,6 +1241,14 @@ func _apply_elemental(p_target: Node2D, p_result: DamageResult, p_tctx: TraitCon
 	# 连锁 _shock_chain(0)（0 伤空放闪电=R199 D16 已修问题的深载条件性复发）；跳过=
 	# 该跳 gauge 暂停（深载 tier≤2 限定、体感为附着节奏略缓，无空放特效）
 	if p_result != null and p_result.deferred_merge:
+		# 开态占位：附着改挂落地完成（冲刷位补做）；关态/桩管线拿不到占位，保持直接跳过
+		var has_landing := (element != GameConst.Element.KIN and attach_value > 0.0) \
+			or (p_tctx != null and (not p_tctx.attach_requests.is_empty()
+				or not p_tctx.attach_request.is_empty()))
+		var pipe := damage_pipeline as DamagePipeline
+		if pipe != null and DamagePipeline.queue_on() and elemental != null \
+				and p_target != null and has_landing:
+			_register_landing(p_result, p_target, p_tctx)
 		return
 	if elemental == null or p_target == null:
 		return
@@ -1228,6 +1280,34 @@ func _apply_elemental(p_target: Node2D, p_result: DamageResult, p_tctx: TraitCon
 				"hit_damage": hit_damage,
 				"overrides": request.get("overrides", {}),
 			})
+
+
+func _register_landing(p_ph: DamageResult, p_target: Node2D, p_tctx: TraitContext) -> void:
+	# 占位结果的落地完成登记：请求判据与 _apply_elemental 同分支（载荷一条 +
+	# attach_requests 数组逐条或 attach_request 单槽）；快照/终值取落地真结果
+	#（SNAP_PANEL/HD_FINAL——对齐真结果原样提交的口径）。
+	if p_ph == null:
+		return
+	var landing := SettleLanding.new()
+	landing.elemental = elemental
+	if element != GameConst.Element.KIN and attach_value > 0.0:
+		landing.add(element, attach_value, 0.0, 0.0, {},
+			SettleLanding.SNAP_PANEL, SettleLanding.HD_FINAL)
+	if p_tctx != null and not p_tctx.attach_requests.is_empty():
+		for request in p_tctx.attach_requests:
+			landing.add(int(request.get("element", GameConst.Element.KIN)),
+				float(request.get("value", 0.0)), 0.0, 0.0,
+				request.get("overrides", {}),
+				SettleLanding.SNAP_PANEL, SettleLanding.HD_FINAL)
+	elif p_tctx != null and not p_tctx.attach_request.is_empty():
+		var request: Dictionary = p_tctx.attach_request
+		landing.add(int(request.get("element", GameConst.Element.KIN)),
+			float(request.get("value", 0.0)), 0.0, 0.0,
+			request.get("overrides", {}),
+			SettleLanding.SNAP_PANEL, SettleLanding.HD_FINAL)
+	if not landing.requests.is_empty() and p_ph.deferred_merge \
+			and damage_pipeline is DamagePipeline:
+		(damage_pipeline as DamagePipeline).set_landing(p_ph, landing)
 
 
 func _apply_result_to(p_target: Node2D, p_result: DamageResult) -> void:
@@ -1703,6 +1783,7 @@ func _reset_state() -> void:
 	_panel_crit_mult = 2.0
 	_panel_add_entries = []
 	_crit_shard_armed = false
+	_kill_blast_armed = false
 	_fast_path = false
 	_fast_radius = 0.0
 	_pfast = false                               # R231 刀B：玩家弹快路径缓存随归还清零（池复用防串弹；spawn 期重算）

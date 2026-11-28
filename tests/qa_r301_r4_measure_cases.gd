@@ -177,9 +177,24 @@ func _t1_accessor() -> void:
 	var d_flh := int(pull.get(&"settles_flushed", -1))
 	var d_drn := int(pull.get(&"settles_dropped", -1))
 	var d_set := int(pull.get(&"settles", -1))
-	_check("T1-d 读口调用 5 次后差分不被消费（顺2 冲1 弃1 结2）",
-		d_def == 2 and d_flh == 1 and d_drn == 1 and d_set == 2,
-		"顺%d 冲%d 弃%d 结%d" % [d_def, d_flh, d_drn, d_set])
+	var d_enq := int(pull.get(&"settles_enqueued", -1))
+	_check("T1-d 读口调用 5 次后差分不被消费（M1：入3 全入队、测试不调 flush_queue 不落地→顺3 冲0 弃0 结0）",
+		d_enq == 3 and d_def == 3 and d_flh == 0 and d_drn == 0 and d_set == 0,
+		"入%d 顺%d 冲%d 弃%d 结%d" % [d_enq, d_def, d_flh, d_drn, d_set])
+	for i in 5:
+		_gl.diag_live_projectiles()
+	pipe.flush_queue()                                      # 显式冲刷位：落地帽 N=1 只落地队头 1 条（en_h）
+	for i in 5:
+		_gl.diag_live_projectiles()
+	pull = _gl.diag_counts()
+	d_def = int(pull.get(&"settles_deferred", -1))
+	d_flh = int(pull.get(&"settles_flushed", -1))
+	d_drn = int(pull.get(&"settles_dropped", -1))
+	d_set = int(pull.get(&"settles", -1))
+	_check("T1-d2 显式冲刷落地口径（冲1、结不含冲→结0；顺不重复计；余 2 条在队）",
+		d_def == 0 and d_flh == 1 and d_drn == 0 and d_set == 0
+			and pipe.queue_depth() == 2,
+		"顺+%d 冲%d 弃%d 结%d 深度%d" % [d_def, d_flh, d_drn, d_set, pipe.queue_depth()])
 	DamagePipeline.settle_budget_override = -1
 	_field_clear()
 	var pool := _gl._projectile_pool
@@ -217,14 +232,15 @@ func _u2_reaction_key() -> void:
 	rx.compile(" 反应(\\d+)")
 	var hits := rx.search_all(line)
 	var i_top := line.rfind(" 加首")
-	_check("U2-d 行尾 反应2 恰一处（ 加首 段之后）",
-		hits.size() == 1 and hits[0].get_string(1) == "2" and line.ends_with(" 反应2")
-			and i_top >= 0 and i_top < hits[0].get_start(),
+	_check("U2-d 反应2 恰一处（ 加首 段之后、后随 M1 行尾新段 入）",
+		hits.size() == 1 and hits[0].get_string(1) == "2"
+			and i_top >= 0 and i_top < hits[0].get_start()
+			and line.substr(hits[0].get_end()).begins_with("  入"),   # 入 段自带前导空格，拼接后再多一个
 		line.substr(maxi(line.find(" 结"), 0)).left(48))
 	_check("U2-e 既有子串 顺N 冲N 弃N 帽N 位图N 位序不变（反应N 只在其后）",
 		_has_order(line, ["顺", "冲", "弃", "帽", "位图", "加首"])
 			and i_top >= 0 and line.rfind(" 反应") > i_top, "")
-	_check("U2-f 下一行行尾 反应0", _diag_line().ends_with(" 反应0"), "")
+	_check("U2-f 下一行 反应0 且后随 M1 行尾新段", _diag_line().contains(" 反应0  入"), "")
 	_field_clear()
 
 

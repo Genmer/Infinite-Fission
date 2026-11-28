@@ -2,17 +2,19 @@
 # R232 刀1b 用例体（入口 test_r232_ctx_reuse.gd 运行时 load）。覆盖矩阵：
 # ① 开关契约（CTX_REUSE 在场+默认 true）；
 # ② 二次构建全字段重置（22 字段生命周期矩阵——AC-3 无持有回归同面）；
-# ③ 顺延袋快照（R1 别名污染核心断言：源池改写不漂移冲刷伤害 + 袋 dict 非别名）；
-# ④ 袋键完备（AC-6 23 键=17 值字段+簿记 last_frame+5 同构字段）；
-# ⑤ frame_stamp（首顺延帧）/last_frame（最近合并帧）双字段语义 + 冲刷幂等键位保真；
-# ⑥ kill_backlink 经袋冲刷回填 killed_target；
+# ③ 入队快照（R1 别名污染核心断言的 M1 拷入路径版：源池改写不漂移落地伤害 + 队内
+#    ctx 池 dict 非别名）；
+# ④ 已随 M1 作废删除（袋 23 键——M1 条目不走袋，拷入 22 字段完备由 qa_r301_m1_queue
+#    Q16 锁定）；
+# ⑤ 入队帧（enq_frame）语义 + 同对异帧不再合并 + 落地幂等键帧号保真；
+# ⑥ kill_backlink 经冲刷位落地回填 killed_target；
 # ⑦ add_entries 复用不串弹（双弹交替构建）；
-# ⑧ 回退路径（CTX_REUSE=false 存 ctx 原路径）；
+# ⑧ 回退开关与 M1 入队形状（CTX_REUSE=false 不改变入队拷贝路径）；
 # ⑨ ON_HIT 派发后 scratch 无持有（词条桩探测降级面——分析 AC-3 九族只读复核回归）。
 extends RefCounted
 
 const MAIN_SCENE := "res://scenes/main.tscn"
-const EXPECTED_TOTAL := 27               # 套件总项数断言（R231 假绿教训）
+const EXPECTED_TOTAL := 25               # 套件总项数断言（R231 假绿教训；M1 迁移后 ④ 删 ⑤ 改 4→3）
 
 var tree: SceneTree
 var _pass: int = 0
@@ -34,7 +36,6 @@ func run(p_tree: SceneTree) -> void:
 	_test_1_switch_contract()
 	_test_2_reset_matrix()
 	_test_3_bag_snapshot_r1()
-	_test_4_bag_keys()
 	_test_5_dual_frame_fields()
 	_test_6_kill_backlink_via_bag()
 	_test_7_add_entries_no_cross()
@@ -133,9 +134,31 @@ func _mk_pool(p_pool_id: StringName, p_contrib: float, p_cap: float) -> Dictiona
 		"cap_pool": p_cap, "priority": 0}
 
 
-func _pending_e(p_key: int) -> Dictionary:
-	var pair: Dictionary = _gl.pipeline.get(&"_pending_pair")
-	return pair.get(p_key, {})
+func _queued_ctx(p_src: int) -> DamageContext:
+	# M1：读 _q_ring 持有的拷入 ctx（首条 source_uid 匹配）
+	var ring: Array = _gl.pipeline.get(&"_q_ring")
+	var head := int(_gl.pipeline.get(&"_q_head"))
+	var size := int(_gl.pipeline.get(&"_q_size"))
+	for i in size:
+		var e: Object = ring[(head + i) % ring.size()] as Object
+		var c: DamageContext = e.get(&"ctx") as DamageContext
+		if c != null and int(c.get(&"source_uid")) == p_src:
+			return c
+	return null
+
+
+func _enq_frames_of(p_src: int) -> Array[int]:
+	# M1：按源 uid 收集队列条目的入队帧（同源多=独立条目直证）
+	var ring: Array = _gl.pipeline.get(&"_q_ring")
+	var head := int(_gl.pipeline.get(&"_q_head"))
+	var size := int(_gl.pipeline.get(&"_q_size"))
+	var out: Array[int] = []
+	for i in size:
+		var e: Object = ring[(head + i) % ring.size()] as Object
+		var c: DamageContext = e.get(&"ctx") as DamageContext
+		if c != null and int(c.get(&"source_uid")) == p_src:
+			out.append(int(e.get(&"enq_frame")))
+	return out
 
 
 # ── ① 开关契约 ────────────────────────────────────────────────────
@@ -199,78 +222,42 @@ func _test_2_reset_matrix() -> void:
 # ── ③ 顺延袋快照（R1 核心断言） ───────────────────────────────────
 
 func _test_3_bag_snapshot_r1() -> void:
-	print("── ③ 顺延袋快照（源池改写不漂移冲刷伤害） ──")
+	print("── ③ 入队快照（源池改写不漂移落地伤害） ──")
 	var proj := _mk_proj(100.0)
 	var e := _spawn_enemy(&"E_R232_R1", 1.0e9)
 	var hp0 := e.hp
 	DamagePipeline.settle_budget_override = 1
 	_gl.pipeline.call(&"begin_frame", 3300)
-	_resolve(_mk_ctx(proj, 8801, e, 100.0, 3300))     # 耗尽预算
+	_resolve(_mk_ctx(proj, 8801, e, 100.0, 3300))     # 开态入队
 	var ctx := proj._build_damage_ctx(e)              # scratch ctx（含 kill_backlink）
 	ctx.source_uid = 8802
 	ctx.frame_stamp = 3300
 	ctx.mult_pools.append(_mk_pool(&"snap_pool", 1.0, 2.0))   # M=2.0 → final=200
 	var ph := _resolve(ctx)
-	var pair: Dictionary = _gl.pipeline.get(&"_pending_pair")
-	var bag: Dictionary = {}
-	for k in pair:
-		bag = pair[k].get("bag", {})
-	_check("③顺延占位（deferred_merge）且袋在队", ph != null and ph.deferred_merge
-		and not bag.is_empty(), "")
-	# 模拟刀1c 缓存改写：入袋后改写源 ctx 的池 dict——袋必须持快照
+	var qc := _queued_ctx(8802)
+	_check("③入队占位（deferred_merge）且拷入 ctx 在队", ph != null and ph.deferred_merge
+		and qc != null, "")
+	# 模拟刀1c 缓存改写：入队后改写源 ctx 的池 dict——队内拷贝必须持快照
 	ctx.mult_pools[0]["contrib"] = 9.9
 	ctx.mult_pools[0]["cap_pool"] = 9.9
-	_check("③袋内池=顺延时快照（contrib=1.0 非 9.9）且非别名（dict 实例不同）",
-		float(bag["mult_pools"][0]["contrib"]) == 1.0
-			and not (bag["mult_pools"][0] == ctx.mult_pools[0]),
-		"bag=%s" % str(bag["mult_pools"][0]))
+	_check("③队内池=入队时快照（contrib=1.0 非 9.9）且非别名（dict 实例不同）",
+		float(qc.mult_pools[0]["contrib"]) == 1.0
+			and not (qc.mult_pools[0] == ctx.mult_pools[0]),
+		"q=%s" % str(qc.mult_pools[0]))
+	_gl.pipeline.call(&"flush_queue")                 # 冲刷位：落地帽 1 → 8801 落地（首结 100）
 	_gl.pipeline.call(&"end_frame")
-	_gl.pipeline.call(&"begin_frame", 3301)           # 冲刷：base 100 × M2.0 = 200
-	_check("③冲刷伤害按快照值落账（首结 100 + 冲刷 200 = hp0−300——污染值 9.9 会被 cap 钳为 M3.0=300 即红）",
+	_gl.pipeline.call(&"begin_frame", 3301)           # 冲刷位：base 100 × M2.0 = 200
+	_gl.pipeline.call(&"flush_queue")
+	_check("③落地伤害按快照值落账（首结 100 + 落地 200 = hp0−300——污染值 9.9 会被 cap 钳为 M3.0=300 即红）",
 		absf(e.hp - (hp0 - 300.0)) < 0.001, "hp=%.1f（期望 %.1f）" % [e.hp, hp0 - 300.0])
 	_gl.pipeline.call(&"end_frame")
 	DamagePipeline.settle_budget_override = -1
 
 
-# ── ④ 袋键完备（AC-6） ───────────────────────────────────────────
-
-func _test_4_bag_keys() -> void:
-	print("── ④ 袋键完备（AC-6 23 键） ──")
-	var proj := _mk_proj(100.0)
-	var e := _spawn_enemy(&"E_R232_K")
-	DamagePipeline.settle_budget_override = 1
-	_gl.pipeline.call(&"begin_frame", 3400)
-	_resolve(_mk_ctx(proj, 8811, e, 100.0, 3400))
-	var ctx := proj._build_damage_ctx(e)
-	ctx.source_uid = 8812
-	ctx.frame_stamp = 3400
-	ctx.base_atk = 50.0
-	_resolve(ctx)
-	var bag: Dictionary = {}
-	for k2 in (_gl.pipeline.get(&"_pending_pair") as Dictionary):
-		bag = (_gl.pipeline.get(&"_pending_pair") as Dictionary)[k2].get("bag", {})
-	var want := ["source_uid", "target_uid", "target", "frame_stamp", "last_frame",
-		"rng_stream_id", "base_atk", "flat_bonus", "crit_chance", "crit_mult",
-		"element", "hit_flags", "target_resist", "pos", "kill_backlink",
-		"bounce_count", "pierce_index", "generation", "is_first_hit_of_wave",
-		"player_hp_pct", "add_entries", "mult_pools", "local_pools"]
-	var missing: Array[String] = []
-	for k in want:
-		if not bag.has(k):
-			missing.append(k)
-	_check("④袋 23 键齐备（17 值字段+last_frame+5 同构可裁字段全量入袋）",
-		missing.is_empty() and bag.size() == 23,
-		"缺=%s 实=%d" % [str(missing), bag.size()])
-	_gl.pipeline.call(&"end_frame")
-	_gl.pipeline.call(&"begin_frame", 3401)           # 冲刷清队
-	_gl.pipeline.call(&"end_frame")
-	DamagePipeline.settle_budget_override = -1
-
-
-# ── ⑤ 双帧字段语义 ────────────────────────────────────────────────
+# ── ⑤ 入队帧语义 + 无同对合并 ──────────────────────────────────────
 
 func _test_5_dual_frame_fields() -> void:
-	print("── ⑤ frame_stamp（首顺延）/last_frame（最近合并）双字段 ──")
+	print("── ⑤ 入队帧（enq_frame）语义 + 同对异帧不再合并 ──")
 	var proj := _mk_proj(100.0)
 	var e := _spawn_enemy(&"E_R232_F", 1.0e9)
 	DamagePipeline.settle_budget_override = 1
@@ -279,59 +266,41 @@ func _test_5_dual_frame_fields() -> void:
 	var ctx := proj._build_damage_ctx(e)
 	ctx.source_uid = 8822
 	ctx.frame_stamp = 3500
-	_resolve(ctx)                                     # 首顺延（frame_stamp=3500）
-	var ctx2 := proj._build_damage_ctx(e)             # （同帧内不 begin_frame——
-	ctx2.source_uid = 8823                            #   预算已尽，冲刷不发生）
+	_resolve(ctx)                                     # 入队帧 3500
+	var ctx2 := proj._build_damage_ctx(e)
+	ctx2.source_uid = 8823
 	ctx2.frame_stamp = 3502
-	_resolve(ctx2)                                    # 新对顺延
+	_resolve(ctx2)                                    # 入队帧 3502
 	var ctx3 := proj._build_damage_ctx(e)
 	ctx3.source_uid = 8823
-	ctx3.frame_stamp = 3504                           # 同对异帧 → 合并路径
+	ctx3.frame_stamp = 3504                           # 同对异帧——M1 不合并，独立条目
 	_resolve(ctx3)
-	var bag: Dictionary = {}
-	var e_frame := -1
-	for k in (_gl.pipeline.get(&"_pending_pair") as Dictionary):
-		var ent: Dictionary = (_gl.pipeline.get(&"_pending_pair") as Dictionary)[k]
-		var b: Dictionary = ent.get("bag", {})
-		if not b.is_empty() and int(b["source_uid"]) == 8823:
-			bag = b
-			e_frame = int(ent["frame"])
-	_check("⑤首顺延帧=3500 语义在位（对 8822 键）", _frame_stamp_of(8822) == 3500,
-		"fs=%d" % _frame_stamp_of(8822))
-	_check("⑤合并帧刷新（bag.last_frame=3504 · e.frame=3504——过期强冲判定源）",
-		int(bag.get("last_frame", -1)) == 3504 and e_frame == 3504,
-		"last=%s e=%d" % [str(bag.get("last_frame")), e_frame])
-	_check("⑤袋 frame_stamp 保持首顺延帧 3502（幂等键位 bit 级保真）",
-		int(bag.get("frame_stamp", -1)) == 3502, "fs=%s" % str(bag.get("frame_stamp")))
+	var f22 := _enq_frames_of(8822)
+	var f23 := _enq_frames_of(8823)
+	_check("⑤入队帧=ctx 帧号（8822 键 enq_frame=3500）",
+		f22.size() == 1 and int(f22[0]) == 3500, "fs=%s" % str(f22))
+	_check("⑤同对异帧不再合并（8823 两独立条目 · enq_frame 3502/3504）",
+		f23.size() == 2 and f23.has(3502) and f23.has(3504), "fs=%s" % str(f23))
+	_gl.pipeline.call(&"flush_queue")                 # 冲刷位：落地帽 1 → 8821 当步落地
 	_gl.pipeline.call(&"end_frame")
-	_gl.pipeline.call(&"begin_frame", 3505)           # 全冲刷（8822 键随重建写回本帧缓存）
-	# 幂等缓存键位=首顺延帧：同帧内 (src=8822,tgt,3500) 键再发 → 折返缓存（dupe+1）
+	_gl.pipeline.call(&"begin_frame", 3505)           # 冲刷位逐条落地（幂等缓存按入队帧键位）
+	_gl.pipeline.call(&"flush_queue")                 # 8822 落地
+	_gl.pipeline.call(&"flush_queue")                 # 8823@3502 落地
+	_gl.pipeline.call(&"flush_queue")                 # 8823@3504 落地
+	# 幂等缓存键位=入队帧：同键 (src=8822,tgt,3500) 再发 → 折返缓存（dupe+1）
 	var dupe0 := _stat("dropped_dupe")
 	_resolve(_mk_ctx(proj, 8822, e, 100.0, 3500))
-	_check("⑤冲刷结果幂等键=首顺延帧（3500 键折返 dupe+1——帧号保真直证）",
+	_check("⑤落地结果幂等键=入队帧（3500 键折返 dupe+1——帧号保真直证）",
 		_stat("dropped_dupe") == dupe0 + 1, "dupe+%d" % (_stat("dropped_dupe") - dupe0))
 	_gl.pipeline.call(&"end_frame")
-	_clear_pending()                                  # 8823 残留对清场（防串下游用例预算）
+	_gl.pipeline.call(&"reset_run_queue")            # 残留条目清场（防串下游用例）
 	DamagePipeline.settle_budget_override = -1
 
 
-func _frame_stamp_of(p_src: int) -> int:
-	for k in (_gl.pipeline.get(&"_pending_pair") as Dictionary):
-		var b: Dictionary = (_gl.pipeline.get(&"_pending_pair") as Dictionary)[k].get("bag", {})
-		if not b.is_empty() and int(b["source_uid"]) == p_src:
-			return int(b["frame_stamp"])
-	return -1
-
-
-func _clear_pending() -> void:
-	(_gl.pipeline.get(&"_pending_pair") as Dictionary).clear()
-	(_gl.pipeline.get(&"_pending_fifo") as Array).clear()
-
-
-# ── ⑥ kill_backlink 经袋冲刷回填 ──────────────────────────────────
+# ── ⑥ kill_backlink 经冲刷位落地回填 ──────────────────────────────
 
 func _test_6_kill_backlink_via_bag() -> void:
-	print("── ⑥ kill_backlink 经袋冲刷回填 ──")
+	print("── ⑥ kill_backlink 经冲刷位落地回填 ──")
 	var pool := _gl.pools[&"projectile"] as ProjectilePool
 	var proj := pool.acquire() as ProjectileBase
 	proj.damage_pipeline = _gl.pipeline
@@ -347,16 +316,18 @@ func _test_6_kill_backlink_via_bag() -> void:
 	var ek := _spawn_enemy(&"E_R232_KILL", 30.0)
 	DamagePipeline.settle_budget_override = 1
 	_gl.pipeline.call(&"begin_frame", 3600)
-	_resolve(_mk_ctx(proj, 8831, ek, 5.0, 3600))      # 耗预算（−5 → 25 hp 存活）
-	# ⚠ctx 必须在耗预算命中之后构建——scratch 复用语义下 _build_damage_ctx 会重置
-	# 同一对象（先建会被 warm-up 命中覆写为同键，折返 dupe 而非顺延——R232 自检修正）
+	_resolve(_mk_ctx(proj, 8831, ek, 5.0, 3600))      # 开态入队（−5 → 25 hp 存活）
+	# ⚠ctx 必须在前一命中之后构建——scratch 复用语义下 _build_damage_ctx 会重置
+	# 同一对象（先建会被 warm-up 命中覆写为同键，折返 dupe 而非入队——R232 自检修正）
 	var ctx := proj._build_damage_ctx(ek)             # kill_backlink=weakref(self)
 	ctx.frame_stamp = 3600
-	var r := _resolve(ctx)                            # base 100 顺延（袋）
-	_check("⑥顺延占位在队", r != null and r.deferred_merge, "")
+	var r := _resolve(ctx)                            # base 100 入队（拷贝持 kill_backlink）
+	_check("⑥入队占位在队", r != null and r.deferred_merge, "")
+	_gl.pipeline.call(&"flush_queue")                 # 冲刷位：落地帽 1 → 8831 落地（25 hp 残）
 	_gl.pipeline.call(&"end_frame")
-	_gl.pipeline.call(&"begin_frame", 3601)           # 冲刷击杀 + 证据回填
-	_check("⑥袋冲刷击杀回填 killed_target（死亡新星消费面——袋化不丢证据链）",
+	_gl.pipeline.call(&"begin_frame", 3601)           # 冲刷位：击杀 + 证据回填
+	_gl.pipeline.call(&"flush_queue")
+	_check("⑥冲刷位落地击杀回填 killed_target（死亡新星消费面——拷贝路径不丢证据链）",
 		proj.killed_target and ek.dead,
 		"killed=%s dead=%s" % [str(proj.killed_target), str(ek.dead)])
 	_gl.pipeline.call(&"end_frame")
@@ -385,7 +356,7 @@ func _test_7_add_entries_no_cross() -> void:
 # ── ⑧ 回退路径 ────────────────────────────────────────────────────
 
 func _test_8_rollback_path() -> void:
-	print("── ⑧ 回退路径（CTX_REUSE=false 存 ctx 原路径） ──")
+	print("── ⑧ 回退开关 × M1 入队形状 ──")
 	var proj := _mk_proj(100.0)
 	var e := _spawn_enemy(&"E_R232_RB", 1.0e9)
 	var hp0 := e.hp
@@ -399,13 +370,13 @@ func _test_8_rollback_path() -> void:
 	var c1: DamageContext = proj._build_damage_ctx(e)   # 回退态：不再复用同一对象
 	_check("⑧回退态每次新 ctx（c1 != 上一只）", c1 != ctx, "")
 	_resolve(ctx)
-	var stored_ctx: DamageContext = null
-	for k in (_gl.pipeline.get(&"_pending_pair") as Dictionary):
-		stored_ctx = (_gl.pipeline.get(&"_pending_pair") as Dictionary)[k].get("ctx", null)
-	_check("⑧回退态 pending 存 ctx 对象（原路径形状）", stored_ctx == ctx, "")
+	_check("⑧M1 入队持拷入 ctx（非源对象——回退开关不改变入队拷贝形状）",
+		_queued_ctx(8842) != null and _queued_ctx(8842) != ctx, "")
+	_gl.pipeline.call(&"flush_queue")                 # 冲刷位：落地帽 1 → 8841 落地
 	_gl.pipeline.call(&"end_frame")
-	_gl.pipeline.call(&"begin_frame", 3701)           # 冲刷（原路径 held ctx）
-	_check("⑧回退态冲刷真结算（首结 100+冲刷 100=hp0−200）",
+	_gl.pipeline.call(&"begin_frame", 3701)           # 冲刷位：8842 落地
+	_gl.pipeline.call(&"flush_queue")
+	_check("⑧冲刷位落地真结算（首结 100+落地 100=hp0−200）",
 		absf(e.hp - (hp0 - 200.0)) < 0.001, "hp=%.1f（期望 %.1f）" % [e.hp, hp0 - 200.0])
 	_gl.pipeline.call(&"end_frame")
 	DamagePipeline.settle_budget_override = -1
@@ -462,8 +433,7 @@ func _cleanup() -> void:
 	DamagePipeline.settle_budget_override = -1
 	DamagePipeline.CTX_REUSE = true
 	TraitStack.TRAIT_PRECACHE = true
-	(_gl.pipeline.get(&"_pending_pair") as Dictionary).clear()
-	(_gl.pipeline.get(&"_pending_fifo") as Array).clear()
+	_gl.pipeline.call(&"reset_run_queue")
 	(_gl.pipeline.get(&"_resolved_queue") as Array).clear()
 	_release_all()
 	PerfGovernor.set_process(true)

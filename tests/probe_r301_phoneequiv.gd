@@ -105,6 +105,7 @@ var _last_sec_us: int = 0                  # 上次秒表时戳（墙钟秒校�
 var _rof := 1.0                            # R301_ROF：player.rof_mult（全武器节拍 ÷ 倍率）
 var _copies := 0                           # R301_COPIES：0 无 / 1 = W9+W8 各一 / ≥2 = 再加一件 W9 副本
 signal step_done(p_st_us: int, p_spin_us: int, p_draw_us: int, p_x: int)   # 步末回调：导出挂件用，无监听零成本
+signal idle_done(p_us: int)                                                 # 闲相末回调：导出挂件取每迭代闲相（M2-E2），无监听零成本
 
 
 func _renderer_args() -> String:
@@ -283,15 +284,15 @@ func _run() -> void:
 		Engine.max_physics_steps_per_frame])
 	var pipe_b: Variant = _gl.get("pipeline")
 	var dps: Script = pipe_b.get_script() as Script if pipe_b is Object else null
-	var has_dw := false
+	var has_q := false
 	if dps != null:
 		for m: Dictionary in dps.get_script_method_list():
-			has_dw = has_dw or String(m.get("name", "")) == "diag_window"
-	if has_dw:
-		var dw: Dictionary = dps.call("diag_window")
-		print("  结算队列 queue_on=%s 时间闸=%s %s" % [str(dw.get("queue_on", "?")), str(dw.get("time_gate_on", "?")), str(dw)])
+			has_q = has_q or String(m.get("name", "")) == "queue_on"
+	if has_q:
+		# 门判读口：queue_on=true 且 时间闸=false = 测到的不是手机行为（r301_gate.py 判 FAIL）
+		print("  结算队列 queue_on=%s 时间闸=%s" % [str(dps.call("queue_on")), str(dps.call("time_gate_on"))])
 	else:
-		print("  结算队列 未接入（管线无 diag_window）")
+		print("  结算队列 未接入（管线无 queue_on）")
 	if _rof != 1.0:
 		_gl.player.rof_mult = _rof
 		_gl.player.refresh_weapon_intervals()
@@ -636,6 +637,7 @@ func _idle_flush_end() -> void:
 	_add_seg("闲相", now - _idle_first_us)
 	_close_draw_span()
 	_idle_end_us = now
+	idle_done.emit(now - _idle_first_us)
 
 
 func _on_post_draw() -> void:
@@ -765,6 +767,13 @@ func _finish() -> void:
 	var pstat: Dictionary = pipe.call(&"stats") if pipe != null and pipe.has_method(&"stats") else {}
 	print("  伤害管线统计（整局累计）settles=%d dropped_dupe=%d" % [
 		int(pstat.get("settles", 0)), int(pstat.get("dropped_dupe", 0))])
+	# M1 整局累计分项：settle_overload_drop（硬帽裁掉=伤害丢失）是门判据，必须为 0
+	var m1: String = ""
+	for k: String in ["settle_enqueued", "settle_land_fresh", "direct_settles", "settle_flush",
+			"settle_stale_flush", "settle_flush_dead", "settle_flush_reuse", "settle_overload_drop",
+			"settle_reset_drop", "time_gate_stops", "time_gate_stop_entries"]:
+		m1 += " %s=%d" % [k, int(pstat.get(k, 0))]
+	print("  结算队列整局累计%s" % m1)
 	var drows: Array = []
 	for k: Variant in _draw_all_us.keys():
 		drows.append([String(k), int(_draw_all_n.get(k, 0)), int(_draw_all_us[k])])

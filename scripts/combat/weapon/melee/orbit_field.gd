@@ -112,6 +112,10 @@ const BULLET_BLOCK_MARGIN := 6.0              # 刀位挡弹查询外扩（orb_r
 
 static var _detonate_global_stamp: int = 0    # 闸①：全局引爆解禁帧戳（本体+复制体共享）
 static var _detonate_target_stamp: Dictionary = {}   # 闸②：uid -> 解禁帧戳
+# W8 接触/脉冲伤直结开关（成对测量用，只在 queue_on() 为真的分支里读）：0 = 也入队。
+# 直结理由：引爆检定（_maybe_detonate → charge_of 满档）同步读结算结果——顺延后濒死
+# 目标会多爆一次，总量变化。
+static var charge_settle_direct: int = 1
 static var _charge_pool: Dictionary = {}      # 蓄能回落池（敌未暴露 charge_stacks 通道时；
                                               # 静态表 = uid 全局单例语义不变）
 
@@ -1045,7 +1049,13 @@ func _charge_settle(p_target: Node2D, p_center: Vector2, p_tangent: Vector2) -> 
 	if weapon.trait_stack != null:
 		weapon.trait_stack.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
 	var result: DamageResult = null
-	if weapon.damage_pipeline != null:
+	var pipe := weapon.damage_pipeline as DamagePipeline
+	if pipe != null and DamagePipeline.queue_on():
+		if charge_settle_direct == 1:
+			result = pipe.resolve_direct(ctx, DamagePipeline.SOURCE_FIELD)
+		else:
+			result = pipe.resolve(ctx, DamagePipeline.SOURCE_FIELD, false)
+	elif weapon.damage_pipeline != null:
 		result = weapon.damage_pipeline.call(&"resolve", ctx)
 	# 落血口径双轨（同 weapon_base.settle_aoe 审查修复）：真件 DamagePipeline 九步 9b
 	# 在 resolve 内部已 take_result 落血（_apply_to_target——killed 判定/死亡广播唯一
@@ -1163,6 +1173,7 @@ func _detonate_settle(p_pos: Vector2, p_radius: float, p_dmg: float) -> void:
 		return
 	var candidates: Array[Node2D] = []
 	candidates.append_array(weapon.enemy_grid.query_circle(p_pos, p_radius))
+	var pipe := weapon.damage_pipeline as DamagePipeline
 	for target in candidates:
 		if target == null or bool(target.get("dead")):
 			continue
@@ -1178,7 +1189,11 @@ func _detonate_settle(p_pos: Vector2, p_radius: float, p_dmg: float) -> void:
 		ctx.element = GameConst.Element.KIN
 		ctx.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
 		ctx.pos = (target as Node2D).global_position
-		var result: DamageResult = weapon.damage_pipeline.call(&"resolve", ctx)
+		var result: DamageResult = null
+		if pipe != null and DamagePipeline.queue_on():
+			result = pipe.resolve(ctx, DamagePipeline.SOURCE_FIELD, true)
+		else:
+			result = weapon.damage_pipeline.call(&"resolve", ctx)
 		# 落血口径双轨（同 _charge_settle）：真件 resolve 内部已落血；透传桩由调用方落血
 		if result != null and not (weapon.damage_pipeline is DamagePipeline) \
 				and target.has_method(&"take_result"):
@@ -1701,6 +1716,13 @@ static func weapon_icon_tex(p_transcended: bool) -> ImageTexture:
 		TextureFactory._shade(_icon_layers(p_transcended)))
 	_icon_cache[key] = tex
 	return tex
+
+
+static func weapon_icon_store(p_transcended: bool, p_tex: ImageTexture) -> void:
+	# M2-D3：后台线程焙好的图标由 TextureFactory 在主线程经本口落账（_icon_cache 的写者仍是本脚本）；已有同键不覆盖。
+	var key := "t2" if p_transcended else "base"
+	if not _icon_cache.has(key):
+		_icon_cache[key] = p_tex
 
 
 static func _icon_layers(p_transcended: bool) -> Array:

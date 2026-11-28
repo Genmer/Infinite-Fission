@@ -344,7 +344,8 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 		return
 	if not _numbers_on_cache:                                    # R202 入口缓存
 		return
-	if PerfGovernor.boost_mode() and not is_in_viewport(p_result.pos):
+	var boost := PerfGovernor.boost_mode()   # 每读直查的契约值：一次回调内只取一次
+	if boost and not is_in_viewport(p_result.pos):
 		return
 	# R187 W8 引爆大字数据源：逐帧按目标聚合结算值（w8_detonated 消费后清除——
 	# CHARGE_BURST 大字 = 该敌本帧全部结算之和，含引爆 AoE 溅射）
@@ -357,19 +358,19 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 	# 簇采样/反应短路/合并/升格/池起字全跳（W8 引爆大字走 on_w8_detonated 独立入口
 	# 不受影响——本门在 W8 聚合账之后，引爆数据不饿死）。S5 台架短路臂计数在此
 	# 复刻（shortcircuit_spawn 开=本应拒收——计数语义与原短路位同源，deeprepro r2 锚）。
-	if PerfGovernor.boost_mode():
+	if boost:
 		if shortcircuit_spawn:
 			spawn_reject_count += 1
 		else:
 			_agg_window_value += maxf(float(p_result.final_value), 0.0)
-			_agg_window_hits += 1
+			_agg_window_hits += p_result.merged_hits
 			if _agg_window_start_ms < 0:
 				_agg_window_start_ms = Time.get_ticks_msec()
 		return
 	var uid := p_result.target_uid
 	var style := p_result.popup_style
 	# 保帧模式单帧空间网格汇聚（仅非豁免小怪普通伤害）
-	if PerfGovernor.boost_mode() and not _is_cluster_exempt(p_result):
+	if boost and not _is_cluster_exempt(p_result):
 		if GameConfig.frame_stamp != _cluster_frame_stamp:
 			_cluster_frame_stamp = GameConfig.frame_stamp
 			_cluster_registry.clear()
@@ -399,7 +400,7 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 			# tier>=3/>=2 先例，重复触发由 SfxBank 70ms 节流承担。
 			var host_was_normal := popup.style == GameConst.PopupStyle.NORMAL
 			popup.merge(p_result.final_value, style, p_result.element)
-			if PerfGovernor.boost_mode() and not _is_cluster_exempt(p_result):
+			if boost and not _is_cluster_exempt(p_result):
 				_cluster_registry[_cluster_key(p_result.pos)] = popup
 			if host_was_normal and popup.style == GameConst.PopupStyle.CRIT:
 				popup.tier = clampi(_tier_for(GameConst.PopupStyle.CRIT, popup.merged_value),
@@ -458,7 +459,7 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 		p_result.element)
 	_active_list.append(popup)
 	_merge_registry[key] = {"popup": popup, "window_left": merge_window_for(_quality())}
-	if PerfGovernor.boost_mode() and not _is_cluster_exempt(p_result):
+	if boost and not _is_cluster_exempt(p_result):
 		var ckey := _cluster_key(p_result.pos)
 		_cluster_registry[ckey] = popup
 	active_popups = _active_list.size()

@@ -589,8 +589,8 @@ func _test_b_off_zero_exec() -> void:
 	DamagePipeline.settle_budget_override = -1
 	PerfGovernor.mode_override = -1
 	PerfGovernor.tier_override = -1
-	_check("B5 运行时关态结算帽回退（tier2→96/tier1→48——30Hz 档不泄漏）",
-		cap_t2 == 96 and cap_t1 == 48, "%d/%d" % [cap_t2, cap_t1])
+	_check("B5 运行时关态结算帽回退（tier2→192/tier1→96——30Hz 档不泄漏；M2-E1(b) ×2）",
+		cap_t2 == 192 and cap_t1 == 96, "%d/%d" % [cap_t2, cap_t1])
 	var orig: Vector2 = _gl.player.global_position
 	_gl.player.global_position = orig + Vector2(37.0, 11.0)
 	_gl._process(1.0 / 120.0)
@@ -635,7 +635,7 @@ func _test_c_smoke_30hz() -> void:
 	DamagePipeline.settle_budget_override = -1
 	PerfGovernor.mode_override = -1
 	PerfGovernor.tier_override = -1
-	_check("C3 结算帽 30Hz 档（tier2→192/tier1→96）", cap_t2 == 192 and cap_t1 == 96,
+	_check("C3 结算帽 30Hz 档（tier2→384/tier1→192——M2-E1(b) ×2）", cap_t2 == 384 and cap_t1 == 192,
 		"%d/%d" % [cap_t2, cap_t1])
 	# 整机冒烟：A 组同构筑（有火力）真链 1/30 驱动 90 步
 	_freeze_engine_callbacks(_gl)

@@ -4,7 +4,8 @@
 #   同 seed、同敌阵、同帧数手动驱动（引擎回调冻结——R231 _freeze_engine_callbacks 锚）；
 # · 构筑=W1 L3 + W2 L2（boot12 词条：PIERCE×3/MULTI×2/BOUNCE×3/NOVA×2/FRACTAL×2）
 #   低血敌阵 → 击杀死亡新星（settle_aoe 嵌套结算）+ 分裂子代（copy_for_split 栈）；
-# · 腿 1=override 4（饱和顺延+嵌套幂等占位复合）；腿 2=override -2（无预算纯结）；
+# · 腿 1=override 2（M1 饱和入队/落地+嵌套占位复合——R4 迁移待实跑复核容差带）；
+#   腿 2=override -2（无预算纯结）；
 # · 硬等价=伤害值谱 distinct 集合逐位；软容差=值桶漂移合计/事件计数/管线计数桶
 #   ≤ max(2, 5%)（R224 带下沿；R231 QA1-001 修复轮口径）。
 extends RefCounted
@@ -183,6 +184,8 @@ func _spawn_enemy(p_hp: float, p_pos: Vector2) -> void:
 
 
 func _compare(p_override: int, p_a: Dictionary, p_b: Dictionary) -> void:
+	# TODO(R4-M1)：M1 下两臂同走入队/落地路径（无同对合并）——漂移画像与旧顺延不同族，
+	# 容差带（15/10%）是否仍覆盖待主 Agent 实跑核对；结构带断言本身按 M1 口径成立。
 	var tag := "腿%d(帽%d)" % [1 if p_override == 2 else 2, p_override]
 	# 对拍口径分级（R232 修轮定案）：腿2（无预算）=严格等价腿（值谱/值桶/计数桶全硬带
 	# ——R231 T9 模式本义）；腿1（帽 2 饱和）=复合场景结构腿——击杀→死亡新星→分裂
@@ -327,8 +330,7 @@ func _drive_pipeline_arm() -> Dictionary:
 	DamagePipeline.settle_budget_override = 4
 	_gl.pipeline.call(&"set_rng_seed", 987654)
 	(_gl.pipeline.get(&"_rng_streams") as Dictionary).clear()
-	(_gl.pipeline.get(&"_pending_pair") as Dictionary).clear()
-	(_gl.pipeline.get(&"_pending_fifo") as Array).clear()
+	_gl.pipeline.call(&"reset_run_queue")
 	(_gl.pipeline.get(&"_resolved_queue") as Array).clear()
 	var epool := _gl.pools[&"enemy"] as EnemyPool
 	var targets: Array[Enemy] = []
@@ -381,13 +383,16 @@ func _drive_pipeline_arm() -> Dictionary:
 					"cap_local": 1.0})
 			ctx.pos = ctx.target.global_position
 			_gl.pipeline.call(&"resolve", ctx)
+		_gl.pipeline.call(&"flush_queue")              # M1 冲刷位：落地帽 4/步
 		(_gl.pipeline.get(&"_resolved_queue") as Array).clear()
 		_gl.pipeline.call(&"dispatch_resolved_frame")  # 批化派发口显式调用（间谍在事件面）
-	_gl.pipeline.call(&"begin_frame", frame)          # 帽内余项续冲（预算 4/帧）
+	_gl.pipeline.call(&"begin_frame", frame)          # 帽内余项续冲（落地帽 4/步）
+	_gl.pipeline.call(&"flush_queue")
 	_gl.pipeline.call(&"dispatch_resolved_frame")
 	_gl.pipeline.call(&"end_frame")
 	DamagePipeline.settle_budget_override = -2        # 门关全量冲清尾
 	_gl.pipeline.call(&"begin_frame", frame + 1)
+	_gl.pipeline.call(&"flush_queue")                 # 门关冲刷位：既有条目一次性全落
 	_gl.pipeline.call(&"dispatch_resolved_frame")
 	_gl.pipeline.call(&"end_frame")
 	EventBus.damage_resolved.disconnect(cb)
@@ -396,8 +401,7 @@ func _drive_pipeline_arm() -> Dictionary:
 		if is_instance_valid(e):
 			epool.release(e)
 	DamagePipeline.settle_budget_override = -1
-	(_gl.pipeline.get(&"_pending_pair") as Dictionary).clear()
-	(_gl.pipeline.get(&"_pending_fifo") as Array).clear()
+	_gl.pipeline.call(&"reset_run_queue")
 	(_gl.pipeline.get(&"_resolved_queue") as Array).clear()
 	return rec
 

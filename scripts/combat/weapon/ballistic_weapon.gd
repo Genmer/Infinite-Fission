@@ -479,7 +479,11 @@ func _apply_bank_shot(p_ctx: DamageContext) -> void:
 	ctx.element = GameConst.Element.KIN
 	ctx.hit_flags |= GameConst.HIT_IS_AOE_SECONDARY
 	ctx.pos = (target as Node2D).global_position
-	damage_pipeline.call(&"resolve", ctx)
+	var pipe := damage_pipeline as DamagePipeline
+	if pipe != null and DamagePipeline.queue_on():
+		pipe.resolve(ctx, DamagePipeline.SOURCE_OTHER, true)
+	else:
+		damage_pipeline.call(&"resolve", ctx)
 	DebugStats.count(&"bank_shard_triggered")
 
 
