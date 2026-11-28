@@ -304,6 +304,7 @@ var _vis_off_q: Vector2 = Vector2.INF
 # ── R301 B-T2：表现降频 + 属性写合并（降频仅手机 ∧ 保帧模式 ∧ 降载档位≥1 生效）──
 static var visual_stride_override: int = 0      # 默认 0=关（跳拍率 <2% 时省不抵付）；-1 自动 / 2、3 强制
 static var visual_write_merge: bool = true      # false = _tick_visual 尾三写点逐属性写（原样）
+static var sfx_q_passdown: bool = true          # 回滚开关：false = 四个状态表现子函数各自读档（改前路径）
 static var vis_beat_frame: int = -1             # 测试注入口：≥0 代替 Engine.get_physics_frames() 做错拍相位
 static var _stride_fs: int = -1
 static var _stride_val: int = 1
@@ -3270,10 +3271,18 @@ func _tick_status_fx(p_game_delta: float) -> void:
 		_sfx_write_left = STATUS_FX_WRITE_INTERVAL
 		var dt := _sfx_accum
 		_sfx_accum = 0.0
-		_tick_burn_flames(dt, burning)
-		_tick_frost(chilled, frozen)
-		_tick_shock_fx(dt, shocked)
-		_tick_super_fx(supercon)
+		if sfx_q_passdown:
+			# 满载门带翻转计数；同一次调用里重复读没有新信息，读一次下传
+			var q := _state_fx_q()
+			_tick_burn_flames(dt, burning, q)
+			_tick_frost(chilled, frozen, q)
+			_tick_shock_fx(dt, shocked, q)
+			_tick_super_fx(supercon, q)
+		else:
+			_tick_burn_flames(dt, burning)
+			_tick_frost(chilled, frozen)
+			_tick_shock_fx(dt, shocked)
+			_tick_super_fx(supercon)
 		_tick_status_tint(burning, chilled, frozen, shocked)
 
 
@@ -3320,14 +3329,14 @@ func _ensure_super_mist() -> void:
 		_super_mist.append(sp)
 
 
-func _tick_super_fx(p_supercon: bool) -> void:
+func _tick_super_fx(p_supercon: bool, p_q: int = -1) -> void:
 	# 超导表现：雾点群绕体慢转漂浮（错相呼吸）+ 电弧双倍频率（电场感，无圆环无球）
 	if not p_supercon:
 		for sp in _super_mist:
 			sp.visible = false
 		return
 	_ensure_super_mist()
-	var mist_budget: int = SUPER_MIST_BUDGET[_state_fx_q()]
+	var mist_budget: int = SUPER_MIST_BUDGET[p_q if p_q >= 0 else _state_fx_q()]
 	for i in range(_super_mist.size()):
 		var sp: Sprite2D = _super_mist[i]
 		# R202 ④：档位降档后超额雾点隐藏（高档建满 3 → 中档只见 2）
@@ -3341,7 +3350,7 @@ func _tick_super_fx(p_supercon: bool) -> void:
 		_shock_arc_cd = SHOCK_ARC_PERIOD * 0.5    # 超导期电弧加倍频繁
 
 
-func _tick_shock_fx(p_game_delta: float, p_shocked: bool) -> void:
+func _tick_shock_fx(p_game_delta: float, p_shocked: bool, p_q: int = -1) -> void:
 	# 感电表现（用户反馈二轮「还是圆球」→ 彻底去环）：垂直落雷（天降锯齿 + 命中点
 	# 四角星闪）周期打击 + 双体表电弧错相轮闪——全程「正被电」的读感
 	if not p_shocked:
@@ -3354,7 +3363,8 @@ func _tick_shock_fx(p_game_delta: float, p_shocked: bool) -> void:
 		return
 	# 双电弧：同一相位池错半周期（第二弧翻转朝向），覆盖感电全程 ~100% 可见
 	# R202 ④：弧数接 fx_quality 档预算 [0,1,2]（低档关 / 中档单弧 / 高档 = 原双弧）
-	var arc_budget: int = SHOCK_ARC_BUDGET[_state_fx_q()]
+	var q := p_q if p_q >= 0 else _state_fx_q()
+	var arc_budget: int = SHOCK_ARC_BUDGET[q]
 	if _shock_arcs.is_empty():
 		for i in range(arc_budget):
 			var arc := Line2D.new()
@@ -3401,7 +3411,7 @@ func _tick_shock_fx(p_game_delta: float, p_shocked: bool) -> void:
 		_shock_arcs[1].visible = true
 	# 垂直落雷：顶部天降锯齿劈到本体 + 四角星爆闪（周期 ~0.9s，存活 0.12s）
 	# R19 特效质量：低档关闭落雷（电弧已足够表意——群体感电期减负）；R202 ① 改缓存读
-	if _state_fx_q() > 0:
+	if q > 0:
 		_tick_shock_bolt(p_game_delta)
 
 
@@ -3486,7 +3496,7 @@ func _reset_status_fx() -> void:
 		_vis_accum = 0.0
 
 
-func _tick_burn_flames(p_game_delta: float, p_burning: bool) -> void:
+func _tick_burn_flames(p_game_delta: float, p_burning: bool, p_q: int = -1) -> void:
 	# 点燃：体周余烬光晕（本底下层呼吸）+ 顶部 4 粒放大火苗循环上飘（用户反馈
 	# 「燃烧的特效没看见」→ 火苗 ×2.2 放大 + 常驻光晕，小体型敌也可读）
 	if _burn_ember == null:
@@ -3508,7 +3518,7 @@ func _tick_burn_flames(p_game_delta: float, p_burning: bool) -> void:
 	# R19 特效质量：火苗数预算 高4/中2/低0（低档仅余烬光晕——成群点燃敌不再拖帧）
 	# R202 ①：档位表提为 const + fx_quality 改 static 缓存读（原每帧每敌数组字面量
 	# 分配 + Meta.settings 字典查询——probe_heat_scan [A] 实测 0.25µs/次的查表税）
-	var flame_budget: int = FLAME_BUDGET[_state_fx_q()]
+	var flame_budget: int = FLAME_BUDGET[p_q if p_q >= 0 else _state_fx_q()]
 	if _burn_flames.is_empty():
 		if not p_burning or flame_budget <= 0:
 			return
@@ -3541,12 +3551,13 @@ func _tick_burn_flames(p_game_delta: float, p_burning: bool) -> void:
 			float(roundi(cyc * 0.7 * 3.0)) / 3.0)
 
 
-func _tick_frost(p_chilled: bool, p_frozen: bool) -> void:
+func _tick_frost(p_chilled: bool, p_frozen: bool, p_q: int = -1) -> void:
 	# 寒滞/冻结：本体结霜大冰晶（冻结更大更亮更密——用户反馈「冰冻没看见效果」×1.8 放大）
 	# + 冻结期加厚冰壳描边圈 + 冰蓝强染色（_tick_status_tint）
 	# R202 ④：冰渣数/冰环接 fx_quality 档预算（渣 [0,2,3]——高档 = 原 3；
 	# 环低档关 FROST_RING_MIN_Q=1——低档冻结读感由冰蓝强染色承担）
-	var shard_budget: int = FROST_SHARD_BUDGET[_state_fx_q()]
+	var q := p_q if p_q >= 0 else _state_fx_q()
+	var shard_budget: int = FROST_SHARD_BUDGET[q]
 	if _frost_shards.is_empty():
 		if not p_chilled and not p_frozen:
 			return
@@ -3572,7 +3583,7 @@ func _tick_frost(p_chilled: bool, p_frozen: bool) -> void:
 		s.scale = Vector2.ONE * _base_scale * (1.5 if p_frozen else 1.0)   # ×1.8 放大（原 0.78/0.55）
 		s.self_modulate = Color(1.0, 1.0, 1.0, 1.0) if p_frozen \
 			else Color(1.0, 1.0, 1.0, 0.9)
-	if p_frozen and _state_fx_q() >= FROST_RING_MIN_Q:
+	if p_frozen and q >= FROST_RING_MIN_Q:
 		if _frost_ring == null:
 			_frost_ring = Sprite2D.new()
 			_frost_ring.name = "FrostRing"

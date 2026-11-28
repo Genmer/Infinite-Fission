@@ -112,13 +112,14 @@ func _test_card_open() -> void:
 		func() -> void: cs.call("close"))
 	print("    选卡窗 open/次 = %.0f µs（货架 %d 张）" % [us, cands.size()])
 	_check("④ 选卡窗 open 基线落账（%.0f µs/次）" % us, us > 0.0)
-	# R262e ①满层徽标冒烟：maxed flag 与 UI 显隐链路
-	var has_flag := false
+	# R262e ①满层徽标冒烟：货架随机抽不到词条卡是常态（约 1%），断言收窄为「货架中的
+	# 词条卡都带 maxed 键」；两态判定由下方直测覆盖
+	var bad_trait := 0
 	for c_v: Variant in cands:
 		var c: Dictionary = c_v
-		if c.has("maxed"):
-			has_flag = true
-	_check("①生成侧候选带 maxed 键（满层徽标数据面）", has_flag)
+		if int(c.get("kind", -1)) == CardGenerator.CardKind.TRAIT and not c.has("maxed"):
+			bad_trait += 1
+	_check("①货架词条卡都带 maxed 键（满层数据面）", bad_trait == 0, "违例 %d" % bad_trait)
 	# 直调组装口（候选随机货架不含该卡是常态——指定 target 断言判定面本体）：
 	# ①层（未满）→ false；满 stack_max 层 → true
 	# R297 迁移（主会话 A 授权同类）：maxed 徽标限 ADD 池质变语义——原样本 MEC_SHIELD

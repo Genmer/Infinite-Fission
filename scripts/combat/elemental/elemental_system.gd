@@ -98,6 +98,8 @@ var _uid_reaction: int = 0                     # 反应结算 source_uid
 
 # 策略降载：DamageContext 借还复用池与单帧同怪反应阻尼器
 var _ctx_pool: Array[DamageContext] = []
+static var rxn_stack_reuse: bool = true        # 回滚开关：false = 逐目标结算每次新建 ModifierStack（改前路径）
+var _rxn_stack: ModifierStack = null           # 逐目标结算的乘区折算常驻栈，不逃逸（只 _relic_pool_product 读写）
 const CTX_POOL_MAX := 32
 var _frame_rxn_hits: Dictionary = {}
 var _rxn_hit_frame_stamp: int = -1
@@ -592,7 +594,16 @@ func _relic_pool_product(p_ctx: DamageContext) -> float:
 	if GameConfig.balance != null:
 		cap_mul_count = GameConfig.balance.cap_mul_count
 		cap_prod = GameConfig.balance.cap_prod
-	var stack := ModifierStack.new()
+	var stack: ModifierStack
+	if rxn_stack_reuse:
+		if _rxn_stack == null:
+			_rxn_stack = ModifierStack.new()
+		stack = _rxn_stack
+		# 聚合只写当前池、不清旧键，残留池会被带进排序
+		stack.mult_pools.clear()
+		stack.resolved_mults.clear()
+	else:
+		stack = ModifierStack.new()
 	stack.aggregate_mults(p_ctx.mult_pools, cap_mul_count, cap_prod)
 	return stack.product_clamped
 

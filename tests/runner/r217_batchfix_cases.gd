@@ -321,10 +321,11 @@ func _test_5_source_anchors() -> void:
 	_check("⑤源级锚：余烬满载随 A案挂件同隐（visible 门含 fullload_dim）",
 		src.contains("_burn_ember.visible = p_burning and not fullload_dim()"),
 		"缺余烬满载门")
-	# 余值去子集（评审#2）：debug_stats 求和必须跳过 移/火 两键
+	# 余值去子集（评审#2）：debug_stats 求和必须跳过 移/火 两键（R268 起 popup 出排除表入减项，
+	# 勿按旧「三子集」口径改回——debug_stats.gd 段和注释同口径）
 	var ds := FileAccess.open("res://autoload/debug_stats.gd", FileAccess.READ)
 	var ds_src := ds.get_as_text() if ds != null else ""
 	ds.close()
-	_check("⑤源级锚：余值求和跳过 移/火/跳 三子集键（不双计）",
-		ds_src.contains("if key != &\"player_mv\" and key != &\"player_wp\" and key != &\"popup\":"),
+	_check("⑤源级锚：余值求和跳过 移/火 两子集键（不双计）",
+		ds_src.contains("if key != &\"player_mv\" and key != &\"player_wp\":"),
 		"缺子集跳过门")

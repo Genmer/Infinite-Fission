@@ -339,13 +339,15 @@ func _aggregate_mults_dict(entries: Array[Dictionary], cap_mul_count: int,
 	for pid in mult_pools:
 		var info: Dictionary = mult_pools[pid]
 		sort_rows.append([float(info["merged_M"]), int(pool_priority.get(pid, 0)), pid])
-	sort_rows.sort_custom(func(a, b) -> bool:
-		if not is_equal_approx(float(a[0]), float(b[0])):
-			return float(a[0]) > float(b[0])
-		if int(a[1]) != int(b[1]):
-			return int(a[1]) > int(b[1])
-		return String(a[2]) < String(b[2])
-	)
+	# 行元素本来就是 float / int；比较器只在行数不少于 2 时才需要
+	if sort_rows.size() > 1:
+		sort_rows.sort_custom(func(a, b) -> bool:
+			if not is_equal_approx(a[0], b[0]):
+				return a[0] > b[0]
+			if a[1] != b[1]:
+				return a[1] > b[1]
+			return String(a[2]) < String(b[2])
+		)
 	resolved_mults.clear()
 	var truncated: Array[StringName] = []
 	for row in sort_rows:

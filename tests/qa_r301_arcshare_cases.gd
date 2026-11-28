@@ -411,6 +411,7 @@ func _p3_ctx() -> void:
 	ArcSlash.ctx_reuse_override = 1
 	_w._open_slash(0.0, CENTER)
 	var slash: ArcSlash = _w.arc_slash
+	slash._reuse_cur = true                  # 复用门在 _judge_arc 置位；本块直调 _slash_hit，手动置门
 	var extra: Array[StubTarget] = []
 	for i in range(50):
 		var t := StubTarget.new()
@@ -434,12 +435,12 @@ func _p3_ctx() -> void:
 	slash._slash_hit(extra[0], CENTER)
 	_check("P3 词条世代 +1 后元素池重取一次", ArcSlash._elem_news - e0 == 2, "重取 %d" % (ArcSlash._elem_news - e0))
 	var c2: TraitContext = slash._hit_ctx_acquire()
-	var clean: bool = c2.event == 0 and c2.projectile == null and c2.beam == null and c2.melee == null \
-		and c2.weapon == null and c2.target == null and c2.damage_ctx == null and c2.game_delta == 0.0 \
+	# acquire 只清 _slash_hit 不会覆写的 7 项；event/weapon/melee/target/damage_ctx/host_elements
+	# 六项在 _slash_hit 里无条件覆写（arc_slash.gd _hit_ctx_acquire 注释同口径）
+	var clean: bool = c2.projectile == null and c2.beam == null and c2.game_delta == 0.0 \
 		and c2.split_request.is_empty() and c2.attach_request.is_empty() \
-		and c2.melee_split_request.is_empty() and c2.attach_requests.is_empty() \
-		and c2.host_elements.is_empty()
-	_check("P3 复用前全部字段复位（trait_context.gd 13 个字段）", clean, "")
+		and c2.melee_split_request.is_empty() and c2.attach_requests.is_empty()
+	_check("P3 复用取缓冲清 7 项（其余 6 项 _slash_hit 无条件覆写）", clean, "")
 	_check("P3 缓冲里上一份上下文未被留引用 → 复用同一对象（引用计数已回到 1）", c2 == slash._hit_ctx, "")
 	for t in extra:
 		t.free()
@@ -449,6 +450,7 @@ func _p3_ctx() -> void:
 	ArcSlash.ctx_reuse_override = 1
 	_w._open_slash(0.0, CENTER)
 	slash = _w.arc_slash
+	slash._reuse_cur = true                  # 同上：直调路径手动置复用门
 	var held := StubTarget.new()
 	held.uid = 9500
 	tree.root.add_child(held)

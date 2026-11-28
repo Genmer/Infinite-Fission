@@ -724,7 +724,7 @@ func _test_8_stub_dual_track() -> void:
 	stub.free()
 	var src_dp: String = FileAccess.get_file_as_string("res://scripts/core/damage/damage_pipeline.gd")
 	_check("⑧源锚：_read_resist/_apply_to_target else has_method 桩路径形态保留（R210 双轨）",
-		src_dp.contains("if p_ctx.target.has_method(\"get_resist\")")
+		src_dp.contains("if p_target.has_method(\"get_resist\")")
 			and src_dp.contains("if t.has_method(\"take_result\")"), "")
 	var src_dc: String = FileAccess.get_file_as_string("res://scripts/core/damage/damage_context.gd")
 	_check("⑧类型墙源锚：ctx.target: Enemy 强类型（pipeline else 桩分支不可达的根因）",
