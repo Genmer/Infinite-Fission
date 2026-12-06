@@ -4,7 +4,7 @@
 #       再 fps=20 累计 2s ⇒ deep_active true（含死区不清低帧累计的判别性变体）。
 #   点2 负载门保位：闩置位且驻留≥10s，场地满载（spawner.active≥30）高帧 4s 不撤；
 #       场地清空后再高帧 4s 必撤。
-#   点3 深载档位：boost∧deep ⇒ 敌帽 40 / BOOST_DEEP_TEAM0_CAP 120；deep 关 ⇒ 90；
+#   点3 深载档位：boost∧deep ⇒ 敌帽 40 / BOOST_DEEP_TEAM0_CAP 120；deep 关 ⇒ 敌帽仍 40（R303：敌帽只看保帧模式）；
 #       boost 关 ⇒ 120 且不触玩家弹帽。
 #   点4 W9 缓存等价：ArcSlash._bullet_block_chance 同世代多次调用=逐拍直算且命中缓存；
 #       runtime_generation 变化/换宿主即重取；无 trait_stack 的桩走直算不缓存。
@@ -185,7 +185,7 @@ func _p2_load_gate() -> void:
 
 # ── 点3：深载档位 ────────────────────────────────────────────────
 func _p3_caps() -> void:
-	print("── 点3 深载档位（敌帽 40 / 弹帽 120；deep 关 90；boost 关 120） ──")
+	print("── 点3 深载档位（敌帽 40 / 弹帽 120；deep 关敌帽仍 40；boost 关 120） ──")
 	_check("3a ProjectilePool.BOOST_DEEP_TEAM0_CAP==120",
 		ProjectilePool.BOOST_DEEP_TEAM0_CAP == 120,
 		str(ProjectilePool.BOOST_DEEP_TEAM0_CAP))
@@ -194,8 +194,8 @@ func _p3_caps() -> void:
 	_check("3b boost∧deep ⇒ EnemySpawner.max_onscreen()==40",
 		EnemySpawner.max_onscreen() == 40, str(EnemySpawner.max_onscreen()))
 	PerfGovernor.deep_override = 0
-	_check("3c deep_override=0 ⇒ max_onscreen()==90",
-		EnemySpawner.max_onscreen() == 90, str(EnemySpawner.max_onscreen()))
+	_check("3c deep_override=0 ⇒ max_onscreen()==40",
+		EnemySpawner.max_onscreen() == 40, str(EnemySpawner.max_onscreen()))
 	PerfGovernor.boost_override = 0
 	PerfGovernor.deep_override = 1
 	_check("3d boost_override=0 ⇒ max_onscreen()==120（且 deep_load false）",

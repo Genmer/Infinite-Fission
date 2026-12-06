@@ -332,10 +332,10 @@ const SETTINGS_DEFAULTS: Dictionary = {
 	                                          # PerfGovernor 升降档阈值/地板与刀12-14 数值面的模式源）
 	"master_mute": false,                     # R230：总静音开关（设置页静音药丸——SfxBank 全播放器
 	                                          # 统一 -60dB 数学静音档；与 sfx/bgm_volume 正交，恢复即回滑条值）
-	"perf_boost": 0,                          # R269 A 轨：保帧模式（0 关 / 1 开——五帽+分辨率两档+fx 钉 0
-	                                          # 的用户显式开关；mobile 垫值默认开/桌面默认关见 _ready 垫值点，
+	"perf_boost": 0,                          # R269 A 轨：保帧模式（0 关 / 1 开——五帽+分辨率三档+fx 钉 0
+	                                          # 的用户显式开关；垫值平台分叉见 _boost_pad_defaults，
 	                                          # 首次用户显式改动才落盘）
-	"boost_res": 85,                          # R269 A 轨：保帧分辨率档（85/75——仅 perf_boost=1 时有意义；
+	"boost_res": 85,                          # R269 A 轨：保帧分辨率档（100/85/75——仅 perf_boost=1 时有意义；
 	                                          # 关模式不回写，重开沿用）
 }
 var _settings: Dictionary = {}                # key(String) → 值（缺键 = 默认表回退）
@@ -394,9 +394,9 @@ func _normalized_setting(p_key: String, p_value: Variant) -> Variant:
 		"perf_boost":                            # R269 A 轨：保帧模式 clampi(int,0,1)——双注册另一半，
 		                                          # 缺本分支则写口静默丢弃（settings() 读回默认 0）
 			return clampi(int(p_value), 0, 1)
-		"boost_res":                             # R269 A 轨：分辨率档 clampi(int,75,85) 后归 {85,75}
-		                                          # 集合（脏值归 85——PerfGovernor.boost_res_notch 同口径）
-			return 75 if clampi(int(p_value), 75, 85) == 75 else 85
+		"boost_res":                             # 分辨率档归 {100,85,75}：≤75 归 75、≥100 归 100、
+		                                          # 其余归 85（脏值归 85——PerfGovernor.boost_res_notch 同口径）
+			return 75 if int(p_value) <= 75 else (100 if int(p_value) >= 100 else 85)
 	return null
 
 
@@ -588,7 +588,7 @@ func record_daily_result(p_wave: int, p_kills: int) -> void:
 func _ready() -> void:
 	_expand_achievements()   # R191：阶梯展开先行（_load 存档读入 / _build_ach_buckets 分桶均消费全表）
 	_load()
-	_boost_pad_defaults()   # R269 A 轨：_load 后垫 perf_boost 平台分叉默认（mobile 垫 1/其余垫 0——
+	_boost_pad_defaults()   # R269 A 轨：_load 后垫 perf_boost 平台分叉默认（mobile 与桌面窗口垫 1、headless 垫 0——
 	                        # 不落盘；_load 首启无档 early-return 路径之后=两出口皆达，§3.1 必改5）
 	_apply_fps_cap()         # R194：_load 后按存档值应用移动端帧率上限（桌面/headless 空操作）
 	_build_ach_buckets()
@@ -617,40 +617,57 @@ func _ready() -> void:
 
 # ── R194：移动端帧率上限应用器（设置底座单点） ────────────────────
 # ── R269 A 轨：保帧模式平台分叉默认垫值（§3.1 必改5——垫值点=_ready() _load() 之后）──
+static func _boost_pad_headless() -> bool:
+	# perf_boost 与 boost_res 两条垫值共用这一个无头判据。
+	return DisplayServer.get_name() == "headless"
+
+
 static func _boost_default_for(p_mobile: bool) -> int:
-	# R269：垫值纯函数（headless 可测）：mobile=1（保帧模式默认开——渲ms 深载主战场）、
-	# 其余=0（桌面默认关=逐位现状）。SETTINGS_DEFAULTS 是 const 无法平台分叉——真值由
-	# _boost_pad_defaults 在读档后按本函数垫入 _settings。
-	return 1 if p_mobile else 0
+	# 垫值纯函数：mobile=1（保帧模式默认开——渲ms 深载主战场）、桌面窗口=1（配 100 档，
+	# 降载开关全开但不降分辨率）、headless=0（无头测试环境保持关，既有套件口径不变）。
+	# SETTINGS_DEFAULTS 是 const 无法平台分叉——真值由 _boost_pad_defaults 在读档后按本函数垫入 _settings。
+	if p_mobile:
+		return 1
+	return 0 if _boost_pad_headless() else 1
+
+
+static func _boost_res_default_for(p_mobile: bool, p_headless: bool) -> int:
+	# 分辨率档垫值纯函数：手机 85、桌面窗口 100（配 perf_boost 垫 1）、headless 85——
+	# 无头测试环境不代表桌面首启的档位，headless 垫 85 只为既有套件口径不变。
+	return 85 if (p_mobile or p_headless) else 100
 
 
 func _boost_pad_defaults() -> void:
 	# R269：读档后若 perf_boost 键缺省（首启/旧档未写过）→ 按平台垫 _settings（不落盘：
-	# 首次用户显式 set_setting 才随 _save 落盘；boost_res 同理缺省垫 85）。垫值只写
-	# _settings 字典——settings() 读口先于默认表回退命中，PerfGovernor.boost_mode 即读
-	# 到平台真值；旧档已含键（用户改过）零扰动。
-	# R269 修3（评审中#3）：mobile 垫 1 且未播过首启告知 → 置待播标志（内存态——HUD
+	# 首次用户显式 set_setting 才随 _save 落盘；boost_res 同理缺省垫——手机 85、
+	# 桌面窗口 100、headless 85）。垫值只写 _settings 字典——settings() 读口先于默认表回退命中，
+	# PerfGovernor.boost_mode 即读到平台真值；旧档已含键（用户改过）零扰动。
+	# R269 修3（评审中#3）：垫 1 且未播过首启告知 → 置待播标志（内存态——HUD
 	# 订阅 mechanics_intro 就绪后由 GameLoop boot 尾 consume_boost_intro() 消费；
-	# desktop/headless 垫 0 恒零触发）。
+	# headless 垫 0 恒零触发）。
 	if not _settings.has("perf_boost"):
 		var v := _boost_default_for(GameConfig.is_mobile())
 		_settings["perf_boost"] = v
 		if v == 1 and not boost_intro_seen:
 			_boost_intro_pending = true
 	if not _settings.has("boost_res"):
-		_settings["boost_res"] = 85
+		_settings["boost_res"] = _boost_res_default_for(GameConfig.is_mobile(), _boost_pad_headless())
 
 
 func consume_boost_intro() -> String:
 	# R269 修3（评审中#3）：保帧模式首启一次性告知消费口（GameLoop boot 尾调用——
 	# HUD mechanics_intro 订阅在 hud._ready 即挂，boot 序 HUD(:3284) 先于本口消费点）。
-	# 返回空串=无需播（desktop/headless 垫 0 / 已播过）；有文案=播并持久化 seen
+	# 返回空串=无需播（headless 垫 0 / 已播过）；有文案=播并持久化 seen
 	#（codex/boost_intro_seen 键——一次性勿每启重播；_save 顺带落垫值=已披露口径）。
 	if not _boost_intro_pending:
 		return ""
 	_boost_intro_pending = false
 	boost_intro_seen = true
 	_save()
+	# 100 档不降分辨率，不提「画面略糊」；档值读自身设置归一，不在 Meta 里引用 PerfGovernor。
+	var res: Variant = settings("boost_res")
+	if res != null and _normalized_setting("boost_res", res) == 100:
+		return "已开启保帧模式：优先帧率，部分特效隐藏，可在设置中关闭"
 	return "已开启保帧模式：优先帧率，画面略糊、部分特效隐藏，可在设置中关闭"
 
 

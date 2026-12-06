@@ -5,7 +5,7 @@
 #   重复连接风险，分析师复审余项口径：直调 _boost_pad_defaults helper 同语义）；
 # · a2 fx 钉 0（调速器帽 + 元素层 _fx_quality 尾分支）/ 关态旧四分支序逐位；
 # · a3 跳字帽 12 vs 80/40/20；
-# · a4 敌帽 90/120 + MAX_ONSCREEN const 保留 + 敌弹 320 帽注入；
+# · a4 敌帽 40/120 + MAX_ONSCREEN const 保留 + 敌弹 320 帽注入；
 # · a5 死亡帽（门开不依赖 fullload/tier/mobile / 帽值 4 / -2 否决 / DeathPop 被 fx
 #   钉 0 前置门整挡 / PoisonSplash 增量面收缩 4）；
 # · a6 分辨率应用器数学（纯函数 / boost_world_div / cloud 恒等 / 应用器幂等零写）；
@@ -206,10 +206,10 @@ func _test_a3_popup_cap() -> void:
 # ── a4 密度帽 + 敌弹 320 帽 ────────────────────────────────────────
 
 func _test_a4_density_caps() -> void:
-	print("── a4 敌帽 90/120 + MAX_ONSCREEN 保留 + 敌弹 320 帽注入 ──")
+	print("── a4 敌帽 40/120 + MAX_ONSCREEN 保留 + 敌弹 320 帽注入 ──")
 	PerfGovernor.boost_override = 1
-	_check("a4敌帽读口：boost 开 → max_onscreen()==90",
-		EnemySpawner.max_onscreen() == 90, "")
+	_check("a4敌帽读口：boost 开 → max_onscreen()==40",
+		EnemySpawner.max_onscreen() == 40, "")
 	PerfGovernor.boost_override = -1
 	_check("a4敌帽读口：boost 关 → max_onscreen()==120",
 		EnemySpawner.max_onscreen() == 120, "")

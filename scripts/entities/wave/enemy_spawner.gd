@@ -10,7 +10,8 @@ const WAVE1_SPAWN_PER_FRAME: int = 4          # R267 刀P5：首波摊帧档—�
                                              # 首两帧渲染/贴图上传余量让路；敌自屏外走入+
                                              # 入场渐显天然无感）。生成顺序=队列序不变，仅
                                              # 改每帧出队帽；wave≥2 契约 8/帧不动（M-04）
-const MAX_ONSCREEN: int = 120                # 同屏敌人上限（超出排队，波次不卡死）。
+const MAX_ONSCREEN: int = 120                # 保帧关时的同屏敌上限（超出排队，波次不卡死）。
+const BOOST_ONSCREEN: int = 40               # 保帧模式下的同屏敌上限（自开局生效，不分降载档位）。
                                              # R269 必改2：const 保留（r212_poolwarm_cases 符号
                                              # 直引编译不破）——产品消费经 max_onscreen() 读口
 const SPAWN_OFFSCREEN := 40.0                # 出生点屏外余量（配合入场渐显）
@@ -62,24 +63,23 @@ func prewarm() -> void:
 		pool.prewarm(GameConfig.get_pool_capacity(&"enemy"))
 
 
+static var max_onscreen_override: int = -1    # 测量注入口：同屏敌上限强制值；-1 = 按保帧模式取
+
+
 static func max_onscreen() -> int:
-	# R269 A-5：同屏敌上限读口（§3.4——boost 开=90 模式帽 / 关=MAX_ONSCREEN 120 逐位）。
-	# 排队不丢弃契约保持（超帽留队，波次不卡死——只是到场节奏放缓 §6 披露）。产品代码
-	# 唯一消费点=tick 同屏比较处；const MAX_ONSCREEN 保留供符号直引（r212_poolwarm:118）。
-	# R289 B：深载（boost ∧ 滞回闩）再降到 60——已在场敌不回收，只放缓到场节奏；
-	# 深载解除即回 90（boost 关恒 120，逐位不变）。
-	# R290 修轮（vc89 判读：深载期 90 敌 + 250 弹下 per-entity 地板仍 46-78µs/敌/步，
-	# fps 只到 9-14）：深载档再压一档 60 → 40（保帧优先侧；到场节奏放缓，波次不卡死）。
-	if PerfGovernor.deep_load():
-		return 40
-	return 90 if PerfGovernor.boost_mode() else MAX_ONSCREEN
+	# 同屏敌上限读口：保帧模式开取 BOOST_ONSCREEN、关取 MAX_ONSCREEN，不分降载档位。
+	# 上限只拦新生成、不回收已在场的敌人，而开局档位是 0——先按高档铺满后升到深载也降不下来。
+	# 超帽留队不丢弃；const MAX_ONSCREEN 保留供符号直引（r212_poolwarm:118）。
+	if max_onscreen_override >= 0:
+		return max_onscreen_override
+	return BOOST_ONSCREEN if PerfGovernor.boost_mode() else MAX_ONSCREEN
 
 
 func enqueue(p_entry: Dictionary, p_priority: bool = false) -> void:
 	# WaveDirector 投放生成请求：{data_id, wave, tags, pos}（pos 可缺省→出生点抽样）。
 	# R188 档3：高水位 600 拒收（深层无尽建波投放无界——队列积压 = 帧尖峰与 RSS 缓升
 	# 根源之一；拒收请求直接丢弃，WaveDirector 侧已按 ≤200/波钳制，正常局不触线）
-	# R289 修轮 2（评审 P2-4）：Boss 优先入队（p_priority=true）——深载 40 帽只放缓
+	# R289 修轮 2（评审 P2-4）：Boss 优先入队（p_priority=true）——40 帽只放缓
 	# 出队，若 Boss 排整波小怪之后可能被拖过硬上限/埋进下一波（终局不可接受）。
 	if spawn_queue.size() >= SPAWN_QUEUE_HIGH_WATER:
 		queue_rejected += 1
@@ -109,7 +109,7 @@ func tick(p_game_delta: float, p_grid: SpaceGrid) -> void:
 	if not spawn_queue.is_empty() and int(spawn_queue[0].get("wave", 1)) == 1:
 		per_frame = WAVE1_SPAWN_PER_FRAME
 	while spawned < per_frame and not spawn_queue.is_empty():
-		if active.size() >= max_onscreen():    # R269 A-5：比较处换读口（boost 开 90/关 120）
+		if active.size() >= max_onscreen():    # R269 A-5：比较处换读口（保帧模式开 40/关 120）
 			break                             # 同屏上限：余量留队（排队不丢弃）
 		var entry: Dictionary = spawn_queue[0]
 		var data := _resolve_data(entry)

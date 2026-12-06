@@ -2,7 +2,7 @@
 # 覆盖（设计稿 §3.3 C-4 / §3.4 / §3.5 + 任务清单 C-T4 / C-T5 / C-T6 / C-T10）：
 #   C-T4 敌弹为 0 早退：(a) 无敌弹 60 步不重建 (b) 新敌弹当步入格 (c) 清空后下一步空 + 回退开关。
 #   C-T5 行尾八键：D-T1 位序与回退开关 / D-T2 刀窗·砍 / D-T3 绘分 / D-T4 连接门 + 跳字N·跳活·排N·载·加首。
-#   C-T6 / C-T10 90 档守卫：默认关、矩阵（开关 true）、真 headless、源文本锁、E-T2 哨兵臂、回落保护与接线。
+#   C-T6 / C-T10 90 档守卫：开关关、矩阵（开关 true）、真 headless、源文本锁、E-T2 哨兵臂、回落保护与接线。
 # 夹具纪律（r289 同款）：Meta 设置入口快照整字典还原 + _save 落盘；注入口用毕复位；
 # 盘档自清（RunSave.clear）。
 extends RefCounted
@@ -75,7 +75,7 @@ func _mk_target(p_pos: Vector2, p_dead: bool) -> StubTarget:
 
 
 func _t6_sim90_guard() -> void:
-	print("── C-T6 / C-T10 90 档守卫（默认关 / 矩阵 / headless / 源文本锁 / 回落保护） ──")
+	print("── C-T6 / C-T10 90 档守卫（开关关 / 矩阵 / headless / 源文本锁 / 回落保护） ──")
 	var eng_fps: int = Engine.max_fps
 	var eng_hz: int = Engine.physics_ticks_per_second
 	var eng_steps: int = Engine.max_physics_steps_per_frame
@@ -89,11 +89,11 @@ func _t6_sim90_guard() -> void:
 	Meta._fps_cap_last = -1
 	GameConfig.mobile_override = 1
 	Meta._settings["fps_cap"] = 0
-	# 默认关 = 现状语义
+	# 开关关 → 守卫假（默认值断言在 qa_r303_boost100）
 	GameLoop.sim90_guard_enabled = false
 	GameLoop.screen_hz_override = 120.0
 	GameLoop.sim_refresh_profile()
-	_check("C-T10 开关默认 false → 守卫假、sim90_effective 假（任何 fps_cap 取值下同现状）",
+	_check("C-T10 开关置 false → 守卫假、sim90_effective 假（任何 fps_cap 取值下同现状）",
 		not GameLoop._sim90_guard() and not GameLoop.sim90_effective(), "")
 	var src := FileAccess.get_file_as_string("res://scripts/loop/game_loop.gd")
 	_check("C-T10 源文本锁：不再出现 get_screen_refresh_rate / Engine.get_singleton 取 DisplayServer",

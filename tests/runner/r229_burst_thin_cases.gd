@@ -271,8 +271,9 @@ func _test_5_feel_paths_zero_touch() -> void:
 	PerfGovernor.mode_override = 0
 	PerfGovernor.tier_override = 2
 	# CRIT 路：连续两次恰一发被 1/4 砍（任意相位连续 2 窗内恰 1 过）——顿帧/色差照发。
-	# 隔离 R188 密集场自动关（_crit_stop_dense：②-④ 段已累计 24 条 CRIT 顿帧申请且
-	# 池预热敌在树 live_count=128 ≥40 → dense 吃掉顿帧——与本刀无关，清滚动窗聚焦 R229）
+	# 隔离 R188 密集场自动关（_crit_stop_dense：②-④ 段已累计 24 条 CRIT 顿帧申请，与
+	# 本刀无关）。敌数门现读活跃敌数 active_count，静止场没有活跃敌、本就不会判密集；
+	# 清滚动窗只留作保险
 	(_gf().get("_crit_stop_times") as Array).clear()
 	_gf().hit_stop_left = 0.0
 	var b0 := _bursts()

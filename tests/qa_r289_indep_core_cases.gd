@@ -5,7 +5,7 @@
 #      PLAYING+tree.paused / LEVEL_UP 冻结；MENU 清位；
 #      boost 关恒 false；deep_override 0/1 单谓词。
 #   d) B：深载玩家弹（team0）活口帽 BOOST_DEEP_TEAM0_CAP（R290：200→120），不误伤 team1；
-#      解除深载恢复可获；敌帽三态 120/90/40（boost 关 / boost 开 / boost∧deep）。
+#      解除深载恢复可获；敌帽两态 120/40（boost 关 / boost 开——不看是否深载）。
 #   e) C：boost 开 + deep → 540×960 + zoom .75 + world_div .75；解除 → 612×1088/.85；
 #      boost 关 → 应用器零写；用户 75 档不被深载改写。
 # 夹具：main.tscn 真链 boot 后冻结引擎自动 process，全部直驱；结束恢复设置/画布/闩。
@@ -361,14 +361,14 @@ func _d_bullet_cap() -> void:
 
 
 func _d_enemy_cap() -> void:
-	print("── d2 B 敌帽三态（boost 关 120 / boost 开 90 / boost∧deep 40） ──")
+	print("── d2 B 敌帽两态（boost 关 120 / boost 开 40，深载与否同值） ──")
 	PerfGovernor.boost_override = 0
 	PerfGovernor.deep_override = 1
 	_check("d12 boost 关（deep_override=1）→ 120", EnemySpawner.max_onscreen() == 120,
 		str(EnemySpawner.max_onscreen()))
 	PerfGovernor.boost_override = 1
 	PerfGovernor.deep_override = 0
-	_check("d13 boost 开 deep 关 → 90", EnemySpawner.max_onscreen() == 90,
+	_check("d13 boost 开 deep 关 → 40", EnemySpawner.max_onscreen() == 40,
 		str(EnemySpawner.max_onscreen()))
 	PerfGovernor.deep_override = 1
 	_check("d14 boost 开 deep 开 → 40", EnemySpawner.max_onscreen() == 40,

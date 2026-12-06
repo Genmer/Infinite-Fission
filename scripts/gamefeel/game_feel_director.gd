@@ -355,9 +355,10 @@ func _crit_stop_dense() -> bool:
 			and _raw_elapsed - float(_crit_stop_times[0]) > CRIT_STOP_DENSE_WINDOW:
 		_crit_stop_times.pop_front()
 	# R189c：判据补设计原文「敌 >N」（评审#11：仅按申请频率时缺省档暴击混战期顿帧
-	# 整体消失可感）——频率达限 **且** 在树活敌 ≥ 门限才判密集；Enemy.live_count 静态计数。
+	# 整体消失可感）——频率达限 **且** 活跃敌数 ≥ 门限才判密集；Enemy.active_count
+	# （已从池取出、尚未归还；敌池预热件常驻在树，在树敌数 live_count 不能当判据）。
 	var dense := _crit_stop_times.size() >= CRIT_STOP_DENSE_LIMIT \
-		and Enemy.live_count >= CRIT_STOP_DENSE_ENEMY_MIN
+		and Enemy.active_count >= CRIT_STOP_DENSE_ENEMY_MIN
 	if not dense:
 		_crit_stop_times.append(_raw_elapsed)
 	return dense

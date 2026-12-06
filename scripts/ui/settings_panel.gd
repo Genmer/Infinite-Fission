@@ -33,7 +33,7 @@ var _show_fps_btn: Button = null                # R202 显示帧率开关（show
 var _fx_btn: Button = null                    # 特效质量三档循环（R19：高/中/低）
 var _fps_btn: Button = null                   # R194 帧率上限循环（60/90/120/不限，移动端 Engine.max_fps）
 var _perf_mode_btn: Button = null             # R220 优先模式循环（0=帧率优先/1=特效优先——PerfGovernor 模式源）
-var _boost_btn: Button = null                 # R269：保帧模式三态循环行（关→开85→开75→关——perf_boost/boost_res 双键）
+var _boost_btn: Button = null                 # R269：保帧模式四态循环行（关→开·100%→开85→开75→关——perf_boost/boost_res 双键）
 var _pos_btn: Button = null                   # R196 构筑面板位置循环（右上/右下/左下，HUD 消费 panel_pos）
 var _diag_log_btn: Button = null              # R212：诊断日志采样开关（diag_log——原主菜单底带按钮迁入）
 var _diag_len_btn: Button = null              # R212：日志长度档位循环（diag_log_len 60/120/240/360 行）
@@ -232,8 +232,8 @@ func _build_ui() -> void:
 	# ── 优先模式（R220：帧率优先/特效优先 两态循环——PerfGovernor 升降档阈值与刀12-14
 	#    数值面的模式源；写即存 + frame_priority() 每读直查 → 立即生效） ──
 	_perf_mode_btn = _add_toggle_row("PerfModeButton", "优先模式", 418.0, _on_perf_mode_cycle)
-	# ── R269：保帧模式（perf_boost 三态循环 关→开·画质85%→开·画质75%→关——分辨率两档
-	#    +五帽+fx 钉 0 的用户显式开关；mobile 垫值默认开。cycle 写双键 §3.1 写口关系） ──
+	# ── R269：保帧模式（perf_boost 四态循环 关→开·100%→开·画质85%→开·画质75%→关——分辨率三档
+	#    +五帽+fx 钉 0 的用户显式开关；垫值默认开（mobile 85 档 / 桌面窗口 100 档）。cycle 写双键 §3.1 写口关系） ──
 	_boost_btn = _add_toggle_row("BoostModeButton", "保帧模式", 462.0, _on_boost_cycle)
 	# ── 开关行：震屏 / 伤害数字 / 显示帧率（✓ 开 薄荷绿 / ✗ 关 灰） ──
 	_shake_btn = _add_toggle_row("ShakeToggleButton", "震屏", 506.0, _on_shake_toggle)
@@ -471,21 +471,23 @@ func _on_perf_mode_cycle() -> void:
 
 
 func _on_boost_cycle() -> void:
-	# R269：保帧模式三态循环 关 → 开·画质85% → 开·画质75% → 关（§3.1 写口关系写死，
-	# 防显示态与 促%d 不一致）：85 档=写 perf_boost 1+boost_res 85；75 档=写 perf_boost 1+
-	# boost_res 75；关=仅写 perf_boost 0（boost_res 保留当前值不回写，重开沿用）。
+	# R269：保帧模式四态循环 关 → 开·100% → 开·画质85% → 开·画质75% → 关（写口关系写死，
+	# 防显示态与 促%d 不一致）：100 档=写 perf_boost 1+boost_res 100；85 档=写 perf_boost 1+
+	# boost_res 85；75 档=写 perf_boost 1+boost_res 75；关=仅写 perf_boost 0（boost_res 保留
+	# 当前值不回写，重开沿用）。当前态与行文案同读 boost_diag_state（单源）。
 	# 热切应用=GameLoop 经 settings_changed 即时 _apply_boost_resolution（订阅接线）。
-	# 写口读 settings 真值非 boost_override 注入态（注入口仅测试用，不进用户写路径）。
-	var on := int(Meta.settings("perf_boost")) == 1
-	var res75 := int(Meta.settings("boost_res")) == 75
 	# R269 修4（评审低#4）：写序先 boost_res 后 perf_boost——关(存75)→85% 时首写落在
 	# 关态（应用器 no-op），perf_boost 1 才触发唯一一次 content_scale_size 重分配
 	#（原序先 perf_boost 1 会先误应用 75 档再覆盖 85 档=同帧两连写；Android GLES3
 	# 运行期改 content_scale_size 是 §3.2 点名 P0 风险操作，白做一次）。
-	if not on:
+	var state := PerfGovernor.boost_diag_state()
+	if state == 0:
+		Meta.set_setting("boost_res", 100)
+		Meta.set_setting("perf_boost", 1)
+	elif state == 3:
 		Meta.set_setting("boost_res", 85)
 		Meta.set_setting("perf_boost", 1)
-	elif not res75:
+	elif state == 1:
 		Meta.set_setting("boost_res", 75)
 		Meta.set_setting("perf_boost", 1)
 	else:
@@ -602,11 +604,13 @@ func _refresh_toggles() -> void:
 	_perf_mode_btn.text = "✓ 帧率优先" if pm == 0 else "◉ 特效优先"
 	_perf_mode_btn.add_theme_color_override("font_color",
 		PopPalette.SUCCESS if pm == 0 else PopPalette.XP)
-	# R269：保帧模式三态文案（促%d 同源——PerfGovernor.boost_diag_state 单源纯函数，
-	# 诊断行与设置行同源防不一致；分辨率档明示「画质」观感代价，§3.2 用户预先接受）
+	# R269：保帧模式四态文案（促%d 同源——PerfGovernor.boost_diag_state 单源纯函数，
+	# 诊断行与设置行同源防不一致；分辨率档明示「画质」观感代价，§3.2 用户预先接受）。
+	# 数组下标=boost_diag_state 值（0 关 / 1 开85% / 2 开75% / 3 开100%）
 	var bst := PerfGovernor.boost_diag_state()
-	var boost_texts: Array[String] = ["✗ 关", "✓ 画质85%", "✓ 画质75%"]
-	var boost_colors: Array[Color] = [PopPalette.INK_SOFT, PopPalette.SUCCESS, PopPalette.SUCCESS]
+	var boost_texts: Array[String] = ["✗ 关", "✓ 画质85%", "✓ 画质75%", "✓ 开·100%"]
+	var boost_colors: Array[Color] = [PopPalette.INK_SOFT, PopPalette.SUCCESS, PopPalette.SUCCESS,
+		PopPalette.SUCCESS]
 	_boost_btn.text = boost_texts[bst]
 	_boost_btn.add_theme_color_override("font_color", boost_colors[bst])
 	# R196 构筑面板位置循环文案（◉ 右上/右下/左下——HUD 三档锚/offset 落位）

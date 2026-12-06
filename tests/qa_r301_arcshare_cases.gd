@@ -199,6 +199,8 @@ func _fire_three_bursts() -> void:
 func _burst_run(p_arm: int, p_budget: int) -> Dictionary:
 	_world(true, _layout_cluster, 8)
 	HitBurst.burst_dedupe_override = p_arm
+	# 本用例测去重、不测上限：套件全程保帧开着，迸裂目标上限的默认档会截到 6，显式钉不限
+	HitBurst.burst_max_targets_override = -1
 	var skip0: int = HitBurst.dropped_dupe
 	var trig0: int = DebugStats.get_counter(&"hit_burst_triggered")
 	seed(SEED)

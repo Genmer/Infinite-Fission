@@ -2,7 +2,8 @@
 # 命中迸裂家族（EF_HIT_BURST，用户反馈 2026-08-29「子弹命中分裂、扩散也可以来」）：
 # MEC_HIT_BURST——直击落点向邻近敌人迸裂 value×ATK 的范围伤害 [质变]。
 # · 触发时点：ON_HIT（词条随投射物/光束/近战六事件派发进入本处理器）。
-# · 结算：落点半径 params.radius 内全体（排除直击主目标），单体走「直接管线 resolve」
+# · 结算：落点半径 params.radius 内全体（排除直击主目标；同武器同帧的目标上限见
+#   burst_max_targets_override），单体走「直接管线 resolve」
 #   通道（同 EF_CRIT_SHARD 审查 Fix 4 口径：真件管线步骤 9b 内部 take_result 落血一次）。
 # · 层 2：半径 params.radius_lv2 + value × params.ratio_lv2 递进（.tres params 契约键）。
 # · 无闸门（与暴击弹片的阈值质变区分）：命中即发，冷却由 hit 频率天然限制。
@@ -15,7 +16,8 @@ static var dropped_dupe: int = 0              # R301 A-T8 自证口：同帧同�
 static var _dedup_weapon: int = 0             # 去重集合归属：武器 uid 与帧号任一变化即清空
 static var _dedup_frame: int = 0
 static var _dedup_targets: Dictionary = {}
-static var burst_max_targets_override: int = -1   # R301 测量注入口：同武器同帧迸裂最多真结算几个目标；-1 = 不限（现行）
+static var burst_max_targets_override: int = -2   # 同武器同帧迸裂目标上限：-2 自动 / -1 不限 / ≥0 强制上限
+static var burst_max_targets_auto: int = 6        # 自动档在保帧模式开时的上限（保帧模式关则不限）
 static var burst_pos_query_override: int = -1     # M2-A3：-1 query_circle_pos / 0 = query_circle + 逐候选重读（改前口径）
 static var _cap_weapon: int = 0                # 上限计数归属：武器 uid 与帧号任一变化即清零
 static var _cap_frame: int = 0
@@ -28,6 +30,15 @@ static func dedupe_on() -> bool:
 	if burst_dedupe_override == 1:
 		return true
 	return GameConfig.is_mobile() and PerfGovernor.weapon_lod_on()
+
+
+static func burst_cap_now() -> int:
+	# 迸裂目标上限的现值，-1 表示不限；自动档只看保帧模式
+	if burst_max_targets_override >= 0:
+		return burst_max_targets_override
+	if burst_max_targets_override == -2 and PerfGovernor.boost_mode():
+		return burst_max_targets_auto
+	return -1
 
 
 func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
@@ -67,7 +78,8 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 		_dedup_targets.clear()
 	# 上限按「同武器同帧」跨迸裂调用累计（一次命中可挂多道迸裂词条，按单次调用计数
 	# 会让总上限翻倍）；去重跳过的候选不算真结算、不占上限
-	if burst_max_targets_override >= 0 \
+	var cap_now: int = burst_cap_now()           # 一次 handle 只算一次，候选循环内不重读
+	if cap_now >= 0 \
 			and (_cap_weapon != p_ctx.weapon.uid or _cap_frame != GameConfig.frame_stamp):
 		_cap_weapon = p_ctx.weapon.uid
 		_cap_frame = GameConfig.frame_stamp
@@ -77,7 +89,7 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 	var burst_pos_query: bool = burst_pos_query_override != 0
 	var wuid: int = p_ctx.weapon.uid
 	var frame: int = GameConfig.frame_stamp
-	var cap_on: bool = burst_max_targets_override >= 0
+	var cap_on: bool = cap_now >= 0
 	# 票据（pipe/on 循环外取一次）：迸裂次级结算入队，落地时才建最小 ctx
 	var pipe := pipeline as DamagePipeline
 	var on := pipe != null and DamagePipeline.queue_on()
@@ -110,7 +122,7 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 			dropped_dupe += 1
 			(pipeline as DamagePipeline).count_stat("dropped_dupe")
 			continue
-		if cap_on and _cap_settled >= burst_max_targets_override:
+		if cap_on and _cap_settled >= cap_now:
 			break
 		if dedup:
 			_dedup_targets[uid] = true

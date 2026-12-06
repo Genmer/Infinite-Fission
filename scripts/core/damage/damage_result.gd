@@ -29,4 +29,3 @@ var landings: Array = []                      # M1：顺延占位结果上的落
                                               # set_landing 对 deferred_merge=false 无操作）
 var dispatch_enq_frame: int = -1              # M1 开态：入派发队时的游戏帧号（派发过期守卫的
                                               # 帧基准——落地可能晚于命中 30 步以上）；-1=按 frame_stamp
-var merged_hits: int = 1                      # 合并事件里含的结算条数，逐条派发时恒 1

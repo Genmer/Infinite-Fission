@@ -363,7 +363,7 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 			spawn_reject_count += 1
 		else:
 			_agg_window_value += maxf(float(p_result.final_value), 0.0)
-			_agg_window_hits += p_result.merged_hits
+			_agg_window_hits += 1
 			if _agg_window_start_ms < 0:
 				_agg_window_start_ms = Time.get_ticks_msec()
 		return

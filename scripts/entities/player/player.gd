@@ -25,7 +25,6 @@ const SimQueryShare = preload("res://scripts/combat/weapon/sim_query_share.gd")
 static var _kill_ledger: Dictionary = {}       # uid -> {tags:int, freeze:float}
 static var _kill_ledger_fifo: Array[int] = []  # 落账 FIFO（环形淘汰序）
 static var _kill_ledger_fn: Callable = Callable()
-static var sub_group_stagger: bool = false      # M3-T1（待用户拍板）：副武组挪到主武器组不执行的步
 
 
 static func _static_init() -> void:
@@ -713,11 +712,7 @@ func tick(p_game_delta: float, p_move_delta: Vector2) -> void:
 						and weapon.has_method(&"effective_slash_radius"):
 					melee_sanctuary_r = maxf(melee_sanctuary_r,
 						float(weapon.call(&"effective_slash_radius")))
-	# 副武组入口步：默认同主武器组（武器执行拍）。M3-T1 开且降载时只在跳步进入，
-	# 主武器组与副武组不同步执行；非降载工况每步进入。
 	var _sub_enter := _wp_run
-	if sub_group_stagger and PerfGovernor.weapon_lod_on():
-		_sub_enter = not _wp_run
 	if _sub_enter:
 		# R291 峰值刀：深载副武四分频——副本/镜面/护航舰组每 4 物理步跑 1 次
 		# 执行拍 dt×4 秒基守恒（冷却/词条计时/奏鸣加速全 dt 缩放，
@@ -733,8 +728,6 @@ func tick(p_game_delta: float, p_move_delta: Vector2) -> void:
 			else:
 				_sub_dt = p_game_delta * 4.0
 				WeaponBase.lod_beats = 4            # 副武组执行拍子拍数（dt×4 配对）
-		if not _wp_run and _sub_run:
-			WeaponBase.lod_dt_doubled = true        # 跳步上本步开头写的是假；副武组靠它走 dt×4 子拍路径
 		# R183 僚机复制武器同拍驱动（副本不在 weapon_slots——独立数组，到期回收）
 		var _c_t0 := Time.get_ticks_usec()
 		if _sub_run:

@@ -602,9 +602,8 @@ func _spawn_boss(p_wave: int) -> void:
 			if StringName(String(comp.get("enemy_id", ""))) == boss.id:
 				boss_tags |= int(comp.get("tags", 0))
 				break
-	# R289 修轮 2（评审 P2-4）：优先入队——深载 40 帽下 Boss 不被整波小怪排后。
-	# R289 修轮 4（评审 P1-2）：优先仅深载生效——boost 关/桌面/headless 仍追加队尾，
-	# 「boost 关侧逐位不变」承重墙不被全局行为变更击穿。
+	# Boss 优先入队是为「同屏敌上限生效时 Boss 不被整波小怪排后」：保帧模式自开局上限就是 40，
+	# 优先与否跟着上限走；保帧关仍追加队尾。
 	# R298 债①：Boss 本体注无尽压力键（此前 _spawn_boss 入队无键——w50/w60 旗舰关压力裸奔）
 	var boss_entry := {
 		"data_id": boss.id,
@@ -613,7 +612,7 @@ func _spawn_boss(p_wave: int) -> void:
 		"pos": Vector2(size.x * 0.5, size.y * 0.12),
 	}
 	_apply_endless_pressure_entry(boss_entry, p_wave)
-	spawner.enqueue(boss_entry, PerfGovernor.deep_load())
+	spawner.enqueue(boss_entry, PerfGovernor.boost_mode())
 
 
 func _find_boss_data(p_wave: int) -> EnemyData:

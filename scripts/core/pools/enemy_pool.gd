@@ -11,7 +11,19 @@ extends ObjectPool
 
 func acquire() -> Enemy:
 	# 敌人实体取出（满池由 EnemySpawner 排队降级——不丢弃，波次不卡死）
-	return super.acquire() as Enemy
+	# 满池返回 null 不计活跃敌数
+	var en := super.acquire() as Enemy
+	if en != null:
+		en._note_pool(true)
+	return en
+
+
+func _before_repool(node: Node) -> void:
+	# 基类 release 成员校验通过后才会调本钩子：重复归还/外来节点被拒的那次不减活跃敌数
+	var en := node as Enemy
+	if en != null:
+		en._note_pool(false)
+	super._before_repool(node)
 
 
 func release(node: Node) -> void:

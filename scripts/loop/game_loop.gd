@@ -55,7 +55,7 @@ static var sim30_override: int = -1           # 测试注入口（-1 真值 / -2
 static var _sim90_cache: int = -1             # R299 90 档守卫缓存（-1 未判定 / 0 不生效 / 1 生效；
                                               # sim_refresh_profile 失效口重读——DisplayServer/Meta 查
                                               # 不进每帧热路径）
-static var sim90_guard_enabled: bool = false  # R301：守卫开关，默认关 = 现状语义（90 档从未在真机跑过）
+static var sim90_guard_enabled: bool = true   # 90 档守卫开关，默认开；生效条件见 _sim90_guard
 static var screen_hz_override: float = -1.0   # R301 测试注入口：≥ 0 当作在这块屏上（跳过 headless 早退）
 static var _sim90_fallback: bool = false      # R301 回落闩：本局 sim90_effective() 恒假（新局清位）
 static var _sim90_bad_s: float = 0.0          # 回落闩计时：90 档生效期帧间隔对应 fps < 75 的连续墙钟秒数
@@ -77,7 +77,7 @@ static func _sim90_guard() -> bool:
 	# R299 90 档真值守卫：mobile ∧ 屏刷新 ≥90 ∧ fps_cap∈{0}∪[90,144] ∧ 非 headless。
 	# fps_cap=60（默认装机）守卫假 → 开箱现状逐位全等（90 档 opt-in 经 fps_cap 解锁）；
 	# 刷新率未知（-1）按不达标处理。
-	# R301：sim90_guard_enabled 默认关；screen_hz_override ≥ 0 = 当作在这块屏上（跳过 headless 早退）。
+	# R301：sim90_guard_enabled 默认开；screen_hz_override ≥ 0 = 当作在这块屏上（跳过 headless 早退）。
 	if not sim90_guard_enabled:
 		return false
 	if not GameConfig.is_mobile():
@@ -2193,7 +2193,6 @@ func start_run(p_daily_seed: int = -1) -> bool:
 	player.set_difficulty(_difficulty)             # R73 风险回报（经验侧乘区镜像）
 	player.unlocked_slots = GameConst.difficulty_slot_default(_difficulty)   # R183 开局默认 2/3/3
 	elemental.clear_reaction_mults()             # R183 反应乘区局清空（武器全量重建 uid 全换，旧注册作废——根治既有跨局慢性泄漏）
-	elemental.clear_spread_pending()             # M3-T2：反应扩散顺延任务局清空（持上一局敌引用）
 	Meta.set_run_difficulty(_difficulty)           # E11：结算分档记录 + 结晶乘区（二dc 兼难度门武装）
 	player.revives_left += GameConst.difficulty_revives(_difficulty)
 	_grant_random_dual_loadout(_active_daily_seed)   # R186：echo 随机双武装（非 echo 入口清残留行）
@@ -4047,15 +4046,15 @@ func _boot_build_presentation() -> void:
 	add_child(camera)
 	camera.make_current()
 	# R269 A-1：保帧分辨率 boot 期初应用（相机创建后——mobile 垫值默认开即生效；桌面
-	# 默认关=关态零写点，§3.2「恒不被写」红线）+ 设置订阅热切（perf_boost/boost_res
-	# 两键短路——设置行 cycle 写口即时应用/回退）
+	# 默认 100 档与 headless 默认关同走档 0 零写点，§3.2「恒不被写」红线）+ 设置订阅热切
+	#（perf_boost/boost_res 两键短路——设置行 cycle 写口即时应用/回退）
 	# R289 修轮（评审 P3-4）：静态镜像随新实例复位——测试/重开多 GameLoop 时防上实例
 	# 残留 notch 让幂等早退跳过同步。
 	_s_boost_applied_notch = _boost_applied_notch
 	_apply_boost_resolution()
 	Meta.settings_changed.connect(_on_boost_setting_changed)
-	# R269 修3（评审中#3）：mobile 首启垫值默认开的一次性告知——mechanics_intro 横幅
-	# 既有通道（HUD 订阅 :3284 hud._ready 已挂，先于本点；desktop/headless 垫 0 恒返
+	# R269 修3（评审中#3）：首启垫值默认开（mobile / 桌面窗口）的一次性告知——mechanics_intro
+	# 横幅既有通道（HUD 订阅 :3284 hud._ready 已挂，先于本点；headless 垫 0 恒返
 	# 空串零触发——既有套件口径不动）
 	var _boost_intro := Meta.consume_boost_intro()
 	if not _boost_intro.is_empty():
@@ -4218,8 +4217,8 @@ func _boost_live_state() -> bool:
 
 func _apply_boost_resolution() -> void:
 	# R269：应用器单点（幂等——同档重入零写；boost_override 注入态亦走本口=测试可直驱）。
-	# 回退=关模式即回 720×1280 + zoom 1.0（单函数单点，§6 回滚共用开关）。桌面默认关 →
-	# content_scale 与 camera.zoom 恒不被写（含 headless 全部既有套件）。
+	# 回退=关模式即回 720×1280 + zoom 1.0（单函数单点，§6 回滚共用开关）。保帧关与
+	# 分辨率档 100 同走档 0 → content_scale 与 camera.zoom 恒不被写（含 headless 全部既有套件）。
 	# R270 修复①：生效条件加活战态门（_boost_live_state）——非活战态一律回退档 0。
 	# R291 UI 定格（用户反馈 vc89「连血条都动态…页面变来变去互相遮挡」）：R289 C 深载
 	# 自动应急档与修轮 P1-2 状态门整段删除——战斗中画布恒用户档（促键=用户档真值；
@@ -4227,7 +4226,8 @@ func _apply_boost_resolution() -> void:
 	# 75 档语义不变（settings 档，本应用器照旧消费）。
 	var notch := 0
 	if PerfGovernor.boost_mode() and _boost_live_state():
-		notch = 2 if PerfGovernor.boost_res_notch() == 75 else 1
+		var res: int = PerfGovernor.boost_res_notch()
+		notch = 2 if res == 75 else (0 if res == 100 else 1)
 	if notch == _boost_applied_notch:
 		return                              # 同档零写（关态首调亦零写——_boost_applied_notch 初值 0）
 	var t := _boost_target_scale(notch)
@@ -4328,7 +4328,7 @@ func _update_load_ladder(p_delta: float) -> void:
 	# R301 调速器推进（手机战斗态专属）：两个信号 = 当帧步冲刷耗时 + 墙钟帧间隔；
 	# 深载闩随档位在 PerfGovernor._lad_write 单点同步；档变走应用器单点（fps 闩分支同款）。
 	var _before := PerfGovernor.load_tier()
-	PerfGovernor.ladder_feed(p_delta, float(DebugStats.frame_busy_us()) / 1000.0,
+	PerfGovernor.ladder_feed(p_delta, float(DebugStats.frame_busy_us()) * PerfGovernor.ladder_busy_scale / 1000.0,
 		_frame_gap_ms, _deep_field_quiet())
 	if PerfGovernor.load_tier() != _before:
 		_apply_boost_resolution()
@@ -4515,7 +4515,6 @@ func continue_run() -> bool:
 	wave_director.difficulty = _difficulty       # R72 继续局保持织入口径
 	player.set_difficulty(_difficulty)             # R73 继续局保持风险回报
 	elemental.clear_reaction_mults()             # R183 反应乘区局清空（恢复流程武器重建 uid 全换，重挂卡自然重注册）
-	elemental.clear_spread_pending()             # M3-T2：反应扩散顺延任务局清空（恢复局同口径）
 	Meta.set_run_difficulty(_difficulty)           # E11：继续局结算分档
 	Meta.set_run_map(current_map_id)
 	var is_daily := bool(data.get("daily", false))

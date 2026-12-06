@@ -5,7 +5,9 @@
 # 环境变量：R301_MODE=base|noboost|noW8|noW9|noW4|noW123；R301_DEEP=0|1（强关/强开深载）；
 # R301_MOBILE=0|1（默认 1）；R301_SECONDS=N（默认 80）；R301_FPS_CAP=N（默认 60 同手机装机值）；
 # R301_TIER=0..3（钉降载档位）；R301_SET=res 路径:静态变量名:值[;…]（切各包静态开关）；
-# R301_RELICS=all（快照 34 件遗物之外，注册表里其余遗物也全开）；R301_CROWD=px；R301_COPIES=n。
+# R301_RELICS=all（快照 34 件遗物之外，注册表里其余遗物也全开）；R301_CROWD=px；R301_COPIES=n；
+# R301_SIM90=1（90 档工况：90 档守卫开 + 屏刷新按 90Hz；默认空 = 60 档工况，守卫钉关）；
+# R301_SEED=N（钉全局随机流与出生流，对照臂之间同场面；默认空 = 每局随机，同产品）。
 extends SceneTree
 
 const MAIN_SCENE := "res://scenes/main.tscn"
@@ -150,6 +152,12 @@ func _run() -> void:
 	# 平台门走脚本资源静态成员（-s 入口脚本编译期不可见 autoload 名）
 	var cfg_script: GDScript = load("res://autoload/game_config.gd")
 	cfg_script.set("mobile_override", int(_env("R301_MOBILE", "1")))
+	# 60 档工况必须钉关 90 档守卫：本机是真窗口 + 手机门开，守卫按默认值（开）会自动进 90 物理步档。
+	# R301_SIM90=1 改跑 90 档工况（守卫开 + 屏刷新按 90Hz；还需 R301_FPS_CAP 取 0 或 90..144）。
+	GameLoop.sim90_guard_enabled = false
+	if _env("R301_SIM90", "") == "1":
+		GameLoop.sim90_guard_enabled = true
+		GameLoop.screen_hz_override = 90.0
 	_crowd_r = float(_env("R301_CROWD", "0"))
 	_rof = float(_env("R301_ROF", "1"))
 	_copies = int(_env("R301_COPIES", "0"))
@@ -184,6 +192,8 @@ func _run() -> void:
 	var meta: Variant = root.get_node("/root/Meta")
 	_perf = root.get_node("/root/PerfGovernor")
 	print("  平台门 is_mobile=%s" % str(root.get_node("/root/GameConfig").call("is_mobile")))
+	print("  90 档守卫开=%s 屏刷新注入=%s" % [str(GameLoop.sim90_guard_enabled),
+		str(GameLoop.screen_hz_override)])
 	# R301_HOOK：可选挂件脚本（res:// 路径）——开发方自带计时节点自己打印，主探针逻辑不变
 	var hook_path := _env("R301_HOOK", "")
 	if not hook_path.is_empty() and ResourceLoader.exists(hook_path):
@@ -214,6 +224,9 @@ func _run() -> void:
 		quit(1)
 		return
 	rh.registry = rh_reg
+	if _env("R301_SEED", "") != "":
+		seed(int(_env("R301_SEED", "")))
+		_gl.spawner.rng.seed = int(_env("R301_SEED", ""))
 	_perf.boost_override = 0 if _mode == "noboost" else 1
 	_perf.deep_override = int(_env("R301_DEEP", "-1"))
 	_perf.load_tier_override = int(_env("R301_TIER", "-1"))   # R301_TIER：钉降载档位（-1 不钉，调速器真跑）

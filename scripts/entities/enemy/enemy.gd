@@ -523,7 +523,7 @@ static func _sfx_q() -> int:
 
 # ── R213 渲染四案共用满载门（vc20 真机定案：120 敌满载 dc361-1020/o2635、fps12-35，
 #    帧预算大头在引擎侧——A~D 四刀同判据同开关；桌面口径零扰动，敌数回落自动恢复） ──
-const FULLLOAD_ENEMY_MIN := 80                 # 满载判定：在树活敌 ≥80（2/3 屏帽 120）
+const FULLLOAD_ENEMY_MIN := 80                 # 满载判定：活跃敌数 ≥80（2/3 屏帽 120）
 const FULLLOAD_ENEMY_RELEASE := 72             # 评审#2 滞回下沿：开 ≥80 / 关 <72——敌数在
                                                # 80 附近震荡（击杀率≈刷怪率）时防状态件错相
                                                # 闪烁与闪白材质挂/摘横跳
@@ -533,18 +533,18 @@ static var _fullload_latched: bool = false     # 滞回锁存态（真值路径�
                                                # 测试注入不改锁存，波清空敌 0<72 自复位）
 
 static func fullload_dim() -> bool:
-	# R213 满载门真值：mobile 且活敌过门（Enemy.live_count 静态计数，_crit_stop_dense
-	# 同源判据 game_feel_director.gd:257）+ 评审#2 滞回。仅状态表现件族消费
+	# R213 满载门真值：mobile 且活跃敌数过门（Enemy.active_count，与 _crit_stop_dense 同源；
+	# 敌池预热件常驻在树，在树敌数 live_count 恒 ≥ 预热数不能用）+ 评审#2 滞回。仅状态表现件族消费
 	# （_state_fx_q/普命中粒子/DOT 跳伤表现/闪白去 shader 化/XP 并珠）——音效门
 	# （SfxBank 四处 _fx_q()>0）与死亡爆闪（_on_died DeathPop）不走本口，击杀反馈保留。
 	if fullload_override >= 0:
 		return fullload_override == 1
 	if _fullload_latched:
-		if not GameConfig.is_mobile() or live_count < FULLLOAD_ENEMY_RELEASE:
+		if not GameConfig.is_mobile() or active_count < FULLLOAD_ENEMY_RELEASE:
 			_fullload_latched = false
 			DebugStats.count(&"fullload_flips")   # 评审#4：门翻转计数（真机震荡耗时量化口）
 	else:
-		if GameConfig.is_mobile() and live_count >= FULLLOAD_ENEMY_MIN:
+		if GameConfig.is_mobile() and active_count >= FULLLOAD_ENEMY_MIN:
 			_fullload_latched = true
 			DebugStats.count(&"fullload_flips")
 	return _fullload_latched
@@ -1384,15 +1384,40 @@ func _draw_r271() -> void:
 	draw_string(font, Vector2(-30.0, -34.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1.0, 0.76, 0.28))
 
 
-static var live_count: int = 0                 # R189c：在树活敌数（顿帧密集场「敌 >N」判据——§4.4 设计口径）
+static var live_count: int = 0                 # R189c：在树敌数（含敌池预热件；顿帧密集场判据改读 active_count）
+# 活跃敌数：已从敌池取出、尚未被池接受归还的敌人数。敌池预热件常驻在树，live_count 恒 ≥ 预热数，
+# 满载门与顿帧密集场判据读本计数
+static var active_count: int = 0
+var _pool_acquired: bool = false               # 已从敌池取出、尚未被池接受归还
+var _active_counted: bool = false              # 已计入 active_count（防重复计数）
 
 
 func _enter_tree() -> void:
 	live_count += 1
+	if _pool_acquired:
+		_note_active(true)                     # 贴图桶 place/unplace 的 reparent 成对触发离树/进树：离树已减，回树补回
 
 
 func _exit_tree() -> void:
 	live_count = maxi(live_count - 1, 0)
+	_note_active(false)                       # 活跃件不经池归还就被释放时计数不漏；闲置件不在册不减
+
+
+# 敌池取出（true）/ 被池接受归还（false）：_pool_acquired 只在本口改
+func _note_pool(p_acquired: bool) -> void:
+	_pool_acquired = p_acquired
+	_note_active(p_acquired)
+
+
+# 活跃敌数记账，幂等：池取出/归还与进树/离树都走这里，同一条目只计一次
+func _note_active(p_counted: bool) -> void:
+	if p_counted == _active_counted:
+		return
+	_active_counted = p_counted
+	if p_counted:
+		active_count += 1
+	else:
+		active_count -= 1
 
 
 func is_boss() -> bool:
@@ -1401,11 +1426,6 @@ func is_boss() -> bool:
 
 func is_elite() -> bool:
 	return (tags & GameConst.TAG_ELITE) != 0
-
-
-# 迸裂票据能否并入合并事件：首领（韧性积累）与带盾兵（按命中来向减伤）必须逐张走 take_result
-func burst_agg_ok() -> bool:
-	return not is_boss() and _frontal_shield <= 0.0
 
 
 func _on_died() -> void:

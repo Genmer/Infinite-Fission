@@ -800,7 +800,6 @@ static var queue_override: int = -1            # -1 自动 / 0 强制关（不�
 static var pending_hard_cap_override: int = -1  # -1 = SETTLE_PENDING_HARD_CAP；标定扫参用
 static var land_probe: bool = false            # 落地分段计时开关（默认关）——键存 _land，不进 _stats
 static var burst_land_override: int = -1       # M2-B1：-1/1 票据走专用落地路径；0 = 强制通用路径（对拍臂）
-static var burst_agg_on: bool = false          # M3-S1（待用户拍板）：一次冲刷里同一敌人的多张迸裂票据合并成一条派发事件
 
 var _q_ring: Array[DamageQueueEntry] = []      # 环形数组：只有队列区间内的槽位持有对象，弹出即置空
 var _q_free: Array[DamageQueueEntry] = []      # 弹出的条目对象处理完才回这里——落地途中还会入队
@@ -808,9 +807,6 @@ var _q_head: int = 0
 var _q_size: int = 0
 var _flushing: bool = false                    # 冲刷重入闸（落地完成可能再入队）
 var _burst_fast: bool = false                  # 本次冲刷票据是否走专用落地路径（flush_queue 每次算一次，_land_entry 只读）
-var _agg_try: bool = false                     # 本次冲刷是否尝试合并迸裂票据（flush_queue 开态段每次算一次）
-var _burst_agg: Dictionary = {}                # 本次冲刷的合并记录：目标 uid → {res, n, mult, compressed, tf, panel, alarm}
-var _burst_agg_fifo: Array[Dictionary] = []    # 同上按记录创建次序（收尾与派发按此序）
 var _ctx_pool: Array[DamageContext] = []       # 拷入 ctx 复用池（还池上限 CTX_POOL_CAP）
 var _ewma_entry_us: float = -1.0               # 下一条落地耗时估计（负值=尚无观测；最近观测占 1/8）
 var _ewma_post_us: float = -1.0                # 冲刷位→end_frame 余量估计（负值=尚无观测）
@@ -974,7 +970,7 @@ func set_landing(p_ph: DamageResult, p_landing: RefCounted) -> void:
 
 func flush_queue() -> void:
 	if _flushing:
-		return                                  # 重入：外层冲刷的读数与合并记录还在用，一行都不能动
+		return                                  # 重入：外层冲刷的读数还在用，一行都不能动
 	_last_flush_us = 0
 	_delay_peak_flush = 0
 	_burst_fast = false
@@ -992,11 +988,6 @@ func flush_queue() -> void:
 		_flushing = false
 		return
 	_burst_fast = burst_land_override != 0
-	# 合并记录放在重入早退之后才清：嵌套的 flush_queue 早退不能把外层攒到一半的记录清掉
-	# 保帧关不并入：逐事件路径的跳字按每条的值判量级档，并入会改判档与起字次数
-	_agg_try = burst_agg_on and _burst_fast and Enemy.fullload_dim() and PerfGovernor.boost_mode()
-	_burst_agg.clear()
-	_burst_agg_fifo.clear()
 	_settle_left = landing_cap_now()
 	var stale_left := stale_force_cap_now()
 	var n0 := _q_size
@@ -1017,16 +1008,12 @@ func flush_queue() -> void:
 				_stats["time_gate_stop_entries"] += _settle_left
 				break
 		var e := _q_pop()
-		if _agg_try and e.kind == DamageQueueEntry.KIND_BURST and _burst_agg_eligible(e):
-			_land_burst_agg(e, stale)
-		else:
-			_land_entry(e, stale)
+		_land_entry(e, stale)
 		if _last_land_real:
 			if forced:
 				stale_left -= 1
 			else:
 				_settle_left -= 1
-	_burst_agg_close()                          # 循环的三种出口之后都收尾：已扣血的合并事件必须进派发队
 	_flush_end_us = Time.get_ticks_usec()
 	var landed := _last_flush_landed
 	if landed > 0:
@@ -1413,176 +1400,6 @@ func _land_entry(p_e: DamageQueueEntry, p_stale: bool) -> void:
 		_land["land_release_us"] = int(_land.get("land_release_us", 0)) \
 			+ (Time.get_ticks_usec() - t_rel)
 		_land["land_all_us"] = int(_land.get("land_all_us", 0)) + (Time.get_ticks_usec() - t_all)
-
-
-func _burst_agg_eligible(p_e: DamageQueueEntry) -> bool:
-	# 只读判定：全部成立才并入合并事件，否则该票据走逐条路径
-	var tgt: Enemy = p_e.b_target
-	if tgt == null or not is_instance_valid(tgt) or tgt.uid != p_e.b_target_uid or tgt.dead:
-		return false
-	if not tgt.burst_agg_ok() or tgt.is_elem_immune(GameConst.Element.KIN):
-		return false
-	# 只有普通样式的票据并入：反应/持续伤样式的感受级与跳字样式不同
-	if (p_e.b_hit_flags & GameConst.HIT_IS_REACTION) != 0 or (p_e.b_hit_flags & GameConst.HIT_IS_DOT) != 0:
-		return false
-	if not is_finite(p_e.b_base_atk):
-		return false
-	# 带落地记录的票据不并入：SettleLanding.run 读 result 的 panel_snapshot / final_value，
-	# 合并路径下这两个值在该票据落地那一刻不是逐条口径
-	return p_e.ph == null or p_e.ph.landings.is_empty()
-
-
-func _land_burst_agg(p_e: DamageQueueEntry, p_stale: bool) -> void:
-	# 迸裂票据的合并落地：每张票据的伤害算式与扣血同 _resolve_burst（逐张扣血），结果对象
-	# 每个目标只建一个，攒到 _burst_agg_close 统一派发；记账同 _land_entry
-	_last_land_real = false
-	var lp := land_probe
-	var t_all := 0
-	if lp:
-		t_all = Time.get_ticks_usec()
-		_land["land_n"] = int(_land.get("land_n", 0)) + 1
-	_land_depth += 1
-	var tgt: Enemy = p_e.b_target
-	var t_seg := 0
-	if lp:
-		t_seg = Time.get_ticks_usec()
-	var outcome := 0
-	if tgt != null and is_instance_valid(tgt) and tgt.uid != p_e.b_target_uid:
-		outcome = 2
-	elif not _target_alive_of(tgt):
-		outcome = 1
-	if lp:
-		_land["land_check_us"] = int(_land.get("land_check_us", 0)) + (Time.get_ticks_usec() - t_seg)
-	var result: DamageResult = null
-	if outcome == 0:
-		var t_core := 0
-		var tf := 0
-		if lp:
-			t_core = Time.get_ticks_usec()
-		if SETTLE_PROBE:
-			tf = Time.get_ticks_usec()
-		var bal := _balance()
-		var mult := minf(1.0, bal.cap_prod)
-		var panel := p_e.b_base_atk * (1.0 + 0.0) + 0.0
-		var target_factor: float = (1.0 - _read_resist_of(tgt, GameConst.Element.KIN, 0.0)) * (1.0 + _read_status_vuln_of(tgt))
-		var raw := panel * mult * 1.0 * 1.0 * target_factor
-		var alarm_ratio := bal.r_alarm_ratio
-		var v := clampf(raw, 0.0, maxf(p_e.b_base_atk * alarm_ratio, 0.0))
-		if not is_finite(v):
-			v = 0.0
-		var rec: Dictionary = _burst_agg.get(p_e.b_target_uid, {})
-		var killed := false
-		if rec.is_empty():
-			# 第一张走 take_result（刷闪白/抖动计时）；目标此刻活着，目标相关字段都在扣血前读
-			#（目标被本张打死会被归池，归池会清 tags 等字段）
-			result = DamageResult.new()
-			result.final_value = v
-			result.pos = p_e.b_pos
-			result.source_uid = p_e.b_source_uid
-			result.target_uid = p_e.b_target_uid
-			result.frame_stamp = p_e.b_frame
-			result.target_tags = int(tgt.get("tags"))
-			killed = _apply_to_target_node(tgt, result)
-			rec = {"res": result, "n": 0, "mult": mult, "compressed": 1.0 > bal.cap_prod,
-				"tf": target_factor, "panel": 0.0, "alarm": false}
-			_burst_agg[p_e.b_target_uid] = rec
-			_burst_agg_fifo.append(rec)
-		else:
-			# 同一目标之后的票据：闪白计时在同一冲刷内刷新与否无差别，不再调 take_result
-			result = rec["res"] as DamageResult
-			var t_apply := Time.get_ticks_usec() if lp else 0
-			killed = tgt.apply_damage(v)
-			if lp:
-				_land["land_apply_us"] = int(_land.get("land_apply_us", 0)) + (Time.get_ticks_usec() - t_apply)
-			result.final_value += v
-		result.killed = result.killed or killed
-		rec["n"] = int(rec["n"]) + 1
-		rec["panel"] = float(rec["panel"]) + panel
-		if p_e.b_base_atk > 0.0 and panel * mult * 1.0 * 1.0 / p_e.b_base_atk > alarm_ratio:
-			rec["alarm"] = true
-			_stats["alarms"] += 1
-		_cache_key(p_e.idem_key, result)
-		_stats["settles"] += 1
-		_stats["settle_burst_fast"] += 1
-		DebugStats.count(&"burst_agg_tickets")
-		if SETTLE_PROBE:
-			_settle_us_total += Time.get_ticks_usec() - tf
-		if lp:
-			_land["land_core_n"] = int(_land.get("land_core_n", 0)) + 1
-			_land["land_core_us"] = int(_land.get("land_core_us", 0)) + (Time.get_ticks_usec() - t_core)
-			_land["land_fast_n"] = int(_land.get("land_fast_n", 0)) + 1
-		var t_done := 0
-		if lp:
-			t_done = Time.get_ticks_usec()
-		_last_land_real = true
-		_last_flush_landed += 1
-		_src_land_total[p_e.source] += 1
-		if _cur_frame_stamp >= 0 and p_e.enq_frame < _cur_frame_stamp:
-			_stats["settle_flush"] += 1
-			if p_stale:
-				_stats["settle_stale_flush"] += 1
-			var waited := _cur_frame_stamp - p_e.enq_frame
-			if waited > _delay_peak_window:
-				_delay_peak_window = waited
-			if waited > _delay_peak_flush:
-				_delay_peak_flush = waited
-		else:
-			_stats["settle_land_fresh"] += 1
-		if lp:
-			_land["land_done_us"] = int(_land.get("land_done_us", 0)) + (Time.get_ticks_usec() - t_done)
-	else:
-		# 丢弃分支同 _land_entry（调用方已过 _burst_agg_eligible，这里只防直接调用）
-		if not p_e.counted:
-			p_e.counted = true
-			_stats["settle_deferred"] += 1
-		if outcome == 1:
-			_stats["settle_flush_dead"] += 1
-		else:
-			_stats["settle_flush_reuse"] += 1
-		if lp:
-			_land["land_drop_n"] = int(_land.get("land_drop_n", 0)) + 1
-	var t_rel := 0
-	if lp:
-		t_rel = Time.get_ticks_usec()
-	_q_recycle(p_e)
-	_land_depth -= 1
-	if lp:
-		_land["land_release_us"] = int(_land.get("land_release_us", 0)) + (Time.get_ticks_usec() - t_rel)
-		_land["land_all_us"] = int(_land.get("land_all_us", 0)) + (Time.get_ticks_usec() - t_all)
-
-
-func _burst_agg_close() -> void:
-	# 把本次冲刷攒下的合并事件补齐字段并入派发队（按记录创建次序）；没攒下时直接返回
-	if _burst_agg_fifo.is_empty():
-		return
-	for rec in _burst_agg_fifo:
-		var result: DamageResult = rec["res"]
-		var mult: float = rec["mult"]
-		var audit := DamageAudit.new()
-		audit.compressed = bool(rec["compressed"])
-		audit.pool_count = 0
-		audit.mult_product = mult
-		result.panel_snapshot = float(rec["panel"])
-		result.mult_product = mult
-		result.local_product = 1.0
-		result.is_crit = false
-		result.element = GameConst.Element.KIN
-		result.target_factor = float(rec["tf"])
-		result.feel_level = GameConst.FeelLevel.HIT
-		result.popup_style = GameConst.PopupStyle.NORMAL
-		if result.panel_snapshot > 0.0:
-			audit.ratio = result.panel_snapshot * result.mult_product * result.local_product * 1.0 / result.panel_snapshot
-		else:
-			audit.ratio = 0.0
-		audit.alarm = bool(rec["alarm"])
-		result.audit = audit
-		result.merged_hits = int(rec["n"])
-		if _cur_frame_stamp >= 0:
-			result.dispatch_enq_frame = _cur_frame_stamp
-		DebugStats.count(&"burst_agg_merged")
-		_broadcast(result)
-	_burst_agg.clear()
-	_burst_agg_fifo.clear()
 
 
 func _count_carry() -> void:

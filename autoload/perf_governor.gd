@@ -43,7 +43,7 @@ static var transitions: int = 0               # 档变计数（含 _ema_inject �
                                               # tier_override 直驱的档变不计数——契约行为6）
 
 # ── R269 A 轨：保帧模式（perf_boost）读口/注入口（设计 §3.1） ─────────
-# 用户可见、可关的显式降载模式（mobile 垫值默认开、桌面默认关）——与 tier 自动调速器
+# 用户可见、可关的显式降载模式（mobile 垫值默认开 85 档、桌面窗口默认开 100 档、headless 默认关）——与 tier 自动调速器
 # 的关系=手动钉地板不参与自动降档：boost 不改 tier 真值、不进 EMA/转换判定；两系统
 # 共享面（fx_quality_cap/_deathpop_cap_on）均为「boost 只会更省」单向阀（§3.1 定案）。
 static var boost_override: int = -1           # R269：测试注入口（mode_override 同款先例）：
@@ -68,29 +68,35 @@ static func strategic_boost_active() -> bool:
 
 
 static func boost_res_notch() -> int:
-	# R269：分辨率档读口（85/75——仅 boost_mode() 为真时被消费；boost 关时值无意义但
-	# 保持档值不回写，重开沿用 §3.1 写口关系）。脏值归 85（_normalized_setting 同口径）。
+	# R269：分辨率档读口（100/85/75——仅 boost_mode() 为真时被消费；boost 关时值无意义但
+	# 保持档值不回写，重开沿用 §3.1 写口关系）。≤75 归 75、≥100 归 100、其余归 85
+	#（脏值归 85——_normalized_setting 同口径）。
 	var raw: Variant = Meta.settings("boost_res")
-	var v: int = 85 if raw == null else clampi(int(raw), 75, 85)
-	return 75 if v == 75 else 85
+	var v: int = 85 if raw == null else int(raw)
+	if v <= 75:
+		return 75
+	return 100 if v >= 100 else 85
 
 
 static func boost_diag_state() -> int:
-	# R269：促%d 单源纯函数（0=关/1=开85%/2=开75%——诊断行状态键与设置行文案同源，
+	# R269：促%d 单源纯函数（0=关/1=开85%/2=开75%/3=开100%——诊断行状态键与设置行文案同源，
 	# 防显示态与 促%d 不一致；「模式没生效」类报障预防，R230 帽N 零激活盲区教训）。
 	# R291 UI 定格（用户反馈 vc89「连血条都动态…页面变来变去互相遮挡」）：深载自动
 	# 降档整刀删除——促键恒=用户档真值（战斗中画布不再变档，2 仅出现在用户手选 75；
 	# 真机实证促2 生效期 fps 仍 19-24=降档不买帧，瓶颈在物理侧）。
 	if not boost_mode():
 		return 0
-	return 2 if boost_res_notch() == 75 else 1
+	var notch := boost_res_notch()
+	if notch == 100:
+		return 3
+	return 2 if notch == 75 else 1
 
 
 # ── R289 深载门（A/B/C 三刀共用单源谓词） ─────────────────────────────
 # 判据：boost_mode() ∧ 深载闩（GameLoop._update_deep_load_at 战斗态滞回写入：
 # fps<34 持续 2s 置位 / fps>45 持续 4s 且驻留≥10s 且场地安静（R290 负载门）清位；
 # 34..45 死区清高帧侧计时、保留低帧累计（R290）；选卡/暂停冻结、菜单/结算清位）。
-# 消费面（禁任何一刀脱钩）：A weapon_lod_on（武器隔帧节流）/ B max_onscreen 40 与
+# 消费面（禁任何一刀脱钩）：A weapon_lod_on（武器隔帧节流）/ B
 # 玩家弹帽 120（R290：200→120）/ C 分辨率应急档已删（R291 UI 定格）+ R291 新增：
 # 副武四分频（Player）/ W9 命中帽减半+消弹查询半频（arc_slash）/ 弹道拖尾重绘深载
 # 门×2（projectile_base）。boost 关 → deep_load 恒 false（关态/桌面/headless 逐位不变承重墙）。
@@ -152,6 +158,7 @@ static var ladder_busy_down1_ms: float = 8.5   # 降档 1 → 0：窗均步冲�
 static var ladder_busy_down2_ms: float = 7.0   # 降档 2 → 1：窗均步冲刷耗时 <（另加场地安静）
 static var ladder_gap_down_ms: float = 16.9   # 降档：窗均墙钟帧间隔 ≤
 static var ladder_override: int = -1          # -1 自动 / 0 关（手机回现行 fps 闩）
+static var ladder_busy_scale: float = 1.0     # 门注入手机等效系数：PC 实耗乘它才与手机同口径升档（产品恒 1.0）
 static var load_tier_changes: int = 0         # 档变计数（notify_new_run 清位不计）
 static var _lad_win_t: float = 0.0
 static var _lad_win_n: int = 0

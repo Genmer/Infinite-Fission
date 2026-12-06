@@ -2,7 +2,7 @@
 # 覆盖（A 武器分键+隔帧节流 / B 深载密度帽 / C 75% 应急档）：
 #   d1 深载滞回：fps<34×2s 置位 / 34..45 死区保持 / >45×4s 清位 / boost 关恒 false /
 #      MENU 清位。
-#   d2 单谓词四消费点一致：deep 开 → weapon_lod_on ∧ 敌帽 40（R290：60→40）∧ 促1（R291：促键=用户档真值）；deep 关 → 90/促1；
+#   d2 单谓词四消费点一致：deep 开 → weapon_lod_on ∧ 敌帽 40（R290：60→40）∧ 促1（R291：促键=用户档真值）；deep 关 → 敌帽仍 40（R303：敌帽只看保帧模式）/促1；
 #      boost 关 → MAX_ONSCREEN/促0（关态逐位不变的正对照）。
 #   d3 C 渲染档（R291 UI 定格）：用户 85 + deep → 画布定格 612×1088 + zoom .85 +
 #      world_div .85（闩不改画布）；跨态（LEVEL_UP/PAUSED）同值；解除零写幂等。
@@ -185,7 +185,7 @@ func _d2_single_predicate() -> void:
 		PerfGovernor.boost_diag_state() == 1, str(PerfGovernor.boost_diag_state()))
 	PerfGovernor.deep_override = 0
 	_gl._apply_boost_resolution()
-	_check("d2 deep 关 → 敌帽 90", EnemySpawner.max_onscreen() == 90,
+	_check("d2 deep 关 → 敌帽仍 40（R303：只看保帧模式）", EnemySpawner.max_onscreen() == 40,
 		str(EnemySpawner.max_onscreen()))
 	_check("d2 deep 关 → 促1", PerfGovernor.boost_diag_state() == 1,
 		str(PerfGovernor.boost_diag_state()))
