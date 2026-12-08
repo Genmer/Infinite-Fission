@@ -116,6 +116,7 @@ func setup(p_data: WeaponData, p_player: Node2D, p_deps: Dictionary) -> void:
 			pooled.append(c)
 	for c in pooled:
 		if is_instance_valid(c) and c.get_parent() == self:
+			c._baked_clear()              # 先清宿主绘制节点上的实例，否则最后姿态冻在上面成残影
 			remove_child(c)
 			c.free()
 	_bake_hint = null

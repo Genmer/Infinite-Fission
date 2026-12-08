@@ -2,6 +2,7 @@
 # R301：近战烘焙缓存。宿主登记「图集格键 + 画笔回调」，自驱烘焙节点用共享 SubViewport
 # 出图写入一张全局图集（2048×2048，64px 栅格上的 2 的幂格），melee_batch_layer 的实例按
 # 「格原点 + 格尺寸档」取格。图集放不下时先丢无人引用的格，仍不够则整包搬移。
+# 手机恒开；电脑保帧开且有渲染器时同走（desktop_auto_on）。
 # 不声明 class_name（headless -s 套件不刷类缓存——projectile_body_mm.gd 同款纪律）。
 extends RefCounted
 
@@ -619,7 +620,7 @@ class Bake extends Node:
 		return out
 
 
-static var bake_override: int = -1             # -1 自动（手机）/ 0 强关 / 1 强开
+static var bake_override: int = -1             # -1 自动（手机；电脑保帧开且有渲染器同走）/ 0 强关 / 1 强开
 static var in_battle_first_bake := true:
 	set(p_v):
 		in_battle_first_bake = p_v
@@ -650,12 +651,18 @@ static var upload_gap_msec: int = UPLOAD_GAP_MSEC:
 static var _bake: Bake = null
 
 
+static func desktop_auto_on() -> bool:
+	# 电脑自动档 = 电脑上保帧模式开着且有渲染器（近战烘焙与手机同走）；无头没有渲染器、出图必失败，所以不算
+	return not GameConfig.is_mobile() and PerfGovernor.boost_mode() \
+			and DisplayServer.get_name() != "headless"
+
+
 static func bake_on() -> bool:
 	if bake_override == 0:
 		return false
 	if bake_override == 1:
 		return true
-	return GameConfig.is_mobile()
+	return GameConfig.is_mobile() or desktop_auto_on()
 
 
 static func bake_key(p_part, p_style, p_tint: Color, p_transcended: bool, p_crystal: bool,

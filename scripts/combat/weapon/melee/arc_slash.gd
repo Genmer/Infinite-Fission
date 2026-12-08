@@ -836,24 +836,29 @@ func _open_child_slashes(p_center: Vector2, p_request: Dictionary) -> void:
 
 
 # ── R294 子斩槽池（深载节点 churn 刀：子斩/回斩窗 new+free → 槽复用，DeathPop 池同款） ──
-const CHILD_SLOT_MAX := 16                     # 静态池上限（桌面 / 无宿主夹具；池空且满→溢出旧路径）
-const CHILD_SLOT_MAX_MOBILE := 96              # R301：手机每宿主分池上限
+const CHILD_SLOT_MAX := 16                     # 静态池上限（电脑自动档不成立时 / 无宿主夹具；池空且满→溢出旧路径）
+const CHILD_SLOT_MAX_MOBILE := 96              # R301：每宿主分池上限（手机；电脑自动档同取）
 static var _child_slots: Array[ArcSlash] = []  # 空闲槽栈（LIFO）
 static var _child_slot_active: int = 0         # 在外槽计数（acquire/release 双向记账——
                                                # 宿主整树释放的悬挂槽由 pop 侧 valid 剔除，
                                                # 计数只增不减=退化溢出新建，安全方向）
 static var child_slot_pool_enabled := true     # 一键回退（false=旧 new+free 全路径逐位）
 static var child_slot_max_override: int = -1   # R301：上限测试注入口（-1 自动）
-static var host_pool_override: int = -1        # R301：每宿主分池注入口（-1 自动=手机开 / 0 关 / 1 开）
+static var host_pool_override: int = -1        # R301：每宿主分池注入口（-1 自动=手机或电脑自动档开 / 0 关 / 1 开）
 static var _overflow_created: int = 0          # R301 遥测：溢出臂新建累计
 static var _child_slot_news: int = 0           # 遥测：新建累计（DeathPop _pool_news 同款）
 static var _child_slot_hits: int = 0           # 遥测：复用累计（DeathPop _pool_hits 同款）
 
 
+static func _host_pool_auto() -> bool:
+	# 读 desktop_auto_on() 而非 bake_on()：注入口强开烘焙不改变电脑上的池口径
+	return GameConfig.is_mobile() or MeleeBake.desktop_auto_on()
+
+
 static func child_slot_max() -> int:
 	if child_slot_max_override >= 0:
 		return child_slot_max_override
-	return CHILD_SLOT_MAX_MOBILE if GameConfig.is_mobile() else CHILD_SLOT_MAX
+	return CHILD_SLOT_MAX_MOBILE if _host_pool_auto() else CHILD_SLOT_MAX
 
 
 static func host_pool_on() -> bool:
@@ -861,7 +866,7 @@ static func host_pool_on() -> bool:
 		return false
 	if host_pool_override == 1:
 		return true
-	return GameConfig.is_mobile()
+	return _host_pool_auto()
 
 
 static func child_slot_pool_stats() -> Dictionary:
@@ -902,7 +907,7 @@ func _open_child_slash(p_center: Vector2, p_facing: float, p_ratio: float,
 	# R294 槽池取件：池弹复用（hits+1）/ 池空未满惰建（news+1）/ 池空已满或池关→
 	# 溢出走旧 new+add_child 路径（_slot_pooled=false，窗闭 queue_free）。复用槽先
 	# 清未尽孙代（_clear_children 回收入池的例外路径）再 reparent——单节点移动。
-	# R301：手机走每宿主分池（槽常挂宿主下，取槽零重挂）；桌面/夹具走静态池（口径不变）。
+	# R301：手机走每宿主分池（槽常挂宿主下，取槽零重挂）；电脑自动档成立时同走，其余走静态池。
 	var host: Node = weapon if (weapon != null and is_instance_valid(weapon)) else get_parent()
 	if host == null:
 		host = self
@@ -928,7 +933,8 @@ func _open_child_slash(p_center: Vector2, p_facing: float, p_ratio: float,
 			child._pool_host = ow
 	elif child_slot_pool_enabled:
 		while not _child_slots.is_empty():
-			var cand: ArcSlash = _child_slots.pop_back()
+			# 不带类型接：悬挂槽落进带类型的变量会先报脚本错误、中断开窗，轮不到下一行判废
+			var cand = _child_slots.pop_back()
 			if cand == null or not is_instance_valid(cand):
 				continue                      # 悬挂槽（宿主整树释放）——剔除不记账
 			child = cand

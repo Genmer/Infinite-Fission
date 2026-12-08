@@ -172,8 +172,11 @@ func _run() -> void:
 		_emul_floor_b = float(emul[3])
 		_emul_fix = float(emul[4]) if emul.size() >= 5 else 0.0
 	AudioServer.set_bus_mute(0, true)
+	var hidden_desktop: bool = (load("res://tests/_hidden_desktop.gd") as GDScript).call("install")
 	print("══ probe r301 mode=%s 后端=%s（vc99 构筑复刻，w65 困难，%ds）══" % [
 		_mode, _renderer_args(), _run_seconds])
+	if hidden_desktop:
+		print("  隐藏桌面：主视口不挂屏（兼容渲染器不交换缓冲，帧率读数不代表真实呈现）")
 	if _emul:
 		print("  手机等效仿真开：步相×%.2f 绘制×%.1f 渲染地板=%.1fms+%.4f×dc 固定+%.1fms/帧" % [
 			_emul_sim, _emul_draw, _emul_floor_a, _emul_floor_b, _emul_fix])
@@ -797,6 +800,8 @@ func _finish() -> void:
 		dtot += " %s×%d=%.0fµs/次→%dms" % [String(dr[0]), int(dr[1]),
 			(float(dr[2]) / float(dr[1])) if int(dr[1]) > 0 else 0.0, int(dr[2]) / 1000]
 	print("  逐类绘制（全程）%s" % dtot)
+	if OS.get_environment("IF_GODOT_HIDDEN_DESKTOP") == "1":
+		print("  隐藏桌面 重摘次数=%d" % int((load("res://tests/_hidden_desktop.gd") as GDScript).call("count")))
 	for l: String in (ds.get("_diag_lines") as Array):
 		if l.begins_with("["):
 			print("DIAG %s" % l)
