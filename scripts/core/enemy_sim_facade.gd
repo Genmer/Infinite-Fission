@@ -122,7 +122,14 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 	# （逐项次序同 tick 核消费支）；玩家引用整段解析一次（原每敌一次 _player()）
 	var inline := has_facade() and _inline_on()
 	var stride := Enemy._vis_stride()
+	# 步内常量循环前每步算一次下传 _present_fast（fullload_dim() 调用次数变化只影响翻转计数与锁存翻转时刻）
+	var fast := Enemy.present_fast_on()
+	var fl_dim := Enemy.fullload_dim()
+	var sfx_q := Enemy._state_fx_q()
+	var dec := 1 if (fl_dim or boost) else 0
 	var pnode: Node2D = null
+	var pnode_ok := false
+	var pnode_pos := Vector2.ZERO
 	var eidx := p_gl.spawner.active.size() - 1
 	while eidx >= 0:
 		var enemy := p_gl.spawner.active[eidx] as Enemy
@@ -130,14 +137,20 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 			if inline and enemy.sim_full and not enemy.dead:
 				if pnode == null:
 					pnode = enemy._player()
+					pnode_ok = pnode != null and is_instance_valid(pnode)
+					pnode_pos = pnode.global_position if pnode_ok else Vector2.ZERO
 				if stride <= 1:
 					enemy._vis_accum = 0.0
 					enemy._vis_n += 1
-					enemy._tick_visual(p_gd, 1 if boost else 0)
+					if fast:
+						enemy._present_fast(p_gd, 1 if boost else 0, dec, pnode_ok, pnode_pos, fl_dim, sfx_q)
+					else:
+						enemy._tick_visual(p_gd, 1 if boost else 0)
+						enemy._tick_fade_flash(p_gd)
 				else:
 					enemy._tick_presentation(p_gd)
-				enemy._tick_fade_flash(p_gd)
-				_consume_row(enemy, pnode if is_instance_valid(pnode) else null)
+					enemy._tick_fade_flash(p_gd)
+				_consume_row(enemy, pnode if pnode_ok else null)
 			else:
 				enemy.tick(p_gd)
 		eidx -= 1

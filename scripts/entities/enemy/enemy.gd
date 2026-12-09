@@ -305,6 +305,7 @@ var _vis_off_q: Vector2 = Vector2.INF
 static var visual_stride_override: int = 0      # 默认 0=关（跳拍率 <2% 时省不抵付）；-1 自动 / 2、3 强制
 static var visual_write_merge: bool = true      # false = _tick_visual 尾三写点逐属性写（原样）
 static var sfx_q_passdown: bool = true          # 回滚开关：false = 四个状态表现子函数各自读档（改前路径）
+static var present_fast_override: int = -1      # 快路径（_present_fast）回滚开关：-1 自动=开 / 0 关 / 1 强制开
 static var vis_beat_frame: int = -1             # 测试注入口：≥0 代替 Engine.get_physics_frames() 做错拍相位
 static var _stride_fs: int = -1
 static var _stride_val: int = 1
@@ -3033,6 +3034,208 @@ func _tick_visual(p_game_delta: float, p_boost: int = -1) -> void:
 	_apply_body_tint(p_game_delta)
 
 
+static func present_fast_on() -> bool:
+	# 快路径回滚读口：-1 自动=开 / 0 关（走原路径）/ 1 强制开；无档位条件
+	return present_fast_override != 0
+
+
+# 快路径支持的分型 = _tick_visual match 里可内联的分支（含 _ 默认分支的各分型）；elite/boss1~7 走原路径
+const PRESENT_FAST_KINDS: Dictionary = {
+	&"grunt": true, &"dart": true, &"bastion": true, &"volatile": true, &"rift": true,
+	&"shieldlancer": true, &"warden": true, &"phase": true, &"revenant": true,
+	&"hexcaster": true, &"longbow": true,
+	&"spitter": true, &"imp": true, &"frostling": true, &"woodbird": true, &"aquasquirt": true,
+	&"bogslime": true, &"bogspitter": true, &"boguard": true, &"bogleaper": true, &"marshmaw": true,
+}
+
+
+func _present_fast(p_dt: float, p_boost: int, p_dec_hidden: int, p_player_ok: bool, p_player_pos: Vector2,
+		p_fl_dim: bool, p_sfx_q: int) -> void:
+	# 与 _tick_visual + _tick_fade_flash 逐步等价（写点次序同）——改一处必须同步另一处。
+	# 步内常量由调用方每步算一次下传：p_dec_hidden = 1 if (fullload_dim() or boost) else 0、
+	# p_player_ok/p_player_pos = _player() 的解析结果、p_fl_dim = fullload_dim()、p_sfx_q = _state_fx_q()。
+	if not PRESENT_FAST_KINDS.has(_kind):
+		_tick_visual(p_dt, p_boost)
+		_tick_fade_flash(p_dt)
+		return
+	var boost: bool = (p_boost == 1) if p_boost >= 0 else PerfGovernor.boost_mode()
+	# _is_vis_cullable() 内联（便宜的先判；全是无副作用的读）
+	if boost and _spawn_left <= 0.0 and _wobble_left <= 0.0 and _flash_left <= 0.0 \
+			and _dash_state != 1 and _blink_state != 1 and not _fuse_armed and _fuse_left <= 0.0 \
+			and PerfGovernor.boost_mode() and not is_boss() \
+			and not VIS_CULL_RECT.has_point(global_position):
+		_anim_t += p_dt
+	else:
+		if (p_dec_hidden == 1) != _fullload_decor_hidden:
+			_apply_fullload_decor(p_dec_hidden)
+		_anim_t += p_dt
+		var sx := _base_scale
+		var sy := _base_scale
+		var rot := 0.0
+		var off := Vector2.ZERO
+		match _kind:
+			&"dart":
+				rot = ((p_player_pos - global_position).normalized().angle() + PI * 0.5) if p_player_ok else PI * 0.5
+				match _dash_state:
+					1:
+						sx = _base_scale * DASH_CHARGE_SQUASH
+						sy = _base_scale * (2.0 - DASH_CHARGE_SQUASH)
+						off = Vector2(sin(_anim_t * 84.0), cos(_anim_t * 67.0)) * 1.3 * _base_scale
+					2:
+						sx = _base_scale * 0.75
+						sy = _base_scale * DASH_STRETCH
+					3:
+						sx = _base_scale * 1.12
+						sy = _base_scale * 0.9
+					_:
+						sx = _base_scale * 0.92
+						sy = _base_scale * 1.08
+			&"bastion":
+				var breathe_b := 1.0 + 0.02 * sin(_anim_t * 3.4 + float(uid % 32))
+				sx = _base_scale * breathe_b
+				sy = _base_scale * (2.0 - breathe_b)
+				_tick_bastion_armor(p_dt)
+			&"volatile":
+				rot = 0.05 * sin(_anim_t * 3.0 + float(uid % 32))
+				var grow := 1.0
+				if _fuse_armed:
+					var prog := 1.0 - clampf(_fuse_left / VOLATILE_FUSE_TIME, 0.0, 1.0)
+					grow = 1.0 + 0.5 * prog * prog
+					if _fuse_left <= VOLATILE_FUSE_TIME * 0.25:
+						grow = 1.5
+						off = Vector2(sin(_anim_t * 92.0), cos(_anim_t * 76.0)) * 1.6 * _base_scale
+					_set_volatile_face(2 if _fuse_left <= VOLATILE_FUSE_TIME * 0.25 else 1)
+				else:
+					_set_volatile_face(0)
+				sx = _base_scale * grow
+				sy = _base_scale * grow
+			&"rift":
+				rot = 0.05 * sin(_anim_t * 3.4 + float(uid % 32))
+				var breathe_r := 1.0 + 0.03 * sin(_anim_t * 5.2 + float(uid % 32))
+				if _blink_state == 1:
+					var prog_r := 1.0 - clampf(_blink_left / maxf(_blink_prep, 0.01), 0.0, 1.0)
+					breathe_r *= 1.0 - 0.25 * prog_r
+				sx = _base_scale * breathe_r
+				sy = _base_scale * breathe_r
+			&"shieldlancer", &"warden":
+				if p_player_ok:
+					rot = (p_player_pos - global_position).angle() + PI * 0.5
+				var breathe_s := 1.0 + 0.025 * sin(_anim_t * 3.8 + float(uid % 32))
+				sx = _base_scale * breathe_s
+				sy = _base_scale * (2.0 - breathe_s)
+			&"phase", &"revenant":
+				rot = 0.07 * sin(_anim_t * 4.2 + float(uid % 32))
+				var breathe_p := 1.0 + 0.035 * sin(_anim_t * 5.4 + float(uid % 32))
+				if _blink_state == 1:
+					var prog_p := 1.0 - clampf(_blink_left / maxf(_blink_prep, 0.01), 0.0, 1.0)
+					breathe_p *= 1.0 - 0.25 * prog_p
+				sx = _base_scale * breathe_p
+				sy = _base_scale * breathe_p
+			&"hexcaster":
+				var cast_glow_h := 1.0 - clampf(fire_cd_left / maxf(fire_cd, 0.01), 0.0, 1.0)
+				var breathe_h := 1.0 + 0.03 * sin(_anim_t * 4.0 + float(uid % 32)) 				+ 0.12 * pow(cast_glow_h, 2.0)
+				sx = _base_scale * breathe_h
+				sy = _base_scale * (2.0 - breathe_h)
+			&"longbow":
+				rot = ((p_player_pos - global_position).normalized().angle() + PI * 0.5) if p_player_ok else PI * 0.5
+				sx = _base_scale * 0.94
+				sy = _base_scale * 1.06
+			_:
+				rot = 0.06 * sin(_anim_t * 3.1 + float(uid % 32))
+				var breathe_g := 1.0 + 0.035 * sin(_anim_t * 5.0 + float(uid % 32))
+				sx = _base_scale * breathe_g
+				sy = _base_scale * (2.0 - breathe_g)
+		if _hit_jolt_left > 0.0:
+			_hit_jolt_left = maxf(_hit_jolt_left - p_dt, 0.0)
+			off += _hit_jolt_dir * 6.0 * (_hit_jolt_left / 0.09)
+		if _wobble_left > 0.0:
+			_wobble_left = maxf(_wobble_left - p_dt, 0.0)
+			var bt := 1.0 - _wobble_left / WOBBLE_TIME
+			var s := 1.0 + 0.22 * exp(-4.5 * bt) * sin(bt * 22.0)
+			sx = _base_scale * s
+			sy = _base_scale * (2.0 - s)
+		if _spawn_left > 0.0:
+			_spawn_left = maxf(_spawn_left - p_dt, 0.0)
+			var bt_spawn := 1.0 - _spawn_left / SPAWN_TIME
+			var c1 := 1.70158
+			var c3 := c1 + 1.0
+			var f := 1.0 + c3 * pow(bt_spawn - 1.0, 3.0) + c1 * pow(bt_spawn - 1.0, 2.0)
+			sx *= f
+			sy *= f
+		var sx_q := int(floorf(sx * 64.0))
+		var sy_q := int(floorf(sy * 64.0))
+		var rot_q := int(floorf(rot * 57.29578))
+		var off_q := Vector2(floorf(off.x * 4.0), floorf(off.y * 4.0))
+		if visual_write_merge:
+			if _vis_tx_stale:
+				_vis_tx_stale = false
+				_vis_sx_v = sx
+				_vis_sy_v = sy
+				_vis_rot_v = rot
+				_vis_off_v = off
+				_vis_sx_q = sx_q
+				_vis_sy_q = sy_q
+				_vis_rot_q = rot_q
+				_vis_off_q = off_q
+				_sprite.transform = Transform2D(rot, Vector2(sx, sy), 0.0, off)
+			elif sx_q != _vis_sx_q or sy_q != _vis_sy_q or rot_q != _vis_rot_q or off_q != _vis_off_q:
+				if sx_q != _vis_sx_q or sy_q != _vis_sy_q:
+					_vis_sx_q = sx_q
+					_vis_sy_q = sy_q
+					_vis_sx_v = sx
+					_vis_sy_v = sy
+				if rot_q != _vis_rot_q:
+					_vis_rot_q = rot_q
+					_vis_rot_v = rot
+				if off_q != _vis_off_q:
+					_vis_off_q = off_q
+					_vis_off_v = off
+				_sprite.transform = Transform2D(_vis_rot_v, Vector2(_vis_sx_v, _vis_sy_v), 0.0, _vis_off_v)
+		elif _vis_tx_stale:
+			_vis_tx_stale = false
+			_vis_sx_q = sx_q
+			_vis_sy_q = sy_q
+			_vis_rot_q = rot_q
+			_vis_off_q = off_q
+			_sprite.scale = Vector2(sx, sy)
+			_sprite.rotation = rot
+			_sprite.position = off
+		else:
+			if sx_q != _vis_sx_q or sy_q != _vis_sy_q:
+				_vis_sx_q = sx_q
+				_vis_sy_q = sy_q
+				_sprite.scale = Vector2(sx, sy)
+			if rot_q != _vis_rot_q:
+				_vis_rot_q = rot_q
+				_sprite.rotation = rot
+			if off_q != _vis_off_q:
+				_vis_off_q = off_q
+				_sprite.position = off
+		# 状态表现：活跃 / 刚翻转 / 空闲写拍 到点 → 原路径；写拍之外只推进两个计时（_tick_burn_flames
+		# 在 _burn_ember == null 时会建节点，空闲写拍不能省）
+		if elemental != null:
+			var burning: bool = elemental.burn_timer > 0.0
+			var chilled: bool = elemental.chill_timer > 0.0
+			var frozen: bool = elemental.freeze_timer > 0.0
+			var shocked: bool = elemental.gauges[GameConst.Element.LTG] > 0.0
+			var supercon: bool = elemental.superconduct_active
+			var sig := (1 if burning else 0) | (2 if chilled else 0) | (4 if frozen else 0) \
+					| (8 if shocked else 0) | (16 if supercon else 0)
+			if sig != _sfx_sig or sig != 0 or _sfx_write_left - p_dt <= 0.0:
+				_tick_status_fx(p_dt, p_sfx_q)
+			else:
+				_sfx_accum += p_dt
+				_sfx_write_left -= p_dt
+		_apply_body_tint(p_dt)
+	if _fade_left > 0.0:
+		_fade_left -= p_dt
+		var fa := clampf(1.0 - _fade_left / FADE_IN_TIME, 0.0, 1.0)
+		modulate.a = roundf(fa * 3.0) / 3.0
+	if _flash_left > 0.0:
+		_flash_left -= p_dt
+		_apply_flash(clampf(_flash_left / FLASH_TIME, 0.0, 1.0), 1 if (p_fl_dim or _mm_on) else 0)
+
+
 func _dart_rotation() -> float:
 	# E2 贴图朝上 → 旋转对齐玩家方向
 	var player := _player()
@@ -3112,7 +3315,7 @@ func _tick_boss(p_game_delta: float) -> void:
 		_shadow.modulate.a = 0.85 + 0.15 * sin(_anim_t * 1.6)
 
 
-func _apply_flash(p_amount: float) -> void:
+func _apply_flash(p_amount: float, p_tex_path: int = -1) -> void:
 	# 受击闪白（shader 占位：flash_amount 0→1 白色混合）
 	# R202 ③：>0 起闪挂回材质（take_result 1.0 / 窗口内衰减值）；归 0 窗外摘除
 	# （_sprite.material = null 恢复 2D 批处理——闪白窗 0.06s 外全程无逐敌 shader）。
@@ -3132,7 +3335,8 @@ func _apply_flash(p_amount: float) -> void:
 	# 排除分型/门关的逐敌 Sprite 敌）。
 	if _material == null:
 		return
-	if fullload_dim() or _mm_on:
+	# p_tex_path：-1 自查 / 0、1 = _present_fast 下传的 fullload_dim() or _mm_on
+	if (fullload_dim() or _mm_on) if p_tex_path < 0 else p_tex_path == 1:
 		if _sprite == null:
 			return
 		if _sprite.material == _material:
@@ -3268,7 +3472,7 @@ void fragment() {\n\
 # 只读 ElementalState（tick ⑤ 阶段已先行更新），game_delta 通道（顿帧/暂停自然冻结）。
 # 节点惰性创建（卫星球同模式）、随池实例存活；贴图 TextureFactory 惰性缓存共享；
 # 染色走 self_modulate（无逐敌 shader）；小电弧折线用预生成顶点池轮换（零逐帧随机顶点生成）。
-func _tick_status_fx(p_game_delta: float) -> void:
+func _tick_status_fx(p_game_delta: float, p_sfx_q: int = -1) -> void:
 	if elemental == null:
 		return
 	var burning: bool = elemental.burn_timer > 0.0
@@ -3286,14 +3490,14 @@ func _tick_status_fx(p_game_delta: float) -> void:
 	var sig := (1 if burning else 0) | (2 if chilled else 0) | (4 if frozen else 0) \
 		| (8 if shocked else 0) | (16 if supercon else 0)
 	if sig != _sfx_sig or _sfx_write_left <= 0.0 \
-			or (sig != 0 and _sfx_lazy_pending(burning, chilled, frozen, shocked, supercon)):
+			or (sig != 0 and _sfx_lazy_pending(burning, chilled, frozen, shocked, supercon, p_sfx_q)):
 		_sfx_sig = sig
 		_sfx_write_left = STATUS_FX_WRITE_INTERVAL
 		var dt := _sfx_accum
 		_sfx_accum = 0.0
 		if sfx_q_passdown:
 			# 满载门带翻转计数；同一次调用里重复读没有新信息，读一次下传
-			var q := _state_fx_q()
+			var q := p_sfx_q if p_sfx_q >= 0 else _state_fx_q()
 			_tick_burn_flames(dt, burning, q)
 			_tick_frost(chilled, frozen, q)
 			_tick_shock_fx(dt, shocked, q)
@@ -3307,14 +3511,14 @@ func _tick_status_fx(p_game_delta: float) -> void:
 
 
 func _sfx_lazy_pending(p_burning: bool, p_chilled: bool, p_frozen: bool, p_shocked: bool,
-		p_supercon: bool) -> bool:
+		p_supercon: bool, p_q: int = -1) -> bool:
 	# 惰性建件判据（R202 ⑤ 迫写条件②；预算感知——低档预算 0 的件永不建、不构成
 	# 迫写条件，30Hz 节流在低档不被击穿）
 	if p_burning and _burn_ember == null:
 		return true
 	if not (p_chilled or p_frozen or p_shocked or p_supercon):
 		return false                    # 非燃烧四标志全假必 false——省一次档位读（本步 _apply_fullload_decor 已读过 fullload_dim，滞回闩不变）
-	var q := _state_fx_q()
+	var q := p_q if p_q >= 0 else _state_fx_q()
 	if (p_chilled or p_frozen) and FROST_SHARD_BUDGET[q] > 0 and _frost_shards.is_empty():
 		return true
 	if p_frozen and q >= FROST_RING_MIN_Q and _frost_ring == null:
