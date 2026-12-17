@@ -265,9 +265,25 @@ func _on_tick_post(p_game_delta: float) -> void:
 			if _pulse_left <= 0.0:
 				orbit_field.gravity_pulse()
 				_pulse_left += maxf(_fire_interval(), PULSE_MIN_INTERVAL)
+	# 快路径开：开窗且走烘焙的槽走 _tick_fast（逆变换 / _crystal_visual_on / 步内常量每拍至多算一次下传）；其余照旧 tick
+	var fast := ArcSlash.tick_fast_on()
+	var got := false
+	var inv := Transform2D()
+	var crystal_on := false
 	for slash in _slash_pool:
 		if is_instance_valid(slash):
-			slash.tick(p_game_delta, muzzle_position())
+			var center := muzzle_position()
+			if fast and slash.window_left > p_game_delta and slash._baked_on:
+				if not got:
+					got = true
+					slash._fast_consts()
+					if not ArcSlash._fast_trim:
+						crystal_on = slash._crystal_visual_on()
+					inv = global_transform.affine_inverse()
+				slash._tick_fast(p_game_delta, center, inv, ArcSlash._fast_trim,
+						ArcSlash._fast_quality, crystal_on)
+			else:
+				slash.tick(p_game_delta, center)
 
 
 func _tick_guard_arc(p_game_delta: float) -> void:

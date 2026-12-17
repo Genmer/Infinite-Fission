@@ -31,6 +31,7 @@ void fragment() {
 }
 "
 
+const WINDOW_PARTS := 6                          # 一个刀窗的部件数（= ArcSlash.PART_COUNT：拖尾残影刀 0/1、前导残影刀 0/1、本体刀、刀尖弧光）
 static var per_frame_loop_iters: int = 0       # _process 内循环迭代数（应恒为 0）
 static var _material_res: ShaderMaterial = null
 
@@ -129,6 +130,76 @@ func write(p_i: int, p_pos: Vector2, p_rot: float, p_size: float, p_tile: int,
 		_buf[o + 10] = p[t + 8]
 		_tile_of[p_i] = p_tile
 	_dirty = true
+
+
+func write_window(p_base: int, p_pos: Vector2, p_bscale: float, p_sweep: float, p_tip_rot: float,
+		p_tip_size: float, p_rot: Array[float], p_trail_drawn: int, p_lead_drawn: int,
+		p_tiles: PackedInt32Array) -> void:
+	# 整窗批量写：p_base 起 6 个部件（ArcSlash.PART_*：拖尾残影刀 0/1、前导残影刀 0/1、本体刀、刀尖弧光）的
+	# 旋转 / 尺寸 / 格号 / 透明度按 ArcSlash._pose_write 的同一规则定，没画的部件清空，逐部件与 write 同逻辑同序。
+	# 之后函数体会换成原生实现而调用点不动，所以部件的书写规则全收在这里、调用方只传算好的姿态。
+	var p := PackedFloat32Array()
+	var got_p := false
+	for k in range(WINDOW_PARTS):
+		var i := p_base + k
+		if i < 0 or i >= _count:
+			continue
+		var rot := 0.0
+		var size := 0.0
+		var tile := -1
+		if k < 2:
+			if k < p_trail_drawn:
+				rot = p_rot[k]
+				size = p_bscale
+				tile = p_tiles[k]
+		elif k < 4:
+			if k - 2 < p_lead_drawn:
+				rot = p_rot[k]
+				size = p_bscale
+				tile = p_tiles[k]
+		elif k == 4:
+			rot = p_sweep
+			size = p_bscale
+			tile = p_tiles[4]
+		else:
+			rot = p_tip_rot
+			size = p_tip_size
+			tile = p_tiles[5]
+		var o := i * 12
+		if tile < 0:
+			_buf[o] = 0.0
+			_buf[o + 1] = 0.0
+			_buf[o + 4] = 0.0
+			_buf[o + 5] = 0.0
+			_tile_of[i] = -1                     # 同 write：不复位则再写同格号时跳过颜色
+			_dirty = true
+			continue
+		if not got_p:
+			p = Bake.place()                     # 同 write：清空分支不取摆放表
+			got_p = true
+		var t := tile * 12
+		if t + 9 > p.size():
+			continue                            # 格号已不在当前图集
+		var tr := p[t + 2] * size
+		var cs := cos(rot)
+		var sn := sin(rot)
+		var bx := p[t] * tr
+		var by := p[t + 1] * tr
+		var sx := p[t + 4] * p[t + 3] * size
+		var sy := p[t + 5] * p[t + 3] * size
+		_buf[o] = cs * sx
+		_buf[o + 1] = -sn * sy
+		_buf[o + 3] = p_pos.x + bx * cs - by * sn
+		_buf[o + 4] = sn * sx
+		_buf[o + 5] = cs * sy
+		_buf[o + 7] = p_pos.y + bx * sn + by * cs
+		_buf[o + 11] = 1.0
+		if _tile_of[i] != tile:
+			_buf[o + 8] = p[t + 6]
+			_buf[o + 9] = p[t + 7]
+			_buf[o + 10] = p[t + 8]
+			_tile_of[i] = tile
+		_dirty = true
 
 
 func _process(_delta: float) -> void:

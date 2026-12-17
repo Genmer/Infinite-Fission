@@ -446,6 +446,93 @@ func tick(p_game_delta: float, p_center: Vector2) -> void:
 	_tick_echo(p_game_delta)                         # §7.2：回斩倒计时（窗闭后仍须推进）
 
 
+# 烘焙路径快路径（_tick_fast）回退开关：-1 自动（开）/ 0 关，走 tick / 1 强制开
+static var tick_fast_override: int = -1
+static var _fast_frame: int = -1               # 步内常量缓存的帧戳键（GameConfig.frame_stamp 每物理步 +1）
+static var _fast_trim: bool = false            # 本步的 PerfGovernor.visual_trim_on()
+static var _fast_quality: int = 0              # 本步的 _fx_quality()
+
+
+static func tick_fast_on() -> bool:
+	if tick_fast_override == 0:
+		return false
+	return true
+
+
+func _fast_consts() -> void:
+	# trim / quality 是全局步内不变量：每帧首个快路径调用算一次，同帧直读
+	var f: int = GameConfig.frame_stamp
+	if f != _fast_frame:
+		_fast_frame = f
+		_fast_trim = PerfGovernor.visual_trim_on()
+		_fast_quality = _fx_quality()
+
+
+func _tick_fast(p_game_delta: float, p_center: Vector2, p_inv_xform: Transform2D,
+		p_trim: bool, p_quality: int, p_crystal: bool) -> void:
+	# 烘焙路径快路径：与 tick 的开窗分支逐步等价、改一处必须同步另一处。
+	# 只接本步不会走到窗末的开窗刀窗（逆变换、步内常量由调用方算一次下传），其余原样转回 tick。
+	# 前提：宿主变换与 _crystal_visual_on() 的结果在一步内不变（命中链不写它们），本件与后面排到的刀窗都用下传值；
+	# 日后在命中链里加「命中位移 / 命中换元素」类效果时，这两项须改回逐窗现算。
+	if not tick_fast_on() or not _baked_on or not (window_left > p_game_delta) \
+			or weapon == null or not is_instance_valid(weapon):
+		tick(p_game_delta, p_center)
+		return
+	var ow := weapon as OrbitWeapon
+	var layer: Node2D = ow.melee_layer() if ow != null else null
+	# 宿主绘制节点 / 图集格集合为空时原路径在写实例处报错中止——同样转回 tick，不另设兜底
+	if layer == null or _baked_set == null:
+		tick(p_game_delta, p_center)
+		return
+	var center := strike_center if strike_center != Vector2.INF else p_center
+	position = p_inv_xform * center
+	window_left -= p_game_delta                 # 前提已保证大于 0，与 maxf(window_left - p_game_delta, 0.0) 同值
+	_judge_arc(center)
+	var chance := _bullet_block_chance()
+	if chance > 0.0 and _nullify_due():
+		_nullify_enemy_bullets(center, _nullify_fold(chance))
+	# 以下三处判断与 tick 同序保留：命中链中途重铺本件（质变重铺池 → spawn）时仍与原路径一致
+	if window_left <= 0.0 and not _expire_fired:
+		_expire_fired = true
+		_dispatch_window_expire(center)
+		_arm_echo(center)
+	_dash_shown = false
+	if _baked_on:
+		if window_left > 0.0:
+			var half := deg_to_rad(arc_deg) * 0.5
+			var progress := clampf(1.0 - window_left / OrbitWeapon.SLASH_WINDOW, 0.0, 1.0)
+			wp_bscale = blade_visual_scale()
+			var eff_p := (1.0 - progress) if sweep_reverse else progress
+			wp_sweep = facing - half + 2.0 * half * clampf(eff_p * 1.15, 0.0, 1.0)
+			wp_trail_drawn = 0
+			if not p_trim:
+				for k in range(1 if (p_crystal and p_quality == 0) else 2):
+					var tp := eff_p - 0.16 * float(k + 1)
+					if tp <= 0.0:
+						continue
+					wp_rot[k] = facing - half + 2.0 * half * clampf(tp * 1.15, 0.0, 1.0)
+					wp_trail_drawn += 1
+			wp_lead_drawn = 0
+			if not p_trim and transcended and blade_style != STYLE_GREATSWORD:
+				for k in range(T2_GHOST_AHEAD):
+					var tf := eff_p + 0.16 * float(k + 1)
+					if tf >= 1.0:
+						continue
+					wp_rot[PART_LEAD0 + k] = facing - half + 2.0 * half * clampf(tf * 1.15, 0.0, 1.0)
+					wp_lead_drawn += 1
+			layer.write_window(_inst_slot * PART_COUNT, position, wp_bscale, wp_sweep,
+				wp_sweep - deg_to_rad(TIP_ARC_DEG) * 0.5 - TIP_PAINT_ROT, slash_radius, wp_rot,
+				wp_trail_drawn, wp_lead_drawn, _baked_set.tiles)
+		else:
+			_baked_clear()
+	else:
+		queue_redraw()
+	if not _child_slashes.is_empty():
+		_tick_children(p_game_delta, p_center)
+	if not (_echo_left < 0.0):
+		_tick_echo(p_game_delta)
+
+
 func _bullet_block_chance() -> float:
 	# ⑥ 统一掷骰口（§3.1）：spawn 快照 >= 0 优先（W13 传 melee.block_chance 快照）；
 	# 缺省 -1 = 旧口径——weapon 真件在侧回落 weapon.bullet_block_chance()（nullify
@@ -1015,9 +1102,23 @@ func _tick_children(p_game_delta: float, p_center: Vector2) -> void:
 	# （_echo_left<0）∧ 自身无活动子代 的子件出活动链——池槽回池复用、溢出件
 	# queue_free。深度优先：child.tick 内其 _tick_children 先跑（孙代先于子代回收）。
 	# 池关（回退臂）不扫描——子件保持至 _clear_children（旧口径逐位）。
-	for child in _child_slashes:
-		if child != null and is_instance_valid(child):
-			child.tick(p_game_delta, p_center)
+	# 快路径开且有子件、宿主有效：子件走 _tick_fast（逆变换 / _crystal_visual_on / 步内常量算一次下传），否则照旧 tick
+	if tick_fast_on() and not _child_slashes.is_empty() \
+			and weapon != null and is_instance_valid(weapon):
+		_fast_consts()
+		var trim := _fast_trim
+		var quality := _fast_quality
+		var crystal_on := false
+		if not trim:
+			crystal_on = _crystal_visual_on()
+		var inv := weapon.global_transform.affine_inverse()
+		for child in _child_slashes:
+			if child != null and is_instance_valid(child):
+				child._tick_fast(p_game_delta, p_center, inv, trim, quality, crystal_on)
+	else:
+		for child in _child_slashes:
+			if child != null and is_instance_valid(child):
+				child.tick(p_game_delta, p_center)
 	if not child_slot_pool_enabled or _child_slashes.is_empty():
 		return
 	_keep_buf.clear()                            # R301 A-T9：成员缓冲，免每拍新建数组
