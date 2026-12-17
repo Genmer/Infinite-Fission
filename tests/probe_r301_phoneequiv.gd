@@ -94,6 +94,9 @@ var _f2_step_us: int = 0                   # 本帧各物理步步相和（仿�
 var _slow_step: Dictionary = {}            # 本秒最慢一步：tot 仿真后 / real 实耗含脚本绘制 / draw 脚本绘制 / pos 秒内步序
 var _slow_frame: Dictionary = {}           # 本秒最慢一帧：gap 墙钟间隔 / segs 余段构成 / step 步相和
 var _hist: PackedInt32Array = PackedInt32Array()   # 本秒步步相直方（仿真后 ms，2ms 一档，30 档封顶）
+const CANARY_N := 1600                     # 机器状态自检的循环次数（本机安静时约 20µs；读数是整数 µs，太短量化太粗）
+var _canary_x := 1.0                       # 自检累加器（成员变量，循环不被折叠）
+var _can_us: PackedInt32Array = PackedInt32Array()   # 本秒：每步自检耗时 µs（不入手相）
 var _fsegs: Dictionary = {}                # 本帧五段（渲前补时取上一帧渲染实测做差）
 var _last_render_us: int = 0               # 上帧 物服+闲相+渲前+渲中 实测和
 var _last_dc: int = 0                      # 上秒末帧 draw call 数（渲染地板按它算）
@@ -106,6 +109,8 @@ var _strike_n := 0                         # 上秒采样：贴身可砍刀数
 var _last_sec_us: int = 0                  # 上次秒表时戳（墙钟秒校验——Timer 走 idle delta，非墙钟）
 var _rof := 1.0                            # R301_ROF：player.rof_mult（全武器节拍 ÷ 倍率）
 var _copies := 0                           # R301_COPIES：0 无 / 1 = W9+W8 各一 / ≥2 = 再加一件 W9 副本
+var _fixed_scene := false                  # R301_FIXED=1：固定场面模式（成对测量用，见 _run 内说明）
+var _sec_n := 0                            # 秒表行计数（固定场面模式的秒标签）
 signal step_done(p_st_us: int, p_spin_us: int, p_draw_us: int, p_x: int)   # 步末回调：导出挂件用，无监听零成本
 signal idle_done(p_us: int)                                                 # 闲相末回调：导出挂件取每迭代闲相（M2-E2），无监听零成本
 
@@ -161,6 +166,7 @@ func _run() -> void:
 	_crowd_r = float(_env("R301_CROWD", "0"))
 	_rof = float(_env("R301_ROF", "1"))
 	_copies = int(_env("R301_COPIES", "0"))
+	_fixed_scene = _env("R301_FIXED", "0") == "1"
 	if _env("R301_NATIVE", "1") == "0":
 		load("res://scripts/core/fission_sim.gd").set("NATIVE_SIM", false)   # 关模拟核对照臂
 	var emul := _env("R301_EMULATE", "").split(",")
@@ -197,6 +203,12 @@ func _run() -> void:
 	print("  平台门 is_mobile=%s" % str(root.get_node("/root/GameConfig").call("is_mobile")))
 	print("  90 档守卫开=%s 屏刷新注入=%s" % [str(GameLoop.sim90_guard_enabled),
 		str(GameLoop.screen_hz_override)])
+	if _fixed_scene:
+		# 固定场面模式：真实模式同种子两次跑场面也不同——结算队列时间闸按墙钟判、音效播放按墙钟节流且
+		# 每播一次在全局随机流上取一次音调。成对测量要同场面：时间闸关（调用方经 R301_SET 注入）、
+		# 每物理步一个渲染帧（调用方带 --fixed-fps 60）、这里掐掉音效播放（空播放器表 = play 直接返回）
+		if SfxBank.I != null:
+			SfxBank.I._players.clear()
 	# R301_HOOK：可选挂件脚本（res:// 路径）——开发方自带计时节点自己打印，主探针逻辑不变
 	var hook_path := _env("R301_HOOK", "")
 	if not hook_path.is_empty() and ResourceLoader.exists(hook_path):
@@ -222,6 +234,10 @@ func _run() -> void:
 	var rh: Variant = _gl.relic_handler
 	var rh_reg: Variant = rh.registry
 	rh.registry = null
+	var run_seed := int(_env("R301_SEED", "0"))
+	if _env("R301_SEED", "") != "":
+		seed(run_seed)
+		_gl.spawner.rng.seed = run_seed
 	if not _gl.start_run():
 		print("PROBE-FAIL start_run")
 		quit(1)
@@ -327,6 +343,16 @@ func _run() -> void:
 				_gl.player._summon_meta_base.append((src as WeaponBase).meta_atk_pct)
 		print("  常驻副本 %d 件（%s）" % [_gl.player._summon_copies.size(), " ".join(copy_ids)])
 	await _wait_bake()
+	if _env("R301_SEED", "") != "":
+		# 开表前再钉一次：烘焙等待的帧数随线程时序变，等待期间常驻节点消耗的全局随机数次数跟着变——
+		# 不重钉则同种子两次跑从第一秒起场面就不同，读数漂 25%~60%
+		seed(run_seed)
+		_gl.spawner.rng.seed = run_seed
+		rh.rng.seed = run_seed          # 遗物掷骰流默认带熵种子，不钉则遗物触发逐次运行不同
+		if _fixed_scene:
+			# 固定场面模式另钉卡池流：升级选卡每次开局重掷，选到的卡不同则构筑走向不同
+			_gl.card_generator.rng.seed = run_seed
+			_gl.card_generator._sublime_rng.seed = run_seed
 	_gl.wave_director.start_wave(65)
 	var sent := _FlushSentinel.new()
 	sent.probe = self
@@ -402,7 +428,9 @@ func _wait_bake() -> void:
 
 
 func _on_second() -> void:
-	var elapsed := int((Time.get_ticks_usec() - _t0_us) / 1000000)
+	# 固定场面模式跑得比墙钟快（每步一个渲染帧、不限帧），秒标签改按游戏秒计数——否则两次跑的秒标签对不上
+	_sec_n += 1
+	var elapsed := _sec_n if _fixed_scene else int((Time.get_ticks_usec() - _t0_us) / 1000000)
 	_drain_level_flow()
 	if _gl.state == GameConst.GameStatus.PAUSED:
 		_gl.change_state(GameConst.GameStatus.PLAYING)   # 离屏窗失焦自动暂停——探针强制续战
@@ -502,7 +530,15 @@ func _on_second() -> void:
 		hs.append(str(_hist[i]))
 	slow_s += " 直方=" + ":".join(hs)
 	_hist.fill(0)
-	print(head + fram + tail + emul_s + crowd_s + slow_s)
+	var can_s := ""
+	if not _can_us.is_empty():
+		var cs := _can_us
+		cs.sort()
+		var cn := cs.size()
+		can_s = " | 检次=%d 检低=%d 检中=%d 检高=%d 检峰=%d" % [
+			CANARY_N, cs[0], cs[cn >> 1], cs[int(float(cn - 1) * 0.9)], cs[cn - 1]]
+		_can_us = PackedInt32Array()
+	print(head + fram + tail + emul_s + crowd_s + slow_s + can_s)
 	_slow_step = {}
 	_slow_frame = {}
 	_emul_busy_us = 0
@@ -590,7 +626,18 @@ func _phys_flush_end() -> void:
 	_step_us += st
 	_step_max = maxi(_step_max, st)
 	_phys_end_us = now
+	_can_probe()
 	step_done.emit(st, spin, draw_us, 0)
+
+
+func _can_probe() -> void:
+	# 机器状态自检：固定工作量计时，不入步相。后台负载拖慢本进程时这秒读数不可信，判读按它作废（r301_gate.py）
+	var c0 := Time.get_ticks_usec()
+	for i in CANARY_N:
+		_canary_x = _canary_x * 1.0000001 + 1.0e-7
+	if _canary_x >= 2.0:
+		_canary_x -= 1.0
+	_can_us.append(Time.get_ticks_usec() - c0)
 
 
 func _find_w9() -> Node:

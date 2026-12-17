@@ -306,6 +306,8 @@ static var visual_stride_override: int = 0      # 默认 0=关（跳拍率 <2% �
 static var visual_write_merge: bool = true      # false = _tick_visual 尾三写点逐属性写（原样）
 static var sfx_q_passdown: bool = true          # 回滚开关：false = 四个状态表现子函数各自读档（改前路径）
 static var present_fast_override: int = -1      # 快路径（_present_fast）回滚开关：-1 自动=开 / 0 关 / 1 强制开
+static var flash_band_gate: bool = true         # 回滚开关：false = 受击闪白同档续闪不早退（原路径）
+static var tint_fused_gate: bool = true         # 回滚开关：false = 元素状态签名不下传、染色不早退（原路径）
 static var vis_beat_frame: int = -1             # 测试注入口：≥0 代替 Engine.get_physics_frames() 做错拍相位
 static var _stride_fs: int = -1
 static var _stride_val: int = 1
@@ -3213,6 +3215,7 @@ func _present_fast(p_dt: float, p_boost: int, p_dec_hidden: int, p_player_ok: bo
 				_sprite.position = off
 		# 状态表现：活跃 / 刚翻转 / 空闲写拍 到点 → 原路径；写拍之外只推进两个计时（_tick_burn_flames
 		# 在 _burn_ember == null 时会建节点，空闲写拍不能省）
+		var sig_down := -1                   # 元素状态签名下传（-1 = 子函数自查）
 		if elemental != null:
 			var burning: bool = elemental.burn_timer > 0.0
 			var chilled: bool = elemental.chill_timer > 0.0
@@ -3221,12 +3224,14 @@ func _present_fast(p_dt: float, p_boost: int, p_dec_hidden: int, p_player_ok: bo
 			var supercon: bool = elemental.superconduct_active
 			var sig := (1 if burning else 0) | (2 if chilled else 0) | (4 if frozen else 0) \
 					| (8 if shocked else 0) | (16 if supercon else 0)
+			if tint_fused_gate:
+				sig_down = sig
 			if sig != _sfx_sig or sig != 0 or _sfx_write_left - p_dt <= 0.0:
-				_tick_status_fx(p_dt, p_sfx_q)
+				_tick_status_fx(p_dt, p_sfx_q, sig_down)
 			else:
 				_sfx_accum += p_dt
 				_sfx_write_left -= p_dt
-		_apply_body_tint(p_dt)
+		_apply_body_tint(p_dt, sig_down)
 	if _fade_left > 0.0:
 		_fade_left -= p_dt
 		var fa := clampf(1.0 - _fade_left / FADE_IN_TIME, 0.0, 1.0)
@@ -3338,6 +3343,12 @@ func _apply_flash(p_amount: float, p_tex_path: int = -1) -> void:
 	# p_tex_path：-1 自查 / 0、1 = _present_fast 下传的 fullload_dim() or _mm_on
 	if (fullload_dim() or _mm_on) if p_tex_path < 0 else p_tex_path == 1:
 		if _sprite == null:
+			return
+		# 同档续闪且白变体贴图仍在身：下面只读不写，带门早退（flash_band_gate=false 走原路径）
+		if flash_band_gate and p_tex_path == 1 and p_amount > 0.0 and _flash_tex_on \
+		and _flash_tex_strong == (p_amount >= 0.5) and _sprite.texture == _flash_tex_last \
+		and FLASH_TEX and flash_write_dedupe and flash_same_tex_skip \
+		and not TexBucketHost.shortcircuit_place:
 			return
 		if _sprite.material == _material:
 			_sprite.material = null              # 摘除门开启前可能已挂的材质
@@ -3472,14 +3483,15 @@ void fragment() {\n\
 # 只读 ElementalState（tick ⑤ 阶段已先行更新），game_delta 通道（顿帧/暂停自然冻结）。
 # 节点惰性创建（卫星球同模式）、随池实例存活；贴图 TextureFactory 惰性缓存共享；
 # 染色走 self_modulate（无逐敌 shader）；小电弧折线用预生成顶点池轮换（零逐帧随机顶点生成）。
-func _tick_status_fx(p_game_delta: float, p_sfx_q: int = -1) -> void:
+func _tick_status_fx(p_game_delta: float, p_sfx_q: int = -1, p_sig: int = -1) -> void:
 	if elemental == null:
 		return
-	var burning: bool = elemental.burn_timer > 0.0
-	var chilled: bool = elemental.chill_timer > 0.0
-	var frozen: bool = elemental.freeze_timer > 0.0
-	var shocked: bool = elemental.gauges[GameConst.Element.LTG] > 0.0
-	var supercon: bool = elemental.superconduct_active
+	# p_sig >= 0 = 调用方读好的元素状态签名（下传），-1 = 自查
+	var burning: bool = (p_sig & 1) != 0 if p_sig >= 0 else elemental.burn_timer > 0.0
+	var chilled: bool = (p_sig & 2) != 0 if p_sig >= 0 else elemental.chill_timer > 0.0
+	var frozen: bool = (p_sig & 4) != 0 if p_sig >= 0 else elemental.freeze_timer > 0.0
+	var shocked: bool = (p_sig & 8) != 0 if p_sig >= 0 else elemental.gauges[GameConst.Element.LTG] > 0.0
+	var supercon: bool = (p_sig & 16) != 0 if p_sig >= 0 else elemental.superconduct_active
 	# R202 ⑤：写点 30Hz 降频——跳写期间累计 delta、写帧一次结清（电弧/落雷倒计时的
 	# 墙钟精度不漂移，只量化到 30Hz 拍）。写透三条件（缺一不可——
 	# verify_feedback_cases.gd:661-686 单次 _tick_status_fx(DT) 后即断挂件六行）：
@@ -3840,26 +3852,36 @@ static func _get_arc_patterns() -> Array[PackedVector2Array]:
 	return _arc_pattern_pool
 
 
-func _apply_body_tint(p_game_delta: float) -> void:
+func _apply_body_tint(p_game_delta: float, p_sig: int = -1) -> void:
 	# R217 刀A：本体染色 self_modulate **唯一写点**——每帧从 WHITE 起点确定性重算，
 	# 连续量全部量化 2 档（点燃呼吸 sin/感电频闪/吟唱进度/闪紫前摇），离散态系数固定
 	#（冻结/寒滞/狂暴常驻 0.18/入场强红 0.45）→ 同状态组合敌同帧同色 → 同桶同批
 	#（断批点从 ~敌数 降为 ≤ 档组合数）。状态位判据与 _tick_status_fx 头部同源直读。
+	# p_sig >= 0 = 调用方读好的元素状态签名（下传），-1 = 自查。签名全 0 且无其它染色项时下面
+	# 重算结果必是 WHITE 且与上次实写相同，带门早退（tint_fused_gate=false 走原路径）
+	if tint_fused_gate and visual_write_merge and p_sig == 0 and _cast_glow <= 0.0 \
+	and _blink_state != 1 and not _enrage_done and _tint_valid \
+	and _tint_last == Color.WHITE:
+		return
 	if _sprite == null:
 		return
 	if _enrage_done:
 		_red_tint_left = maxf(_red_tint_left - p_game_delta, 0.0)
 	var tint := Color.WHITE
 	if elemental != null:
-		if elemental.burn_timer > 0.0:
+		var burning := (p_sig & 1) != 0 if p_sig >= 0 else elemental.burn_timer > 0.0
+		var chilled := (p_sig & 2) != 0 if p_sig >= 0 else elemental.chill_timer > 0.0
+		var frozen := (p_sig & 4) != 0 if p_sig >= 0 else elemental.freeze_timer > 0.0
+		var shocked := (p_sig & 8) != 0 if p_sig >= 0 else elemental.gauges[GameConst.Element.LTG] > 0.0
+		if burning:
 			# 点燃橙红呼吸：sin 相位量化 2 档（≈1Hz 明暗交替，呼吸读感保持）
 			var breath := 0.46 if sin(_anim_t * 6.2) >= 0.0 else 0.30
 			tint = tint.lerp(PopPalette.ENEMY.lerp(PopPalette.XP, 0.45), breath)
-		if elemental.chill_timer > 0.0:
+		if chilled:
 			tint = tint.lerp(PopPalette.ELEMENT_COLORS[GameConst.Element.ICE].lerp(Color.WHITE, 0.45), 0.55)
-		if elemental.freeze_timer > 0.0:
+		if frozen:
 			tint = tint.lerp(PopPalette.PLAYER.lerp(Color.WHITE, 0.6), 0.88)
-		if elemental.gauges[GameConst.Element.LTG] > 0.0:
+		if shocked:
 			# 感电微频闪：46rad/s 方波量化（原 sin 连续值逐敌相位唯一）
 			tint = tint.lerp(Color.WHITE, 0.14 if sin(_anim_t * 46.0) > 0.0 else 0.0)
 	if _cast_glow > 0.0:

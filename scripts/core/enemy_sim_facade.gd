@@ -31,7 +31,6 @@ var _has_events: bool = false                 # 本 step 事件/接触空标记�
 var _has_contact: bool = false
 var _slot_enemy: Dictionary = {}              # slot -> Enemy
 var _last_step: Dictionary = {}               # 核 step 出批（writeback/事件/接触——per-enemy 消费）
-var _wb_index: Dictionary = {}                # slot -> writeback 行号
 var _pending_contact: Dictionary = {}         # slot -> dmg（径向臂命中，tick 消费点位结算）
 var _pending_events: Dictionary = {}          # slot -> Array[Dictionary]（volatile_explode 等）
 var _teleported_frame: Dictionary = {}        # slot -> true（BLINK 闪现帧——混合槽 sync 不重复推位）
@@ -130,15 +129,21 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 	var pnode: Node2D = null
 	var pnode_ok := false
 	var pnode_pos := Vector2.ZERO
-	var eidx := p_gl.spawner.active.size() - 1
+	var pplayer: Node2D = null             # 行消费用的玩家引用（与原 _consume_row 实参同值）
+	var bridge := _bridge_on               # 行消费内联用的步内常量（循环内无人写）
+	var has_events := _has_events
+	var has_contact := _has_contact
+	var radial := Enemy.CONTACT_RADIAL
+	var eidx := actives.size() - 1
 	while eidx >= 0:
-		var enemy := p_gl.spawner.active[eidx] as Enemy
+		var enemy := actives[eidx] as Enemy
 		if is_instance_valid(enemy):
 			if inline and enemy.sim_full and not enemy.dead:
 				if pnode == null:
 					pnode = enemy._player()
 					pnode_ok = pnode != null and is_instance_valid(pnode)
 					pnode_pos = pnode.global_position if pnode_ok else Vector2.ZERO
+					pplayer = pnode if pnode_ok else null
 				if stride <= 1:
 					enemy._vis_accum = 0.0
 					enemy._vis_n += 1
@@ -150,7 +155,70 @@ func tick_playing(p_gl: GameLoop, p_gd: float) -> void:
 				else:
 					enemy._tick_presentation(p_gd)
 					enemy._tick_fade_flash(p_gd)
-				_consume_row(enemy, pnode if pnode_ok else null)
+				var slot := enemy.sim_slot          # 行消费内联（与 _consume_row 函数体同构）
+				if slot >= 0 and bridge:
+					var i := enemy.sim_row
+					if i >= 0:
+						var dirty := _wb_dirty_a[i]
+						enemy.global_position = _wb_pos_a[i]
+						if dirty & 2:
+							enemy.knock_vel = _wb_knock_a[i]
+						if dirty & 4:
+							enemy._sim_wb_guard = true
+							enemy.ext_slow_left = _wb_esl_a[i]
+							enemy.ext_slow_mult = _wb_esm_a[i]
+							enemy._sim_wb_guard = false
+						if dirty & 8:
+							enemy.fuse_mark_left = _wb_fml_a[i]
+						if dirty & 16:
+							enemy.fuse_detonate_guard_left = _wb_gl_a[i]
+							enemy.charge_gain_cd_left = _wb_ccl_a[i]
+							enemy.detonate_icd_left = _wb_dil_a[i]
+						if dirty & 32:
+							enemy._reflect_cd = _wb_rcd_a[i]
+						if dirty & 64:
+							var armed := _wb_fuse_armed_a[i] != 0
+							var fuse_left := _wb_fl_a[i]
+							if armed:
+								if not enemy._fuse_armed:
+									enemy._fuse_armed = true
+									enemy._fuse_ring.visible = true
+									enemy._fuse_ring.progress = 0.0
+								enemy._fuse_left = fuse_left
+								enemy._fuse_ring.progress = 1.0 - clampf(fuse_left / enemy.VOLATILE_FUSE_TIME, 0.0, 1.0)
+								enemy._fuse_ring.queue_redraw()
+							elif enemy._fuse_armed:
+								enemy._fuse_armed = false
+								enemy._fuse_left = fuse_left
+								enemy._fuse_ring.visible = false
+						if dirty & 128:
+							enemy._dash_state = _wb_dash_state_a[i]
+							enemy._dash_left = _wb_dl_a[i]
+							enemy._dash_dir = _wb_dash_dir_a[i]
+						if dirty & 256:
+							enemy._player_vel_est = _wb_vest_a[i]
+							enemy._last_player_pos = _wb_last_a[i] if _wb_last_valid_a[i] != 0 else Vector2.INF
+					if has_events:
+						for ev in _pending_events.get(slot, []):
+							if String(ev.get("type", "")) == "volatile_explode" and not enemy.dead:
+								enemy._explode(pplayer)
+					if radial:
+						if has_contact and _pending_contact.has(slot) and pplayer != null and pplayer is Player:
+							(pplayer as Player).take_contact_damage(_pending_contact[slot] * enemy._affix_dmg_mult)
+					else:
+						if enemy._hit_area != null and enemy._contact_player != null \
+						and is_instance_valid(enemy._contact_player):
+							var sanctuary := false
+							if pplayer != null and pplayer is Player \
+							and enemy.behavior == GameConst.EnemyBehavior.CHASE \
+							and not enemy.is_boss() and (enemy.tags & GameConst.TAG_ELITE) == 0:
+								var sanctuary_r: float = (pplayer as Player).melee_sanctuary_r * 0.6
+								if sanctuary_r > 0.0:
+									sanctuary = enemy.global_position.distance_squared_to(pplayer.global_position) <= sanctuary_r * sanctuary_r
+							if sanctuary:
+								DebugStats.count(&"melee_enemy_suppressed")
+							else:
+								enemy._contact_player.take_contact_damage(enemy.contact_dmg * enemy._affix_dmg_mult)
 			else:
 				enemy.tick(p_gd)
 		eidx -= 1
@@ -252,7 +320,6 @@ static func release_slot(p_en: Enemy) -> void:
 func _cache_step_output(p_out: Dictionary) -> void:
 	_last_step = p_out
 	_bridge_on = native_on()
-	_wb_index.clear()
 	_pending_contact.clear()
 	_pending_events.clear()
 	_has_events = false
@@ -261,7 +328,6 @@ func _cache_step_output(p_out: Dictionary) -> void:
 	var slots: PackedInt32Array = wb.get("slots", PackedInt32Array())
 	for i in range(slots.size()):
 		var s: int = slots[i]
-		_wb_index[s] = i
 		var en: Enemy = _slot_enemy.get(s, null)
 		if en != null:
 			en.sim_row = i
