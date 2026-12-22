@@ -800,7 +800,7 @@ func _slash_hit(p_target: Node2D, p_center: Vector2) -> void:
 	tctx.host_elements = _host_elements() if _reuse_cur else weapon._element_pool()  # ⑦ 宿主元素全集（§6.4 守卫输入；空池=无限制）
 	var ts := weapon.trait_stack
 	if ts != null:
-		ctx.mult_pools.append_array(ts.collect_mult_pools(tctx))
+		ts.append_mult_pools(tctx, ctx.mult_pools)   # 直追加乘区（免临时数组，条目序不变）
 		ts.dispatch(GameConst.TraitEvent.ON_HIT, tctx)
 	var result: DamageResult = null
 	var pipe := weapon.damage_pipeline as DamagePipeline
@@ -844,7 +844,7 @@ func _apply_knockback(p_target: Node2D, p_center: Vector2) -> void:
 		return
 	var total := knockback
 	if weapon != null and is_instance_valid(weapon) and weapon.trait_stack != null:
-		total += float(weapon.trait_stack.aggregate_panel().get("add_knock", 0.0))
+		total += weapon.trait_stack.panel_knock_bonus()   # 面板缓存命中时零遍历直读快照
 	if total <= 0.0:
 		return
 	var to_t: Vector2 = p_target.global_position - p_center

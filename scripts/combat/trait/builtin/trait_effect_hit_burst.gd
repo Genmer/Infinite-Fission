@@ -93,6 +93,10 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 	# 票据（pipe/on 循环外取一次）：迸裂次级结算入队，落地时才建最小 ctx
 	var pipe := pipeline as DamagePipeline
 	var on := pipe != null and DamagePipeline.queue_on()
+	# 上限已满且队列开且无去重：候选循环必在首个合格候选处 break（零结算零计数），查询可免；
+	# 去重开着必须保留完整查询（到上限后仍要累计重复目标数）
+	if cap_now >= 0 and on and not dedup and _cap_settled >= cap_now:
+		return
 	var pos_static: bool = burst_pos_query and on
 	var cand_pos := PackedVector2Array()
 	var _cands: Array[Node2D] = grid.query_circle_pos(pos, radius, cand_pos) if pos_static \
@@ -120,7 +124,8 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 		if dedup and _dedup_targets.has(uid):
 			skipped += 1
 			dropped_dupe += 1
-			(pipeline as DamagePipeline).count_stat("dropped_dupe")
+			if not on:                        # 同步结算臂保持逐次计数；队列臂循环后一次合并
+				(pipeline as DamagePipeline).count_stat("dropped_dupe")
 			continue
 		if cap_on and _cap_settled >= cap_now:
 			break
@@ -142,5 +147,7 @@ func handle(p_trait: TraitBase, p_ctx: TraitContext) -> void:
 			pipeline.call(&"resolve", ctx)        # 步骤 9b 内部落血（见头注释通道说明）
 		settled += 1
 		_cap_settled += 1
+	if on and skipped > 0:
+		pipe.count_stat("dropped_dupe", skipped)   # skipped 逐次 +1 等价逐次 count_stat
 	if settled + skipped > 0:
 		DebugStats.count(&"hit_burst_triggered")

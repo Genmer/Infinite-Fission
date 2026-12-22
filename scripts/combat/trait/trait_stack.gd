@@ -61,8 +61,13 @@ var runtime_generation: int = 0               # 主栈运行世代（三失效�
 # 免 O(Σ层) 重求和。此前逐击/逐挂/逐升级直调全层求和+新建字典=累积型二次方（R257
 # 挂机三杀 300/580/700s 根因族）。返回本体的只读契约同 R232 _pre_cache 先例（AC-7：
 # 全部调用点 .get() 取标量零持有——R262b 审计逐一核过）；破坏契约者需自 duplicate。
-var _panel_cache: Dictionary = {}             # 世代内面板聚合快照（pool_id → 有效和）
+var _panel_cache: Dictionary = {}             # 世代内面板聚合快照（pool_id → 有效和；空结果也是有效缓存）
 var _panel_cache_gen: int = -1                # 缓存所属世代（-1=从未构建）
+var _panel_n: int = -1                        # 缓存对应的 traits.size()（测试直改 traits 语境重建，同 _mult_n）
+var _panel_add_knock: float = 0.0             # 面板构建时快照的 add_knock 合计（panel_knock_bonus 消费）
+var _elem_pool_cache: Array[int] = []         # 元素候选池缓存（element_pool 构建结果，挂载序）
+var _elem_pool_gen: int = -1                  # 池所属世代（attach/clear 置 -1，同面板缓存失效口）
+var _elem_pool_n: int = -1                    # 池对应的 traits.size()
 var _runtime_pool: Array[TraitStack] = []     # 主栈借出池（退役运行栈——世代匹配才复用）
 var _home_stack: WeakRef = null               # 运行栈实例侧：主栈回指（release_to_pool 归池口）
 var _borrow_gen: int = -1                     # 运行栈实例侧：借出时主栈世代（复用/弃件判据）
@@ -189,6 +194,7 @@ func attach(p_data: TraitData) -> bool:
 	_live_read_cache = -1                     # R299 T3：载体元数据随词条面直失（attach 直清口）
 	_panel_cache.clear()                      # R262b M3：ADD append 不走世代 bump（历史设计
 	_panel_cache_gen = -1                     # ——_runtime_pool 不清），面板缓存须在此直失
+	_elem_pool_gen = -1                       # 元素候选池随词条面直失（同面板缓存口）
 	for mounted in traits:
 		if mounted.data.id == p_data.id:
 			if mounted.layers >= p_data.stack_max:
@@ -285,15 +291,21 @@ func copy_for_split(p_generation: int, p_echo: bool = false) -> TraitStack:
 
 
 func collect_mult_pools(p_ctx: TraitContext) -> Array[Dictionary]:
+	# 兼容入口：新建数组后走 append_mult_pools
+	var out: Array[Dictionary] = []
+	append_mult_pools(p_ctx, out)
+	return out
+
+
+func append_mult_pools(p_ctx: TraitContext, p_out: Array[Dictionary]) -> void:
 	# §4.4 ② 乘区预聚合：MULT 池词条条件自评 → {pool_id, source_uid, contrib, cap_pool, priority}
-	# R232 刀1c：TRAIT_PRECACHE 且投射物载体（tctx.projectile != null）走「静态贡献缓存
+	# 直追加 p_out（不清空不动已有条目）；R232 刀1c：TRAIT_PRECACHE 且投射物载体（tctx.projectile != null）走「静态贡献缓存
 	# × 条件活评」——条件判定逐命中活评（SynergyRules.condition_met，目标态/ctx 快照
 	# 输入不动）；贡献取缓存（PIERCE_INDEX_GE 贡献式：缓存 base，现乘 (pierce_index−1)，
 	# 与 SynergyRules.contribution 同式逐位同值）。池 dict 为缓存件复用改值（contrib/
 	# source_uid 两键每命中覆写）——前提=分析 AC-7 resolve 后零持有者 + 刀1b defer 袋
 	# 浅拷贝（R1）。orbit/arc（tctx.projectile==null，主栈 LIVE）与激光（v2 预留）走
 	# 下方原路径活评（逐词条 evaluate），语义逐位不变。
-	var out: Array[Dictionary] = []
 	var source_uid := 0
 	if p_ctx.projectile != null:
 		source_uid = p_ctx.projectile.uid
@@ -315,8 +327,8 @@ func collect_mult_pools(p_ctx: TraitContext) -> Array[Dictionary]:
 				if p_ctx.damage_ctx != null:
 					pi = p_ctx.damage_ctx.pierce_index
 				d["contrib"] = float(pre["base"]) * float(maxi(pi - 1, 0))
-			out.append(d)
-		return out
+			p_out.append(d)
+		return
 	if _mult_n != traits.size():
 		_mult_list_build()
 	for mounted in _mult_list:
@@ -326,14 +338,13 @@ func collect_mult_pools(p_ctx: TraitContext) -> Array[Dictionary]:
 			* (1.0 + 0.15 * float(mounted.layers - 1))
 		if contrib == 0.0:
 			continue                        # 条件不满足 → 该区不注入
-		out.append({
+		p_out.append({
 			"pool_id": mounted.data.pool_id,
 			"source_uid": source_uid,
 			"contrib": contrib,
 			"cap_pool": mounted.data.cap_pool_p,
 			"priority": 0,
 		})
-	return out
 
 
 func _pre_build_cache() -> void:
@@ -403,8 +414,9 @@ func aggregate_panel() -> Dictionary:
 	# R196 曾有「前 stack_max 层全额 + 超帽层 ×0.7」三路折算；
 	# R226 有意契约变更：超帽衰减退役——所有层全额（逐层=Σ层值、整数/衰减路=层数展开），
 	# 未超帽时与原式逐值一致（存量词条零回归）。
-	# R262b M3：世代缓存命中直返（同代无写面=聚合恒不变）；只读契约见成员区注释。
-	if _panel_cache_gen == runtime_generation and not _panel_cache.is_empty():
+	# R262b M3：世代缓存命中直返（同代无写面=聚合恒不变；空结果也缓存——零加算词条
+	# 武器免逐击全量重扫）；_panel_n 守卫兼容测试直改 traits；只读契约见成员区注释。
+	if _panel_cache_gen == runtime_generation and _panel_n == traits.size():
 		return _panel_cache
 	var sums: Dictionary = {}
 	for mounted in traits:
@@ -429,7 +441,31 @@ func aggregate_panel() -> Dictionary:
 		sums[pool_id] = float(sums.get(pool_id, 0.0)) + effective
 	_panel_cache = sums
 	_panel_cache_gen = runtime_generation
+	_panel_n = traits.size()
+	_panel_add_knock = float(sums.get("add_knock", 0.0))
 	return sums
+
+
+func panel_knock_bonus() -> float:
+	# add_knock 面板合计：缓存命中直读构建期快照（零遍历），失效时先重算再取
+	aggregate_panel()
+	return _panel_add_knock
+
+
+func element_pool() -> Array[int]:
+	# ELE 池候选元素（挂载序，weapon_base._element_pool 委托口）；每次返回独立副本，
+	# 调用方会持有或 duplicate，不能让外部改到缓存本体
+	if _elem_pool_gen == runtime_generation and _elem_pool_n == traits.size():
+		return _elem_pool_cache.duplicate()
+	var out: Array[int] = []
+	for mounted in traits:
+		if mounted.data != null and mounted.data.pool == GameConst.PoolClass.ELEM \
+				and mounted.data.params.has("element"):
+			out.append(int(mounted.data.params["element"]))
+	_elem_pool_cache = out
+	_elem_pool_gen = runtime_generation
+	_elem_pool_n = traits.size()
+	return _elem_pool_cache.duplicate()
 
 
 func aggregate_add_entries() -> Array[Dictionary]:
@@ -474,6 +510,7 @@ func clear() -> void:
 	_live_read_cache = -1                     # R299 T3：载体元数据随词条面失效
 	_panel_cache.clear()                      # R262b M3：面板聚合缓存随词条面失效
 	_panel_cache_gen = -1
+	_elem_pool_gen = -1                       # 元素候选池随词条面失效
 	_depth = 0
 	_dispatching = false
 	_current_event = -1

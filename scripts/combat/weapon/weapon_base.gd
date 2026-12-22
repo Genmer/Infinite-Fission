@@ -661,16 +661,12 @@ func muzzle_position() -> Vector2:
 
 func _element_pool() -> Array[int]:
 	# R220 刀7：元素附魔候选池构建（原 _shot_element 每调用逐词条扫描——hoist 出
-	# pellets 循环一次构建；空池 = KIN 回退口径不变）
+	# pellets 循环一次构建；空池 = KIN 回退口径不变）。扫描下沉 TraitStack 栈级
+	# 缓存（element_pool），命中时零遍历；返回独立副本，逐发随机的 _element_pick 不动
 	var elems: Array[int] = []
 	if trait_stack == null:
 		return elems
-	for tb in trait_stack.traits:
-		var td: Variant = tb.get("data")
-		if td != null and int(td.pool) == GameConst.PoolClass.ELEM \
-				and (td as TraitData).params.has("element"):
-			elems.append(int((td as TraitData).params["element"]))
-	return elems
+	return trait_stack.element_pool()
 
 
 func _element_pick(p_elems: Array[int]) -> int:
