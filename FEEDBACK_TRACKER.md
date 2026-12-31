@@ -2334,3 +2334,14 @@
   - **量具（本轮新增）**：验收门加机器状态自检（每个物理步一段固定 1600 次循环的计时，受扰的秒不作数，结论三态 PASS / FAIL / INCONCLUSIVE）；固定场面模式（工作区脚本 `tools/_r303/gate_fixed.sh`：结算时间闸关、音效不播、卡池与遗物流钉死、每步一个渲染帧）只用于成对两臂对比——真实模式同种子两次跑场面也不同（结算时间闸按墙钟、音效消耗全局随机数、遗物 / 卡池流带熵种子、烘焙等待帧数不定），读数能差 25%~60%。探针 `tests/probe_r301_phoneequiv.gd` 的改动（自检、`R301_FIXED`、`R301_SEED` 开表前重钉）随检查点 G 入库。
   - **测试文件（按仓库惯例随提交入库）**：`tests/qa_r303_e2_slash_fast.gd`、`tests/qa_r303_e2_slash_fast_cases.gd`、`tests/qa_r303_e2_indep.gd`、`tests/qa_r303_e2_indep_cases.gd`（检查点 F）；`tests/qa_r303_f4_enemypack.gd`、`tests/qa_r303_f4_enemypack_cases.gd`、`tests/qa_r303_f4_indep.gd`、`tests/qa_r303_f4_indep_cases.gd`（检查点 G）。
   - **顺带记下的既有问题（非本轮引入，待单独处理）**：① `qa_r303_e1_indep` 日志带约 3000 行脚本错误（覆盖键取不到、夹具敌缺 `gold_drop`），套件仍 44/44；`test_verify_feedback` 有 1 行释放对象访问。② 弧斩染色缓存缺宿主实例锚、`spawn()` 不复位 `_tint_gen`——池槽跨武器复用且世代恰相等时会短暂用上一把武器的染色，世代一变即自愈。③ 敌人 `_reset_state` 不清 `_flash_tex_last` / `_vis_n` 等表现成员（池复用残留）。
+
+## R304 手机端「C++ 批优先于结算队列」第一步（2026-12-31，目标不变：稳定最低帧 ≥60 / 手机等效门失帧 ≤2 每秒）
+
+- **用户拍板（2026-12-31）**：「我就要效果，怎么实现你说了算」「没到 60hz 不要停」——路线由主 Agent 定：不再继续抠 GDScript 微优化，改走「命中链下沉 C++」；第一步先试最省的切法：手机端在原生可用时不再让结算队列挡住 C++ 批量伤害结算。
+- **已落码（本机 Mac 完成，未编译原生、未出门测）**：`damage_pipeline.gd` 新增 `static var prefer_native_override: int = -1`（-1/0=现状关 / 1=开）——开且原生扩展可用时 `queue_on()` 恒假 → 命中当步结算、弹命中对交给 `DamageSimFacade` 的 `resolve_damage_batch`（即桌面默认已验证路径）；原生不可用或 `queue_override>=0` 显式注入时行为不变。默认 -1，不改任何现状。
+- **本机验证**：新增 `qa_r304_native_prefer`（11/11：默认/开/原生不可用回落/桌面/override 优先/门面 `_gate_ok` 放行与回收）；回归 `qa_r301_m1_queue` 88/88；Mac 无 macOS 原生库，原生臂行为（`native_available()` 真值路径）仅以 `_native_state` 钉值验谓词，未跑原生批量结算实值。
+- **待 Windows 开发机做（本机无 NDK/godot-cpp/导出模板，外网约 7KB/s，无法编译或跑门）**：
+  1. 重编 Android 原生库（本批 C++ 零改动，其实无需重编；上包时用现有库即可）；
+  2. 门成对两臂（固定场面、种子 303、3 轮轮转）：A=默认；B 加 `R301_SET=res://scripts/core/damage/damage_pipeline.gd:prefer_native_override:1`；读失帧/秒与步相中位；
+  3. B 臂若胜出 → 把 `prefer_native_override` 默认改 1 进默认配置并写回台账；若不胜（或尾步变差），继续 R304 第二步：把结算队列「落地」直连原生批（`flush_queue` 的 KIND_CTX 条目批量走 `resolve_damage_batch` + 相位②回放），并对 `arc_slash._slash_hit` 做上下文模板缓存（单次命中 58.5µs 里 27.2µs 是 `build_damage_context`）。
+  4. 另：用户手机上仍是 v0.1.98（vc99，11-24），R301 以后全部改动（含失帧 28.7→7.74 的默认上限批）都没进真机——建议先用当前 main 打一个非正式测试包在骁龙 8 Elite Gen 5 上实测一局取真机读数。

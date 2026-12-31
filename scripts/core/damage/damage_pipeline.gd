@@ -797,6 +797,10 @@ static var time_gate_override: int = -1        # -1 自动 / 0 强制关 / 1 强
 static var time_gate_factor: float = 1.0       # 手机 1.0；门注入 1.5
 static var flush_deadline_us: int = 11000      # 60Hz 基准的手机等效 µs【估】
 static var queue_override: int = -1            # -1 自动 / 0 强制关（不入队、全部当步结算）/ 1 强制开；成对测量用
+static var prefer_native_override: int = -1    # R304 手机端「C++ 批优先于结算队列」开关：-1/0 关（现状）/ 1 开
+                                               # 开=手机（或哨兵）且原生扩展可用时 queue_on() 恒假 → 命中当步结算、
+                                               # 弹命中对走 DamageSimFacade 的 resolve_damage_batch 原生批
+                                               # （= 桌面默认路径的实证形态）；原生不可用/扩展缺失时自动回落现状
 static var pending_hard_cap_override: int = -1  # -1 = SETTLE_PENDING_HARD_CAP；标定扫参用
 static var land_probe: bool = false            # 落地分段计时开关（默认关）——键存 _land，不进 _stats
 static var burst_land_override: int = -1       # M2-B1：-1/1 票据走专用落地路径；0 = 强制通用路径（对拍臂）
@@ -835,6 +839,8 @@ static func queue_on() -> bool:
 	if queue_override >= 0:
 		return queue_override == 1 \
 			and settle_budget_override != -2 and settle_budget_override != -4
+	if prefer_native_override == 1 and FissionSim.NATIVE_SIM and FissionSim.native_available():
+		return false                        # R304 实验臂：原生批接管，结算队列让位（弹命中对不再逐对入队）
 	return settle_budget_override >= 0 or _settle_cap_now() > 0
 
 
