@@ -13,6 +13,8 @@ extends CanvasLayer
 # R220 刀2（D3）：卡面描述预热器（preload——预热器不声明 class_name，防 headless
 # -s 模式全局类缓存不重扫）
 const CardDescPrewarm := preload("res://scripts/cards/card_desc_prewarm.gd")
+const STICKER_CORE_PATH := "res://assets/icons/sticker_fission_core.png"
+const STICKER_BATTLE_PATH := "res://assets/icons/sticker_battle_pop.png"
 
 # R252D P2：图鉴行描述测量缓存（desc 全文 → get_multiline_string_size 高度）。进程级
 # static——codex 行 desc 为静态 .tres 字段或固定锁定句，跨局不变、无失效面。
@@ -31,8 +33,11 @@ var _start_btn: Button = null
 var _continue_btn: Button = null              # 继续上次进度（有局内存档时可见，2026-08-31）
 var _pulse_tween: Tween = null                # 出发按钮果冻脉动（隐藏时暂停）
 var _mascot: TextureRect = null
+var _sticker_left: TextureRect = null         # 伴随贴纸（Concept 1 裂变球）
+var _sticker_right: TextureRect = null        # 伴随贴纸（Concept 3 对战贴纸）
 var name_tag: Label = null                    # 吉祥物名签（R13：随当前角色刷新）
 var _bob_tween: Tween = null                  # 吉祥物漂浮 idle
+var _sticker_tween: Tween = null              # 伴随贴纸反相轻浮 idle
 var _lobby_btns: Dictionary = {}              # 入口按钮（kind → Button，刷新计数角标）
 # 详情面板运行期
 var _sel_difficulty: int = 0                   # R72 难度三档（0 普通/1 困难/2 地狱；选关面板内切换）
@@ -310,6 +315,11 @@ func _on_state_changed(p_state: int) -> void:
 			_bob_tween.play()
 		else:
 			_bob_tween.pause()
+	if _sticker_tween != null:
+		if show:
+			_sticker_tween.play()
+		else:
+			_sticker_tween.pause()
 
 
 func _build_ui() -> void:
@@ -402,6 +412,68 @@ func _build_ui() -> void:
 		line.offset_bottom = 658.0 + 26.0 * float(i)
 		line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_root.add_child(line)
+
+	# 吉祥物左右伴随贴纸（Concept 1 裂变球 / Concept 3 对战贴纸）——轻浮不抢主角焦点
+	if ResourceLoader.exists(STICKER_CORE_PATH):
+		_sticker_left = TextureRect.new()
+		_sticker_left.name = "StickerFissionCore"
+		_sticker_left.texture = load(STICKER_CORE_PATH) as Texture2D
+		_sticker_left.anchor_left = 0.5
+		_sticker_left.anchor_right = 0.5
+		_sticker_left.offset_left = -172.0
+		_sticker_left.offset_right = -96.0
+		_sticker_left.offset_top = 466.0
+		_sticker_left.offset_bottom = 542.0
+		_sticker_left.custom_minimum_size = Vector2(76.0, 76.0)
+		_sticker_left.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_sticker_left.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		_sticker_left.pivot_offset = Vector2(38.0, 38.0)
+		_sticker_left.rotation = -0.14
+		_sticker_left.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_root.add_child(_sticker_left)
+	if ResourceLoader.exists(STICKER_BATTLE_PATH):
+		_sticker_right = TextureRect.new()
+		_sticker_right.name = "StickerBattlePop"
+		_sticker_right.texture = load(STICKER_BATTLE_PATH) as Texture2D
+		_sticker_right.anchor_left = 0.5
+		_sticker_right.anchor_right = 0.5
+		_sticker_right.offset_left = 96.0
+		_sticker_right.offset_right = 172.0
+		_sticker_right.offset_top = 466.0
+		_sticker_right.offset_bottom = 542.0
+		_sticker_right.custom_minimum_size = Vector2(76.0, 76.0)
+		_sticker_right.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_sticker_right.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		_sticker_right.pivot_offset = Vector2(38.0, 38.0)
+		_sticker_right.rotation = 0.14
+		_sticker_right.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_root.add_child(_sticker_right)
+	if _sticker_left != null and _sticker_right != null:
+		_sticker_tween = _root.create_tween().set_loops()
+		_sticker_tween.tween_property(_sticker_left, "offset_top", 475.0, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_left, "offset_bottom", 551.0, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_left, "rotation", -0.20, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_right, "offset_top", 457.0, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_right, "offset_bottom", 533.0, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_right, "rotation", 0.20, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.tween_property(_sticker_left, "offset_top", 457.0, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_left, "offset_bottom", 533.0, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_left, "rotation", -0.09, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_right, "offset_top", 475.0, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_right, "offset_bottom", 551.0, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sticker_tween.parallel().tween_property(_sticker_right, "rotation", 0.09, 1.8) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 
 	# 哨兵-9 圆舰吉祥物（漂浮 idle：上下浮动 + 轻微摇摆）
 	_mascot = TextureRect.new()

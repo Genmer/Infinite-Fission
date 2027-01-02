@@ -314,6 +314,7 @@ var _blessing_pending: bool = false           # R252：祝福面板待决闸（�
                                               # 每日隔离不靠它：面板层 _on_menu_start_daily 直调 + 挂载层种子守卫）
 var _blessing_pick_map: StringName = &""      # R252：面板期缓存的出发地图（确认/不选后继续启动用）
 var settings_panel: SettingsPanel = null      # P3：设置页（大厅/暂停卡双入口，纯 UI 层）
+var splash_overlay: SplashOverlay = null      # 开屏过渡动画（headless 自动卸载，零测试扰动）
 var shop_ui: ShopUi = null                    # 战地黑市（M7 股市商店，SHOP 波事件宿主）
 var sfx: SfxBank = null                       # 程序化音效库（表现层一期）
 var elemental_fx: ElementalFxLayer = null     # 方向 C：元素签名特效层（连锁闪电/碎裂环/DOT 火星）
@@ -4096,6 +4097,11 @@ func _boot_build_presentation() -> void:
 	Meta.settings_changed.connect(_on_fx_opacity_setting_changed)
 	# R195 适配底座：aspect=expand 超限钳制挂接（表现层窗口设置读写，零战斗依赖）
 	_bind_stretch_aspect_clamp()
+	# 开屏动画层（无缝接管 Godot 静态 boot_splash；headless 默认自卸载，不阻塞 boot_ready/MENU）
+	splash_overlay = SplashOverlay.new()
+	splash_overlay.name = "SplashOverlay"
+	splash_overlay.tree_exited.connect(func() -> void: splash_overlay = null)
+	add_child(splash_overlay)
 
 
 func _on_settings_open_defer() -> void:

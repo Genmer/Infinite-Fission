@@ -6,7 +6,11 @@
 class_name GameOverScreen
 extends CanvasLayer
 
+const STICKER_CORE_PATH := "res://assets/icons/sticker_fission_core.png"
+const STICKER_BATTLE_PATH := "res://assets/icons/sticker_battle_pop.png"
+
 var _title_label: Label = null
+var _badge_rect: TextureRect = null           # 卡顶贴纸徽章（通关=Concept 1 / 结束=Concept 3）
 signal restart_requested()                    # → GameLoop 重开申请（迁移矩阵仲裁）
 signal menu_requested()                       # → GameLoop.quit_to_menu（R13 结算屏回主菜单）
 signal endless_continue_requested()           # R62 → GameLoop 无尽继续（通关屏专属出口）
@@ -152,6 +156,19 @@ func _refresh_title() -> void:
 	else:
 		_title_label.text = Lore.GAME_OVER_TITLE
 		_title_label.add_theme_color_override("font_color", PopPalette.INK)
+	_refresh_badge()
+
+
+func _refresh_badge() -> void:
+	if _badge_rect == null:
+		return
+	var target := STICKER_CORE_PATH if _victory else STICKER_BATTLE_PATH
+	if ResourceLoader.exists(target):
+		var tex := load(target) as Texture2D
+		if tex != null:
+			_badge_rect.texture = tex
+			return
+	_badge_rect.texture = TextureFactory.ship()
 
 
 func hide_screen() -> void:
@@ -252,15 +269,17 @@ func _build_ui() -> void:
 	_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_card)
 
-	# 卡顶哨兵-9 小脸标（压在卡沿上——贴纸叠贴感）
-	var face := TextureRect.new()
-	face.texture = TextureFactory.ship()
-	face.position = Vector2(262.0, -44.0)
-	face.custom_minimum_size = Vector2(88.0, 88.0)
-	face.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	face.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	face.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_card.add_child(face)
+	# 卡顶贴纸徽章（压在卡沿居中：580 宽卡 - 96 宽贴纸 → x=242；通关=裂变球 / 结束=对战贴纸）
+	_badge_rect = TextureRect.new()
+	_badge_rect.name = "ReportBadge"
+	_badge_rect.position = Vector2(242.0, -48.0)
+	_badge_rect.size = Vector2(96.0, 96.0)
+	_badge_rect.custom_minimum_size = Vector2(96.0, 96.0)
+	_badge_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_badge_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_badge_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card.add_child(_badge_rect)
+	_refresh_badge()
 
 	_title_label = Label.new()
 	StickerTheme.label_sticker(_title_label, 32, PopPalette.INK, 0, Color.WHITE, true)

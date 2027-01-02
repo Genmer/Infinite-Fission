@@ -76,14 +76,16 @@ GATED_GDC_CHAIN = [
     "assets/scripts/ui/theme.gdc",
     "assets/scripts/ui/palette.gdc",
 ]
-# A9 启动器贴图 3+1 张（.import 在包 + .ctex 计数基线；R296 splash 入列、docs/* 排除出包后全包恰 4 张）
+# A9 启动器贴图 4 张 + 局内贴纸 2 张（.import 在包 + .ctex 计数基线 6）
 LAUNCHER_IMPORTS = [
     "assets/assets/icons/icon_192.png.import",
     "assets/assets/icons/icon_bg_432.png.import",
     "assets/assets/icons/icon_fg_432.png.import",
     "assets/assets/icons/splash_432.png.import",
+    "assets/assets/icons/sticker_fission_core.png.import",
+    "assets/assets/icons/sticker_battle_pop.png.import",
 ]
-LAUNCHER_CTEX_COUNT = 4
+LAUNCHER_CTEX_COUNT = 6
 
 # 锚定式正则（aapt2 dump xmltree 实测行格式，行尾精确值——禁宽松 .* 版；
 # re.M 必带：对整段 stdout 检索，$ 须按"行尾"语义）
@@ -91,8 +93,9 @@ RE_ORIENTATION = re.compile(r"screenOrientation\(0x0101001e\)=1$", re.M)
 RE_CONFIG_CHANGES = re.compile(r"configChanges\(0x0101001f\)=0x00001ff0$", re.M)
 RE_RESIZEABLE = re.compile(r"resizeableActivity\(0x010104f6\)=true$", re.M)
 
-# 脚本位于 <工作区>/repo/tools/，android_export/ 在工作区根（上两级）
-WORKSPACE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# repo 根路径（跨 Windows <workspace>/repo 与 macOS 直接克隆仓库）；android_export/ 在上两级
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WORKSPACE = os.path.dirname(REPO_DIR)
 DEFAULT_TEMPLATE = os.path.join(
     WORKSPACE, "android_export", "editor_data", "export_templates",
     "4.3.stable", "android_release.apk")
@@ -103,7 +106,7 @@ DEFAULT_AAPT2 = os.path.join(
 
 def count_repo_gd_scripts():
     """repo 非测试 .gd 计数（A10 对账基线；排除 tests/.godot/.zcode）。"""
-    repo = os.path.join(WORKSPACE, "repo")
+    repo = REPO_DIR
     n = 0
     for root, dirs, files in os.walk(repo):
         rel = os.path.relpath(root, repo)
@@ -175,7 +178,7 @@ def check_zip(apk, template_path):
             n_ctex, LAUNCHER_CTEX_COUNT)
         if missing_imp:
             detail_a9 += "；缺失=%s" % missing_imp
-        results.append(("A9 启动器 3+1 张 .ctex+.import 在包", ok_a9, detail_a9))
+        results.append(("A9 启动器+局内贴纸 6 张 .ctex+.import 在包", ok_a9, detail_a9))
 
         n_gdc = sum(1 for n in names if n.endswith(".gdc"))
         n_repo_gd = count_repo_gd_scripts()
