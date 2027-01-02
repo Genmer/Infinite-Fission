@@ -59,7 +59,7 @@ const POOL_SAMPLE_MOD: int = 8                # R202 层2：满池 NORMAL 新起
 static func max_active_for(p_quality: int) -> int:
 	var q := clampi(p_quality, 0, 2)
 	var cap := 0
-	if q >= 2 and GameConfig.is_mobile():
+	if q >= 2 and GameConfig.is_mobile() and PerfGovernor.frame_priority():
 		# R218 刀C（二j #4）：满载段帽 40→24——vc25 UI 尖峰 53-200ms 与 跳N≈40 满帽
 		# 强相关；满载期层1 滚字合并仍在（同目标并字不减信息量），只压同屏条数。
 		# 帽变化只作用于新起跳字（在场超帽自然衰减，不强杀）。非满载 40 不变。
@@ -167,8 +167,12 @@ var _agg_window_hits: int = 0                   # 秒窗聚合结算跳数（观
 var _agg_window_start_ms: int = -1              # 秒窗起点（-1=窗未开——首伤开窗）
 var _agg_idle_windows: int = 0                  # 连续零伤窗计数（静默隐藏判据）
 var _agg_label: Label = null                    # 聚合秒伤 Label（懒建——首窗落值时）
+var _agg_root: Control = null                   # 聚合秒伤全屏安全区/补偿宿主
 var _agg_layer: CanvasLayer = null              # Label 独立屏幕空间层（世界相机不带动）
+var _agg_boost_scale: float = 1.0               # 懒建前缓存的层补偿比例
+var _agg_boost_canvas: Vector2 = Vector2.ZERO   # 懒建前缓存的补偿画布域
 const AGG_LABEL_Y := 150                        # 底部上浮 px（原顶部落位压目标条/Boss 条/读数带——移底部居中）
+const AGG_LABEL_H := 72                         # 聚合秒伤框高（底锚顶偏移 = -AGG_LABEL_Y - AGG_LABEL_H）
 const AGG_IDLE_HIDE_WINDOWS := 3                # 零伤静默隐藏阈值（窗）
 
 
@@ -661,7 +665,7 @@ func _label_refresh_cap() -> int:
 	# R212 刀5 限批真源：mobile 6 张/tick；桌面 0（不限）。测试覆写优先
 	if label_refresh_cap_override >= 0:
 		return label_refresh_cap_override
-	return LABEL_REFRESH_CAP_MOBILE if GameConfig.is_mobile() else 0
+	return LABEL_REFRESH_CAP_MOBILE if (GameConfig.is_mobile() and PerfGovernor.vfx_cut_allowed()) else 0
 
 
 func reset_agg() -> void:
@@ -725,30 +729,61 @@ static func _agg_format(p_per_sec: float) -> String:
 	return str(int(p_per_sec + 0.5)) + "/秒"
 
 
+func _apply_boost_canvas(p_canvas: Vector2, p_scale: float) -> void:
+	_agg_boost_scale = p_scale
+	_agg_boost_canvas = p_canvas
+	if _agg_layer != null and is_instance_valid(_agg_layer) and _agg_root != null and is_instance_valid(_agg_root):
+		SafeAreaHelper.apply_layer_boost(_agg_layer, _agg_root, p_canvas, p_scale, get_window())
+
+
+func _apply_agg_safe_area() -> void:
+	if _agg_layer == null or not is_instance_valid(_agg_layer) or _agg_root == null or not is_instance_valid(_agg_root):
+		return
+	var on := _agg_boost_scale > 0.0 and not is_equal_approx(_agg_boost_scale, 1.0)
+	if on and get_window() != null:
+		var live := Vector2(SafeAreaHelper.canvas_size(get_window()))
+		if live.x > 0.0 and live != _agg_boost_canvas:
+			_agg_boost_canvas = live
+	SafeAreaHelper.apply_layer_boost(_agg_layer, _agg_root, _agg_boost_canvas, _agg_boost_scale, get_window())
+
+
 func _agg_ensure_label() -> void:
 	# 懒建：首窗落值时（boost 关态永不建——零节点零成本）；独立 CanvasLayer 屏幕
-	# 空间（世界相机缩放/平移不带动）；PRESET_CENTER_TOP + GROW_DIRECTION_BOTH=
-	# 锚画布水平中心向两侧生长（R270 两画布档均居中——85%% 档 612 宽同安全）。
-	# P5 修：定位用 offset_top 直赋（position setter 依赖挂树期父锚矩形——挂树前
-	# 调用是踩引擎错误路径的偶然正确）；layer 显式 1=与 HUD 同层，模态让位走
-	# _agg_tick paused 隐藏（同层添加序不可控——见 _agg_tick QA288-4 注）。
+	# 空间（世界相机缩放/平移不带动）；挂在带安全区/层补偿的 _agg_root 下，锚中心底向上生长防掉出屏幕底沿。
 	if _agg_label != null:
 		return
 	_agg_layer = CanvasLayer.new()
 	_agg_layer.name = "AggDpsLayer"
 	_agg_layer.layer = 1
 	add_child(_agg_layer)
+	_agg_root = Control.new()
+	_agg_root.name = "AggDpsRoot"
+	_agg_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_agg_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_agg_layer.add_child(_agg_root)
 	_agg_label = Label.new()
 	_agg_label.name = "AggDpsLabel"
-	_agg_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	_agg_label.offset_bottom = float(-AGG_LABEL_Y)  # 锚 0.5/1 中心底——底部上浮落位（底部中带空：技能钮在右下角）
+	_agg_label.anchor_left = 0.5
+	_agg_label.anchor_right = 0.5
+	_agg_label.anchor_top = 1.0
+	_agg_label.anchor_bottom = 1.0
+	_agg_label.offset_left = -220.0
+	_agg_label.offset_right = 220.0
+	_agg_label.offset_top = float(-AGG_LABEL_Y - AGG_LABEL_H)
+	_agg_label.offset_bottom = float(-AGG_LABEL_Y)
 	_agg_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_agg_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_agg_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_agg_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	_agg_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_agg_label.add_theme_font_size_override("font_size", 52)
 	_agg_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.55, 0.92))
 	_agg_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
 	_agg_label.add_theme_constant_override("outline_size", 10)
 	_agg_label.visible = false
-	_agg_layer.add_child(_agg_label)
+	_agg_root.add_child(_agg_label)
+	SafeAreaHelper.apply_layer_boost(_agg_layer, _agg_root, _agg_boost_canvas, _agg_boost_scale, get_window())
+	SafeAreaHelper.bind_reread(get_window(), _apply_agg_safe_area)
 
 
 func tick(p_raw_delta: float) -> void:

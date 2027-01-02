@@ -90,6 +90,10 @@ static func _card_split_hide_tail() -> bool:
 	return GameConfig.is_mobile()
 
 
+var _boost_scale: float = 1.0                 # 手动省电档层补偿比例（1=未补偿）
+var _boost_canvas: Vector2 = Vector2.ZERO     # 补偿画布域缓存
+
+
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_ui()
@@ -99,18 +103,28 @@ func _ready() -> void:
 	_apply_safe_area()
 	if SafeAreaHelper.enabled(get_window()):          # 守卫外恒零→零协程悬挂（headless 全绿面）
 		_apply_safe_area_deferred()                # 真值环境延迟重读（SafeAreaHelper 契约）
-	SafeAreaHelper.bind_reread(get_window(), _apply_safe_area)
+	SafeAreaHelper.bind_reread(get_window(), _on_window_reread)
 
 
 func _apply_safe_area() -> void:
-	# R195 安全区应用（消费式契约=SafeAreaHelper.insets 注释）：根 FULL_RECT
-	# offset 左/上取正、右/下取负；dim FULL_RECT 子件随根，标题/卡栈锚组随根域。
-	# 仅 realize/size_changed/焦点事件驱动，非每帧路径（R188 纪律）。
-	var ins := SafeAreaHelper.insets(get_window())
-	_root.offset_left = ins.position.x
-	_root.offset_top = ins.position.y
-	_root.offset_right = -ins.size.x
-	_root.offset_bottom = -ins.size.y
+	SafeAreaHelper.apply_layer_boost(self, _root, _boost_canvas, _boost_scale, get_window())
+
+
+func _on_window_reread() -> void:
+	if _boost_scale > 0.0 and not is_equal_approx(_boost_scale, 1.0) \
+			and get_window() != null and _root != null:
+		var live := Vector2(SafeAreaHelper.canvas_size(get_window()))
+		if live.x > 0.0 and live != _boost_canvas:
+			_boost_canvas = live
+	_apply_safe_area()
+
+
+func _apply_boost_canvas(p_canvas: Vector2, p_scale: float) -> void:
+	_boost_scale = p_scale
+	_boost_canvas = p_canvas
+	_apply_safe_area()
+	if is_open:
+		_reflow_stack()
 
 
 func _apply_safe_area_deferred() -> void:
@@ -484,12 +498,12 @@ func _build_ui() -> void:
 		var card_pos := Vector2(CARD_X, CARD_TOP + CARD_STEP * float(i))
 		btn.anchor_left = 0.5
 		btn.anchor_right = 0.5
-		btn.anchor_top = 0.5
-		btn.anchor_bottom = 0.5
+		btn.anchor_top = 0.0
+		btn.anchor_bottom = 0.0
 		btn.offset_left = card_pos.x - 360.0
 		btn.offset_right = card_pos.x + CARD_SIZE.x - 360.0
-		btn.offset_top = card_pos.y - 640.0
-		btn.offset_bottom = card_pos.y + CARD_SIZE.y - 640.0
+		btn.offset_top = card_pos.y
+		btn.offset_bottom = card_pos.y + CARD_SIZE.y
 		btn.size = CARD_SIZE
 		btn.pressed.connect(_on_pressed.bind(i))
 		btn.button_down.connect(func() -> void: StickerTheme.press_punch(btn))
@@ -504,12 +518,12 @@ func _build_ui() -> void:
 		var dual_pos := Vector2(DUAL_X[d % 2], DUAL_TOP + DUAL_STEP * float(d / 2))
 		dbtn.anchor_left = 0.5
 		dbtn.anchor_right = 0.5
-		dbtn.anchor_top = 0.5
-		dbtn.anchor_bottom = 0.5
+		dbtn.anchor_top = 0.0
+		dbtn.anchor_bottom = 0.0
 		dbtn.offset_left = dual_pos.x - 360.0
 		dbtn.offset_right = dual_pos.x + DUAL_CARD_SIZE.x - 360.0
-		dbtn.offset_top = dual_pos.y - 640.0
-		dbtn.offset_bottom = dual_pos.y + DUAL_CARD_SIZE.y - 640.0
+		dbtn.offset_top = dual_pos.y
+		dbtn.offset_bottom = dual_pos.y + DUAL_CARD_SIZE.y
 		dbtn.size = DUAL_CARD_SIZE
 		dbtn.visible = false
 		dbtn.pressed.connect(_on_pressed.bind(4 + d))
@@ -738,6 +752,9 @@ func _reflow_stack() -> void:
 	# （STACK_BOTTOM_MAX）则压缩间隙重排一遍（下限 4px，再越线属极限超帽接受裁切）。
 	var gap := DUAL_STACK_GAP if _dual else STACK_GAP
 	var top := DUAL_TOP if _dual else CARD_TOP
+	var bottom_cap := STACK_BOTTOM_MAX
+	if _root != null and _root.size.y > 0.0:
+		bottom_cap = minf(STACK_BOTTOM_MAX, _root.size.y - 16.0)
 	for pass_i in range(2):
 		var y := top
 		var placed := 0
@@ -762,6 +779,6 @@ func _reflow_stack() -> void:
 					y += b.size.y + gap
 					placed += 1
 		var bottom := y - gap
-		if placed < 2 or bottom <= STACK_BOTTOM_MAX:
+		if placed < 2 or bottom <= bottom_cap:
 			return
-		gap = maxf(4.0, gap - (bottom - STACK_BOTTOM_MAX) / float(placed - 1))
+		gap = maxf(4.0, gap - (bottom - bottom_cap) / float(placed - 1))

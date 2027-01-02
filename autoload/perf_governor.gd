@@ -62,6 +62,18 @@ static func boost_mode() -> bool:
 	return v == 1
 
 
+static func lossless_opt_on() -> bool:
+	# 无损性能优化门：保帧模式开时恒开；非 headless 渲染窗口（真机/桌面）默认「特效优先」下也开启无损合批与批冲刷优化
+	if boost_mode():
+		return true
+	return DisplayServer.get_name() != "headless"
+
+
+static func vfx_cut_allowed() -> bool:
+	# 仅当用户手动选择「帧率优先」或开启「保帧模式」时，才允许自动砍特效/抽稀/隐藏装饰
+	return frame_priority() or boost_mode()
+
+
 static func strategic_boost_active() -> bool:
 	# 策略级降载特性统一生效门，直接锚定既有 boost_mode()
 	return boost_mode()
@@ -323,7 +335,7 @@ static func fx_quality_cap() -> int:
 		return clampi(tier_override, 1, 3) - 1
 	if boost_mode():
 		return 0                              # R269：保帧模式钉 0 档（用户显式开关，非调速器耦合）
-	if GameConfig.is_mobile():
+	if GameConfig.is_mobile() and frame_priority():
 		return clampi(tier, 1, 3) - 1
 	return 2
 

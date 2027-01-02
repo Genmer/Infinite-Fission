@@ -1682,10 +1682,10 @@ func _crystal_active() -> bool:
 
 
 func _fx_quality() -> int:
-	# R267 视觉刀：特效质量档（arc_slash._fx_quality 同式镜像——钳 [0,2] + mobile
+	# R267 视觉刀：特效质量档（arc_slash._fx_quality 同式镜像——钳 [0,2] + 仅帧率优先下 mobile
 	# 降 1 档；Meta 单一真源）。水晶路径降档矩阵（§2.5-4）的档位读口。
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
-	if GameConfig.is_mobile():
+	if GameConfig.is_mobile() and PerfGovernor.frame_priority():
 		q = mini(q, 1)
 	return q
 

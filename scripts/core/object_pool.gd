@@ -85,7 +85,7 @@ func release(node: Node) -> void:
 	if bucket_host != null and node is Node2D:
 		# R271 V-C1：boost 开 ∧ 本池接线 → 惰性归位（弹留桶，省 release reparent——verdict
 		# S1 塌缩 49%+加摘 17k/s 坐实池周转链后的对症刀）；boost 关/未接线 = unplace 现状逐位
-		if lazy_bucket_release and PerfGovernor.boost_mode():
+		if lazy_bucket_release and PerfGovernor.lossless_opt_on():
 			(bucket_host as TexBucketHost).unplace_lazy(node)
 		else:
 			bucket_host.unplace(node)              # R214 E'：分桶实体先归位池根（_reset_state 前）

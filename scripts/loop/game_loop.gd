@@ -198,7 +198,7 @@ static func grid_hit_on() -> bool:
 		return false
 	if grid_hit_override == 1:
 		return true
-	return PerfGovernor.boost_mode()
+	return PerfGovernor.lossless_opt_on()
 
 
 static func death_flush_on() -> bool:
@@ -207,7 +207,7 @@ static func death_flush_on() -> bool:
 		return false
 	if death_flush_override == 1:
 		return true
-	return PerfGovernor.boost_mode()
+	return PerfGovernor.lossless_opt_on()
 
 # 状态机（复用 GameConst.GameStatus：BOOT/MENU/PLAYING/PAUSED/LEVEL_UP/GAME_OVER）
 # 合法迁移矩阵（冻结；非法迁移 change_state 拒绝 + 计数）。
@@ -4245,6 +4245,20 @@ func _apply_boost_resolution() -> void:
 			hud._apply_boost_canvas(canvas, t.z)
 		if boss_bar != null:
 			boss_bar._apply_boost_canvas(canvas, t.z)
+		if card_select_ui != null:
+			card_select_ui._apply_boost_canvas(canvas, t.z)
+		if pause_overlay != null:
+			pause_overlay._apply_boost_canvas(canvas, t.z)
+		if shop_ui != null:
+			shop_ui._apply_boost_canvas(canvas, t.z)
+		if sublime_confirm_ui != null:
+			sublime_confirm_ui._apply_boost_canvas(canvas, t.z)
+		if first_encounter_card_ui != null:
+			first_encounter_card_ui._apply_boost_canvas(canvas, t.z)
+		if settings_panel != null:
+			settings_panel._apply_boost_canvas(canvas, t.z)
+		if popup_manager != null:
+			popup_manager._apply_boost_canvas(canvas, t.z)
 	if camera != null:
 		camera.zoom = Vector2(t.z, t.z)
 	_boost_applied_notch = notch

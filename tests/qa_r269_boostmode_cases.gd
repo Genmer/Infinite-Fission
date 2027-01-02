@@ -99,8 +99,8 @@ func _test_a1_mode_and_pad() -> void:
 	PerfGovernor.boost_override = -1
 	_check("a1缺省（override -1 + settings 无键）→ 关",
 		PerfGovernor.boost_mode() == false, "")
-	_check("a1垫值纯函数：_boost_default_for(false)==0 / (true)==1（平台分叉单源）",
-		Meta._boost_default_for(false) == 0 and Meta._boost_default_for(true) == 1, "")
+	_check("a1垫值纯函数：_boost_default_for(false)==0 / (true)==0（全平台默认关，默认特效优先）",
+		Meta._boost_default_for(false) == 0 and Meta._boost_default_for(true) == 0, "")
 	PerfGovernor.boost_override = 1
 	_check("a1强开直通：override=1 → true（压过 settings）",
 		PerfGovernor.boost_mode() == true, "")
@@ -123,9 +123,9 @@ func _test_a1_mode_and_pad() -> void:
 		int(Meta._settings.get("perf_boost", -99)) == 0
 			and int(Meta._settings.get("boost_res", -99)) == 85,
 		"pb=%s br=%s" % [str(Meta._settings.get("perf_boost", null)), str(Meta._settings.get("boost_res", null))])
-	_check("a1双注册：SETTINGS_DEFAULTS 含 perf_boost==0 / boost_res==85",
+	_check("a1双注册：SETTINGS_DEFAULTS 含 perf_boost==0 / boost_res==100",
 		int(Meta.SETTINGS_DEFAULTS.get("perf_boost", -99)) == 0
-			and int(Meta.SETTINGS_DEFAULTS.get("boost_res", -99)) == 85, "")
+			and int(Meta.SETTINGS_DEFAULTS.get("boost_res", -99)) == 100, "")
 	_check("a1归一化：perf_boost clampi(0,1)（7→1 / -3→0）+ boost_res 归 {85,75}（90→85 / 70→75 / 80→85 脏值归 85）",
 		Meta._normalized_setting("perf_boost", 7) == 1
 			and Meta._normalized_setting("perf_boost", -3) == 0
@@ -391,14 +391,19 @@ func _test_a8_sfx_gate() -> void:
 	Meta.set_setting("fx_quality", 0)
 	_check("a8两口分离：boost 开 → _sfx_q()==0（用户关=真关，非钉 0）∧ _fx_q()==0",
 		Enemy._sfx_q() == 0 and Enemy._fx_q() == 0, "")
-	_check("a8源级 mobile 臂锚：_sfx_q 开模式含 mini(cache,1) mobile 降档（源文本锁，门=统一读口 GameConfig.is_mobile()）",
+	_check("a8源级 mobile 臂锚：_sfx_q 开模式仅帧率优先下 mini(cache,1) mobile 降档",
 		FileAccess.get_file_as_string(ENEMY_SRC).contains(
-			"return mini(_fx_quality_cache, 1) if GameConfig.is_mobile() else _fx_quality_cache"), "")
-	# 读口带注入口，mobile 臂可直测（原先 OS 门 headless 翻不了，才只锁源文本）
+			"return mini(_fx_quality_cache, 1) if (GameConfig.is_mobile() and PerfGovernor.frame_priority()) else _fx_quality_cache"), "")
+	# 读口带注入口，mobile 臂可直测（特效优先保留 2 档，切帧率优先降 1 档）
 	GameConfig.mobile_override = 1
 	Meta.set_setting("fx_quality", 2)
-	_check("a8 mobile 臂行为：强制手机 + boost 开 + 档 2 → _sfx_q()==1（高档降中档）",
+	PerfGovernor.mode_override = 1
+	_check("a8 mobile 臂行为（特效优先）：强制手机 + boost 开 + 档 2 → _sfx_q()==2",
+		Enemy._sfx_q() == 2, "sfx=%d" % Enemy._sfx_q())
+	PerfGovernor.mode_override = 0
+	_check("a8 mobile 臂行为（帧率优先）：强制手机 + boost 开 + 档 2 → _sfx_q()==1（高档降中档）",
 		Enemy._sfx_q() == 1, "sfx=%d" % Enemy._sfx_q())
+	PerfGovernor.mode_override = -1
 	GameConfig.mobile_override = -1
 	PerfGovernor.boost_override = -1
 	Meta.set_setting("fx_quality", 2)

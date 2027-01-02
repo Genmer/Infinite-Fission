@@ -491,7 +491,10 @@ static var _appendage_player: WeakRef = null
 # 同 0.25 步进；本侧不引 gamefeel 类：ElementalFxLayer:309 已反向引 Enemy.fullload_dim，
 # 双向 class_name 引用成环即加载序风险，斩断本方向）
 static func _qa_a(p_a: float) -> float:
-	return float(roundi(clampf(p_a, 0.0, 1.0) * 4)) / 4.0
+	var c := clampf(p_a, 0.0, 1.0)
+	if not PerfGovernor.vfx_cut_allowed():
+		return c
+	return float(roundi(c * 4)) / 4.0
 
 
 static func _fx_q() -> int:
@@ -506,7 +509,7 @@ static func _fx_q() -> int:
 	# mini(cache,2)==cache——桌面/headless 既有口径零扰动，r202_g3/fx_quality 旧断言逐位不变）
 	if _fx_quality_cache < 0:
 		_fx_quality_cache = clampi(int(Meta.settings(&"fx_quality")), 0, 2)
-	if GameConfig.is_mobile():
+	if GameConfig.is_mobile() and PerfGovernor.frame_priority():
 		return mini(mini(_fx_quality_cache, 1), PerfGovernor.fx_quality_cap())
 	return mini(_fx_quality_cache, PerfGovernor.fx_quality_cap())
 
@@ -514,14 +517,14 @@ static func _fx_q() -> int:
 static func _sfx_q() -> int:
 	# R269 必改3：音效独立档口（制作人裁定：音效成本不在渲染轴——保帧模式不静音战斗）。
 	# 关模式：与既有 _fx_q() 逐位同值（含 tier 帽语义，零扰动——boost 关路径深载 tier1
-	# 静音=既有行为本批不动）；开模式：纯用户设置档（mobile 高档降中档现状保留）——
+	# 静音=既有行为本批不动）；开模式：纯用户设置档（仅帧率优先下手机高档降中档）——
 	# 不受 boost 钉 0、也不受调速器 tier 压档（保护性旁路，§3.3-A6）。消费点=四处
 	# 施法音效门（_begin_cast/_release_cast/_affix_begin/_affix_release）。
 	if not PerfGovernor.boost_mode():
 		return _fx_q()
 	if _fx_quality_cache < 0:
 		_fx_quality_cache = clampi(int(Meta.settings(&"fx_quality")), 0, 2)
-	return mini(_fx_quality_cache, 1) if GameConfig.is_mobile() else _fx_quality_cache
+	return mini(_fx_quality_cache, 1) if (GameConfig.is_mobile() and PerfGovernor.frame_priority()) else _fx_quality_cache
 
 
 # ── R213 渲染四案共用满载门（vc20 真机定案：120 敌满载 dc361-1020/o2635、fps12-35，
@@ -542,12 +545,13 @@ static func fullload_dim() -> bool:
 	# （SfxBank 四处 _fx_q()>0）与死亡爆闪（_on_died DeathPop）不走本口，击杀反馈保留。
 	if fullload_override >= 0:
 		return fullload_override == 1
+	var cut_ok := PerfGovernor.vfx_cut_allowed()
 	if _fullload_latched:
-		if not GameConfig.is_mobile() or active_count < FULLLOAD_ENEMY_RELEASE:
+		if not cut_ok or not GameConfig.is_mobile() or active_count < FULLLOAD_ENEMY_RELEASE:
 			_fullload_latched = false
 			DebugStats.count(&"fullload_flips")   # 评审#4：门翻转计数（真机震荡耗时量化口）
 	else:
-		if GameConfig.is_mobile() and active_count >= FULLLOAD_ENEMY_MIN:
+		if cut_ok and GameConfig.is_mobile() and active_count >= FULLLOAD_ENEMY_MIN:
 			_fullload_latched = true
 			DebugStats.count(&"fullload_flips")
 	return _fullload_latched

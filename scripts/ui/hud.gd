@@ -827,7 +827,7 @@ func _on_mirror_formed_toast(p_text: String) -> void:
 	toast.offset_bottom = 330.0
 	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(toast)
+	(_hud_root if _hud_root != null else self).add_child(toast)
 	var tw := toast.create_tween()
 	tw.tween_property(toast, "position:y", 260.0, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_interval(1.1)
@@ -855,7 +855,7 @@ func _on_trait_milestone_toast(_p_trait_id: StringName, p_name: String, p_mult: 
 	toast.offset_bottom = 394.0
 	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(toast)
+	(_hud_root if _hud_root != null else self).add_child(toast)
 	toast.pivot_offset = toast.size * 0.5
 	var tw := toast.create_tween()
 	tw.tween_property(toast, "scale", Vector2.ONE * 1.18, 0.12).from(Vector2.ONE * 0.6) \
@@ -879,7 +879,7 @@ func _on_reroll_toast(p_count: int) -> void:
 	toast.offset_bottom = 330.0
 	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(toast)
+	(_hud_root if _hud_root != null else self).add_child(toast)
 	var tw := toast.create_tween()
 	tw.tween_property(toast, "position:y", 260.0, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_interval(1.4)
@@ -957,7 +957,7 @@ func _flush_achievement_toast() -> void:
 	toast.offset_bottom = 330.0
 	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(toast)                               # HUD 自身即 CanvasLayer 宿主
+	(_hud_root if _hud_root != null else self).add_child(toast)                               # 挂 _hud_root 吃安全区与层缩放补偿
 	var tw := toast.create_tween()
 	tw.tween_property(toast, "position:y", 260.0, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_interval(1.9)

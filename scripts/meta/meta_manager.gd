@@ -212,6 +212,7 @@ var reaction_seen: Dictionary = {}            # R196：rxn_id(String) → true�
 var boost_intro_seen: bool = false            # R269 修3：保帧模式首启一次性告知已播标记
                                               #（codex/boost_intro_seen 持久化——mobile 垫 1
                                               # 首次 consume 后置位，勿每启重播）
+var fx_default_migrated: bool = false         # 一次性旧档迁移位：R269–R304 自动写入的保帧/帧率优先默认迁回特效优先+清晰画质
 var _boost_intro_pending: bool = false        # R269 修3：垫值生效期待播（内存态——GameLoop
                                               # boot 尾 consume_boost_intro 消费；非 settings
                                               # 面不扩散 D2① 键集）
@@ -328,15 +329,14 @@ const SETTINGS_DEFAULTS: Dictionary = {
 	                                          # true=现状不突变——关=停采不停表，已存缓冲可导出/清空）
 	"diag_log_len": 240,                      # R212：诊断日志环形容量档（60/120/240/360 行，默认 240
 	                                          # =只留最新 N 条；DebugStats._diag_capacity 每笔读口）
-	"perf_mode": 0,                           # R220：优先模式（0=帧率优先默认 / 1=特效优先——
-	                                          # PerfGovernor 升降档阈值/地板与刀12-14 数值面的模式源）
+	"perf_mode": 1,                           # 默认特效优先（1=特效优先 / 0=帧率优先——
+	                                          # PerfGovernor 升降档阈值/地板与手机降档门模式源）
 	"master_mute": false,                     # R230：总静音开关（设置页静音药丸——SfxBank 全播放器
 	                                          # 统一 -60dB 数学静音档；与 sfx/bgm_volume 正交，恢复即回滑条值）
 	"perf_boost": 0,                          # R269 A 轨：保帧模式（0 关 / 1 开——五帽+分辨率三档+fx 钉 0
-	                                          # 的用户显式开关；垫值平台分叉见 _boost_pad_defaults，
-	                                          # 首次用户显式改动才落盘）
-	"boost_res": 85,                          # R269 A 轨：保帧分辨率档（100/85/75——仅 perf_boost=1 时有意义；
-	                                          # 关模式不回写，重开沿用）
+	                                          # 的用户显式开关；默认全平台关，保留手动省电档）
+	"boost_res": 100,                         # R269 A 轨：保帧分辨率档（100/85/75——默认清晰 100%；
+	                                          # 仅 perf_boost=1 时有意义，关模式不回写）
 }
 var _settings: Dictionary = {}                # key(String) → 值（缺键 = 默认表回退）
 
@@ -622,19 +622,14 @@ static func _boost_pad_headless() -> bool:
 	return DisplayServer.get_name() == "headless"
 
 
-static func _boost_default_for(p_mobile: bool) -> int:
-	# 垫值纯函数：mobile=1（保帧模式默认开——渲ms 深载主战场）、桌面窗口=1（配 100 档，
-	# 降载开关全开但不降分辨率）、headless=0（无头测试环境保持关，既有套件口径不变）。
-	# SETTINGS_DEFAULTS 是 const 无法平台分叉——真值由 _boost_pad_defaults 在读档后按本函数垫入 _settings。
-	if p_mobile:
-		return 1
-	return 0 if _boost_pad_headless() else 1
+static func _boost_default_for(_p_mobile: bool) -> int:
+	# 默认关闭保帧模式（手机与桌面窗口均默认特效优先+清晰画质，仅用户手动开启时生效）
+	return 0
 
 
-static func _boost_res_default_for(p_mobile: bool, p_headless: bool) -> int:
-	# 分辨率档垫值纯函数：手机 85、桌面窗口 100（配 perf_boost 垫 1）、headless 85——
-	# 无头测试环境不代表桌面首启的档位，headless 垫 85 只为既有套件口径不变。
-	return 85 if (p_mobile or p_headless) else 100
+static func _boost_res_default_for(_p_mobile: bool, p_headless: bool) -> int:
+	# 分辨率档垫值纯函数：手机/桌面窗口均 100% 清晰分辨率，无头测试环境保留 85 兼容既有套件
+	return 85 if p_headless else 100
 
 
 func _boost_pad_defaults() -> void:
@@ -1487,6 +1482,7 @@ func _save() -> void:
 	cfg.set_value("codex", "relics", codex_relics.keys())     # R245：遗物图鉴收录集
 	cfg.set_value("codex", "reaction_seen", reaction_seen.keys())   # R196：反应图鉴已触发集
 	cfg.set_value("codex", "boost_intro_seen", boost_intro_seen)   # R269 修3：保帧首启一次性告知已播标记
+	cfg.set_value("codex", "fx_default_migrated", fx_default_migrated)
 	cfg.set_value("achievements", "done", achievements_done.keys())
 	for key in records:
 		cfg.set_value("records", key, records[key])
@@ -1509,6 +1505,7 @@ func _save() -> void:
 func _load() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(save_path()) != OK:
+		fx_default_migrated = true
 		return                                  # 首启无档（默认值起步）
 	var kills: Variant = cfg.get_value("codex", "kills", {})
 	if kills is Dictionary:
@@ -1523,6 +1520,7 @@ func _load() -> void:
 	for rid in cfg.get_value("codex", "reaction_seen", []):   # R196：逐键回填（旧档缺键→空表）
 		reaction_seen[String(rid)] = true
 	boost_intro_seen = bool(cfg.get_value("codex", "boost_intro_seen", false))   # R269 修3：保帧首启一次性告知已播标记（旧档缺键 false）
+	fx_default_migrated = bool(cfg.get_value("codex", "fx_default_migrated", false))
 	for aid in cfg.get_value("achievements", "done", []):
 		achievements_done[String(aid)] = true
 	for key in records:
@@ -1556,3 +1554,21 @@ func _load() -> void:
 			if normed != null:
 				_settings[String(key)] = normed
 	_persist_dirty = false                   # R267 刀P4：读档=盘上真相——脏位复位
+	if not fx_default_migrated:
+		# 一次性旧档迁移：此前版本默认强开保帧/帧率优先，升级后恢复为特效优先+保帧关+高特效，之后不再覆盖用户手动选择
+		var changed := false
+		if int(_settings.get("perf_boost", 0)) != 0:
+			_settings["perf_boost"] = 0
+			changed = true
+		if int(_settings.get("perf_mode", 1)) != 1:
+			_settings["perf_mode"] = 1
+			changed = true
+		if int(_settings.get("fx_quality", 2)) != 2:
+			_settings["fx_quality"] = 2
+			changed = true
+		fx_default_migrated = true
+		if changed:
+			_persist_dirty = true
+			_save()
+		else:
+			_save()

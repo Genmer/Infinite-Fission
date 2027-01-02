@@ -18,7 +18,7 @@ var _pending_catchup: bool = true               # 层首帧追赶扫旗（boost 
 func _process(_delta: float) -> void:
 	if TexBucketHost.shortcircuit_sync:          # R271 S7 共门（host 同拍早退）
 		return
-	if not PerfGovernor.boost_mode():
+	if not PerfGovernor.lossless_opt_on():
 		Facade.teardown_mirrors()                # 关侧拆收（内含本层 queue_free + 册清——幂等）
 		return
 	if _pending_catchup:

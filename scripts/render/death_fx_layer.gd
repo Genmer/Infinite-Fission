@@ -26,7 +26,7 @@ static var _layer: Node2D = null                  # 懒建层引用（boost 关�
 
 
 static func boost_on() -> bool:
-	return DEATH_FX_LAYER and PerfGovernor.boost_mode()
+	return DEATH_FX_LAYER and PerfGovernor.lossless_opt_on()
 
 
 static func register(p_item) -> void:

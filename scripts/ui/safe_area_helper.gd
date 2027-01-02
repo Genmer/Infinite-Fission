@@ -27,6 +27,18 @@ static func enabled(p_window: Window) -> bool:
 	return mode == Window.MODE_FULLSCREEN or mode == Window.MODE_EXCLUSIVE_FULLSCREEN
 
 
+const MOBILE_TALL_ASPECT := 1.85              # 现代全面屏长屏高宽比阈值
+const MOBILE_GESTURE_BAR_FLOOR := 32.0        # 全面屏手势条最小底边距（canvas px；引擎不报时兜底）
+
+
+static func mobile_gesture_bar_floor(p_vis_size: Vector2, p_is_mobile: bool) -> float:
+	# 手机全面屏手势条最小底边距纯函数（桌面/非长屏返回 0）
+	if not p_is_mobile or p_vis_size.x <= 0.0 or p_vis_size.y <= 0.0:
+		return 0.0
+	var aspect := p_vis_size.y / p_vis_size.x
+	return MOBILE_GESTURE_BAR_FLOOR if aspect > MOBILE_TALL_ASPECT else 0.0
+
+
 static func insets(p_window: Window) -> Rect2:
 	# 安全区内边距（canvas px）：position=(左,上) / size=(右,下)；守卫外恒零 Rect2。
 	# 4.3 API=DisplayServer.get_display_safe_area()（display 级 Rect2i；无 window 级接口）
@@ -34,16 +46,17 @@ static func insets(p_window: Window) -> Rect2:
 	# 这正是守卫排除窗口化桌面的第二重原因（窗口位置偏移无 window 级 API 可校正）
 	if not enabled(p_window):
 		return Rect2()
+	var vis := p_window.get_visible_rect()
+	var bottom_floor := mobile_gesture_bar_floor(vis.size, GameConfig.is_mobile())
 	var raw := Rect2(DisplayServer.get_display_safe_area())
 	if raw.size.x <= 0.0 or raw.size.y <= 0.0:
-		return Rect2()                         # headless/未 realize：恒零矩形兜底
+		return Rect2(Vector2.ZERO, Vector2(0.0, bottom_floor))
 	var to_canvas: Transform2D = p_window.get_final_transform().affine_inverse()
 	var area: Rect2 = to_canvas * raw
-	var vis := p_window.get_visible_rect()
 	# 负值钳零（安全区越出画布的超扫场景 defensively 归零）
 	return Rect2(
 		Vector2(maxf(area.position.x, 0.0), maxf(area.position.y, 0.0)),
-		Vector2(maxf(vis.size.x - area.end.x, 0.0), maxf(vis.size.y - area.end.y, 0.0)))
+		Vector2(maxf(vis.size.x - area.end.x, 0.0), maxf(maxf(vis.size.y - area.end.y, 0.0), bottom_floor)))
 
 
 static func read_deferred(p_window: Window) -> Rect2:
@@ -82,3 +95,24 @@ static func canvas_size(p_window: Window) -> Vector2i:
 	if p_window == null:
 		return Vector2i()
 	return canvas_size_from(p_window.content_scale_size, p_window.size)
+
+
+static func apply_layer_boost(p_layer: CanvasLayer, p_root: Control, p_canvas: Vector2,
+		p_scale: float, p_window: Window) -> void:
+	# 统一 CanvasLayer 层缩放补偿 + 安全区换算：手动开 85%/75% 省电档时把 720 设计域映回画布，
+	# scale≈1 时干净复位到 FULL_RECT 原始偏移。
+	if p_layer == null or p_root == null:
+		return
+	var on := p_scale > 0.0 and not is_equal_approx(p_scale, 1.0)
+	p_layer.scale = Vector2(p_scale, p_scale) if on else Vector2.ONE
+	p_root.custom_minimum_size = (p_canvas / p_scale) if on else Vector2.ZERO
+	var ins := insets(p_window)
+	var k := 1.0 / p_scale if p_scale > 0.0 else 1.0
+	p_root.offset_left = ins.position.x * k
+	p_root.offset_top = ins.position.y * k
+	p_root.offset_right = -ins.size.x * k
+	p_root.offset_bottom = -ins.size.y * k
+	if on:
+		p_root.position = Vector2(ins.position.x * k, ins.position.y * k)
+		p_root.size = p_canvas / p_scale - Vector2(
+			(ins.position.x + ins.size.x) * k, (ins.position.y + ins.size.y) * k)

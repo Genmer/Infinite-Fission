@@ -25,7 +25,7 @@ static var _layer: Node2D = null                  # 懒建层引用（boost 关�
 
 
 static func boost_on() -> bool:
-	return TELEGRAPH_LAYER and PerfGovernor.boost_mode()
+	return TELEGRAPH_LAYER and PerfGovernor.lossless_opt_on()
 
 
 static func register_self(p_circle) -> void:

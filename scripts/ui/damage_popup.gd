@@ -299,8 +299,11 @@ const Q_ALPHA_STEPS := 4                       # 渐隐量化档数（a ∈ {0, 
 
 
 static func _qa(p_a: float) -> float:
-	# alpha 四分档量化（写点处包整体表达式——最终乘积量化；R229 _qa 同式）
-	return float(roundi(clampf(p_a, 0.0, 1.0) * Q_ALPHA_STEPS)) / float(Q_ALPHA_STEPS)
+	# 特效优先且未开保帧时平滑渐隐；帧率优先/保帧模式启用 alpha 四分档量化（R230 K1）
+	var c := clampf(p_a, 0.0, 1.0)
+	if not PerfGovernor.vfx_cut_allowed():
+		return c
+	return float(roundi(c * Q_ALPHA_STEPS)) / float(Q_ALPHA_STEPS)
 
 
 func _ready() -> void:

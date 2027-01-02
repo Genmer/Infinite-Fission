@@ -42,6 +42,10 @@ var _codex_reset_armed: bool = false          # R196 评审修复：二次确认
 var _syncing: bool = false                    # 回填守卫（open 回填不触发写口）
 
 
+var _boost_scale: float = 1.0                 # 手动省电档层补偿比例（1=未补偿）
+var _boost_canvas: Vector2 = Vector2.ZERO     # 补偿画布域缓存
+
+
 func _ready() -> void:
 	layer = 10                                   # 盖过菜单/暂停卡（CanvasLayer 默认 1）
 	process_mode = Node.PROCESS_MODE_ALWAYS      # 暂停期间可操作（Q-14 口径）
@@ -53,18 +57,26 @@ func _ready() -> void:
 	_apply_safe_area()
 	if SafeAreaHelper.enabled(get_window()):          # 守卫外恒零→零协程悬挂（headless 全绿面）
 		_apply_safe_area_deferred()                # 真值环境延迟重读（SafeAreaHelper 契约）
-	SafeAreaHelper.bind_reread(get_window(), _apply_safe_area)
+	SafeAreaHelper.bind_reread(get_window(), _on_window_reread)
 
 
 func _apply_safe_area() -> void:
-	# R195 安全区应用（消费式契约=SafeAreaHelper.insets 注释）：根 FULL_RECT
-	# offset 左/上取正、右/下取负；dim FULL_RECT 子件随根，设置卡居中锚随根域居中。
-	# 仅 realize/size_changed/焦点事件驱动，非每帧路径（R188 纪律）。
-	var ins := SafeAreaHelper.insets(get_window())
-	_root.offset_left = ins.position.x
-	_root.offset_top = ins.position.y
-	_root.offset_right = -ins.size.x
-	_root.offset_bottom = -ins.size.y
+	SafeAreaHelper.apply_layer_boost(self, _root, _boost_canvas, _boost_scale, get_window())
+
+
+func _on_window_reread() -> void:
+	if _boost_scale > 0.0 and not is_equal_approx(_boost_scale, 1.0) \
+			and get_window() != null and _root != null:
+		var live := Vector2(SafeAreaHelper.canvas_size(get_window()))
+		if live.x > 0.0 and live != _boost_canvas:
+			_boost_canvas = live
+	_apply_safe_area()
+
+
+func _apply_boost_canvas(p_canvas: Vector2, p_scale: float) -> void:
+	_boost_scale = p_scale
+	_boost_canvas = p_canvas
+	_apply_safe_area()
 
 
 func _apply_safe_area_deferred() -> void:
@@ -91,8 +103,10 @@ func open() -> void:
 	# ——75% 档不修则整颗出屏=玩家被困面板。
 	# 画布真源=window.content_scale_size（应用器同一写点；get_visible_rect() 宽度不跟
 	# content_scale_size（实测返回基宽 720）——勿用）。
-	var css: Vector2i = get_window().content_scale_size
-	var fit := minf(1.0, minf(float(css.x) / 620.0, float(css.y) / 1236.0))
+	var fit := 1.0
+	if is_equal_approx(_boost_scale, 1.0):
+		var css: Vector2i = get_window().content_scale_size
+		fit = minf(1.0, minf(float(css.x) / 620.0, float(css.y) / 1236.0))
 	_card.scale = Vector2(fit, fit)
 	StickerTheme.squash_pop(_card, 0.0, Vector2(fit, fit))
 	_card.pivot_offset = Vector2(310.0, 350.0)   # 画布中心（squash_pop 设卡中心 pivot 后覆写——缩放/果冻均绕画布中心）
@@ -260,7 +274,7 @@ func _build_ui() -> void:
 	# contains 锁子串逐字保持）+ line_separation 压 0（3×15=45 → 文本底 869 ≤872）。
 	StickerTheme.label_sticker(hint, 11, PopPalette.INK_SOFT)
 	hint.add_theme_constant_override("line_spacing", 0)   # 修6：行距 3→0（项名 line_spacing——card_select_ui:406 同主题读法；11px 字高 15px 自带沉余可读）
-	hint.text = "设置即存 · 立即生效（特效质量=跳字/粒子/元素特效总量；卡顿时优先调低特效质量）\n优先模式：帧率优先=卡时自动压特效/弹幕/跳字密度保帧，特效优先=保持表现\n保帧模式：优先帧率，画面略糊、部分特效隐藏；特效透明度 30%~100% 仅观感减淡"
+	hint.text = "设置即存 · 立即生效（特效质量=跳字/粒子/元素特效总量；默认特效优先）\n优先模式：特效优先=完整特效与清晰画质（保留无损优化），帧率优先=按需降特效保帧\n保帧模式：手动省电档，开后隐藏部分特效并可选缩画布；特效透明度仅观感减淡"
 	hint.position = Vector2(0.0, 824.0)
 	hint.size = Vector2(620.0, 45.0)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

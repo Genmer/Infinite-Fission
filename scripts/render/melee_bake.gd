@@ -652,9 +652,8 @@ static var _bake: Bake = null
 
 
 static func desktop_auto_on() -> bool:
-	# 电脑自动档 = 电脑上保帧模式开着且有渲染器（近战烘焙与手机同走）；无头没有渲染器、出图必失败，所以不算
-	return not GameConfig.is_mobile() and PerfGovernor.boost_mode() \
-			and DisplayServer.get_name() != "headless"
+	# 电脑自动档 = 非手机且有渲染器（近战烘焙为无损优化，特效优先/保帧均开启）；无头没有渲染器、出图必失败，所以不算
+	return not GameConfig.is_mobile() and DisplayServer.get_name() != "headless"
 
 
 static func bake_on() -> bool:

@@ -24,6 +24,10 @@ var _player_ref: Node = null
 var _relics_ref: Array = []                    # 已获遗物 [{name, desc}]（R13 遗物区块）
 
 
+var _boost_scale: float = 1.0                 # 手动省电档层补偿比例（1=未补偿）
+var _boost_canvas: Vector2 = Vector2.ZERO     # 补偿画布域缓存
+
+
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_ui()
@@ -35,19 +39,27 @@ func _ready() -> void:
 	_apply_safe_area()
 	if SafeAreaHelper.enabled(get_window()):          # 守卫外恒零→零协程悬挂（headless 全绿面）
 		_apply_safe_area_deferred()                # 真值环境延迟重读（SafeAreaHelper 契约）
-	SafeAreaHelper.bind_reread(get_window(), _apply_safe_area)
+	SafeAreaHelper.bind_reread(get_window(), _on_window_reread)
 	EventBus.state_changed.connect(_on_state_changed)
 
 
 func _apply_safe_area() -> void:
-	# R195 安全区应用（消费式契约=SafeAreaHelper.insets 注释）：根 FULL_RECT
-	# offset 左/上取正、右/下取负；dim FULL_RECT 子件随根。居中锚卡组随根域居中。
-	# 仅 realize/size_changed/焦点事件驱动，非每帧路径（R188 纪律）。
-	var ins := SafeAreaHelper.insets(get_window())
-	_root.offset_left = ins.position.x
-	_root.offset_top = ins.position.y
-	_root.offset_right = -ins.size.x
-	_root.offset_bottom = -ins.size.y
+	SafeAreaHelper.apply_layer_boost(self, _root, _boost_canvas, _boost_scale, get_window())
+
+
+func _on_window_reread() -> void:
+	if _boost_scale > 0.0 and not is_equal_approx(_boost_scale, 1.0) \
+			and get_window() != null and _root != null:
+		var live := Vector2(SafeAreaHelper.canvas_size(get_window()))
+		if live.x > 0.0 and live != _boost_canvas:
+			_boost_canvas = live
+	_apply_safe_area()
+
+
+func _apply_boost_canvas(p_canvas: Vector2, p_scale: float) -> void:
+	_boost_scale = p_scale
+	_boost_canvas = p_canvas
+	_apply_safe_area()
 
 
 func _apply_safe_area_deferred() -> void:

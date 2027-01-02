@@ -136,8 +136,8 @@ func _t1_notch() -> void:
 	_check("T1 读口对直写脏值自归档：%d 组（≤75→75 / 76..99→85 / ≥100→100）" % dirty.size(),
 		bad_d == "", bad_d)
 	Meta._settings.erase("boost_res")
-	_check("T1 缺键：回默认表 85 → 档 85",
-		PerfGovernor.boost_res_notch() == 85 and int(Meta.settings("boost_res")) == 85, "")
+	_check("T1 缺键：回默认表 100 → 档 100",
+		PerfGovernor.boost_res_notch() == 100 and int(Meta.settings("boost_res")) == 100, "")
 	Meta.set_setting("boost_res", 85)
 
 
@@ -207,29 +207,26 @@ func _t3_normalize() -> void:
 
 func _t4_pad() -> void:
 	print("── T4 首启垫值平台分叉 ──")
-	_check("T4 _boost_default_for：mobile → 1", Meta._boost_default_for(true) == 1, "")
+	_check("T4 _boost_default_for：mobile → 0（默认特效优先，不强开保帧）", Meta._boost_default_for(true) == 0, "")
 	_check("T4 _boost_default_for：非 mobile + headless → 0",
 		DisplayServer.get_name() == "headless" and Meta._boost_default_for(false) == 0,
 		"ds=%s 值=%d" % [DisplayServer.get_name(), Meta._boost_default_for(false)])
-	# 桌面窗口分支（非 mobile + 非 headless）在 headless 进程里跑不到：垫值区段内无头判据必须只有
-	# _boost_pad_headless 一处，perf_boost 臂与 boost_res 垫值都调它（源文本锁）
 	var msrc := FileAccess.get_file_as_string(META_SRC)
 	var i0 := msrc.find("static func _boost_pad_headless")
 	var i1 := msrc.find("func consume_boost_intro")
 	var region: String = msrc.substr(i0, i1 - i0) if (i0 >= 0 and i1 > i0) else ""
-	_check("T4 源文本锁：垫值区段内无头判据只出现一次（_boost_pad_headless），perf_boost 臂与 boost_res 垫值都调它",
+	_check("T4 源文本锁：垫值区段内无头判据只出现一次（_boost_pad_headless）且 boost_res 垫值调用它",
 		region.count("DisplayServer.get_name()") == 1
-			and region.contains("return 0 if _boost_pad_headless() else 1")
 			and region.contains("_boost_res_default_for(GameConfig.is_mobile(), _boost_pad_headless())"),
 		"判据出现次数=%d" % region.count("DisplayServer.get_name()"))
-	# boost_res 分支函数直调（输入=平台事实）：桌面窗口臂在 headless 只能这样测到
-	var res_tbl: Array = [[false, false, 100], [true, false, 85], [false, true, 85], [true, true, 85]]
+	# boost_res 分支函数直调（输入=平台事实）：非无头均为 100 清晰分辨率，无头保留 85
+	var res_tbl: Array = [[false, false, 100], [true, false, 100], [false, true, 85], [true, true, 85]]
 	var res_bad := ""
 	for c in res_tbl:
 		var got_res: int = Meta._boost_res_default_for(bool(c[0]), bool(c[1]))
 		if got_res != int(c[2]):
 			res_bad += " 手机%s/无头%s→%d" % [str(c[0]), str(c[1]), got_res]
-	_check("T4 _boost_res_default_for 直调：桌面窗口（非手机、非无头）→ 100；手机 → 85；无头 → 85",
+	_check("T4 _boost_res_default_for 直调：桌面/手机 → 100；无头 → 85",
 		res_bad == "", res_bad)
 	GameConfig.mobile_override = -1
 	Meta._settings.erase("perf_boost")
@@ -248,10 +245,10 @@ func _t4_pad() -> void:
 	Meta.boost_intro_seen = false
 	Meta._boost_intro_pending = false
 	Meta._boost_pad_defaults()
-	_check("T4 mobile 垫值：perf_boost==1 ∧ boost_res==85 ∧ 首启告知待播置位",
-		int(Meta._settings.get("perf_boost", -99)) == 1
+	_check("T4 mobile(headless 进程内) 垫值：perf_boost==0 ∧ boost_res==85（非 headless 手机为 100）∧ 不置待播",
+		int(Meta._settings.get("perf_boost", -99)) == 0
 			and int(Meta._settings.get("boost_res", -99)) == 85
-			and Meta._boost_intro_pending,
+			and not Meta._boost_intro_pending,
 		"pb=%s br=%s" % [str(Meta._settings.get("perf_boost")), str(Meta._settings.get("boost_res"))])
 	Meta._settings["perf_boost"] = 0
 	Meta._settings["boost_res"] = 75

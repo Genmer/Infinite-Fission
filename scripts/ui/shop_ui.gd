@@ -30,26 +30,42 @@ var _gold_label: Label = null
 var _wares: Array[Dictionary] = []
 
 
+var _boost_scale: float = 1.0                 # 手动省电档层补偿比例（1=未补偿）
+var _boost_canvas: Vector2 = Vector2.ZERO     # 补偿画布域缓存
+
+
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_ui()
 	_root.visible = false
-	_apply_safe_area()                             # R195 安全区首读（read_deferred 内部延迟 1 帧）
-	SafeAreaHelper.bind_reread(get_window(), _apply_safe_area)  # resize/重获焦点重读
+	_apply_safe_area_deferred()
+	SafeAreaHelper.bind_reread(get_window(), _on_window_reread)
 
 
 func _apply_safe_area() -> void:
-	# R195 安全区接入：底座组 SafeAreaHelper 单源（守卫/换算/负钳/延迟读全在 helper，
-	# 本屏只引用不复写）——根 FULL_RECT offset_* 内缩（左/上 +，右/下 −）。
-	# 守卫外（桌面窗口化/headless）insets 恒零=零应用零回归；dim 随根内缩，黑边区
-	# （aspect=keep 回退）天然免疫；黑市卡居中锚卡内父相对零改动不受牵连。
-	var area: Rect2 = await SafeAreaHelper.read_deferred(get_window())
 	if not is_instance_valid(_root):
 		return
-	_root.offset_left = area.position.x
-	_root.offset_top = area.position.y
-	_root.offset_right = -area.size.x
-	_root.offset_bottom = -area.size.y
+	SafeAreaHelper.apply_layer_boost(self, _root, _boost_canvas, _boost_scale, get_window())
+
+
+func _apply_safe_area_deferred() -> void:
+	await SafeAreaHelper.read_deferred(get_window())
+	_apply_safe_area()
+
+
+func _on_window_reread() -> void:
+	if _boost_scale > 0.0 and not is_equal_approx(_boost_scale, 1.0) \
+			and get_window() != null and _root != null:
+		var live := Vector2(SafeAreaHelper.canvas_size(get_window()))
+		if live.x > 0.0 and live != _boost_canvas:
+			_boost_canvas = live
+	_apply_safe_area()
+
+
+func _apply_boost_canvas(p_canvas: Vector2, p_scale: float) -> void:
+	_boost_scale = p_scale
+	_boost_canvas = p_canvas
+	_apply_safe_area()
 
 
 func is_shop_visible() -> bool:

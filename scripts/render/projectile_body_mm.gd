@@ -76,7 +76,7 @@ static func _eligible(p_host: Node) -> bool:
 	# 镜像资格：单点门 × boost 谓词 × host 能力（老测试直连池/桩容错——enemy._mm_eligible 同款）
 	if not BODY_MM:
 		return false
-	if not PerfGovernor.boost_mode():
+	if not PerfGovernor.lossless_opt_on():
 		return false
 	if p_host == null or not p_host.has_method(&"mirror_register"):
 		return false

@@ -146,9 +146,8 @@ func on_damage_resolved(p_result: DamageResult) -> void:
 		if Enemy.fullload_dim() and not p_result.is_crit:
 			return
 		var q := _fx_quality_now() if q0 < 0 else q0
-		# R204：mobile 门内高档降中档（命中粒子是每击都出的持续流——怪海×高频
-		# 武器下发射器池软限 64 恒满，与敌状态件同口径减半）
-		if GameConfig.is_mobile():
+		# 仅帧率优先模式下 mobile 高档降中档（特效优先保留完整暴击与普命中粒子）
+		if GameConfig.is_mobile() and PerfGovernor.frame_priority():
 			q = mini(q, 1)
 		if q == 0 and not p_result.is_crit:
 			return                              # 低档：普命中不出粒子
@@ -342,7 +341,7 @@ func _push_chromatic_uniform() -> void:
 		return
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
 	var enabled := (feel_config == null or feel_config.ca_enabled) and q > 0 \
-			and not GameConfig.is_mobile()
+			and (not GameConfig.is_mobile() or not PerfGovernor.vfx_cut_allowed())
 	chromatic_rect.visible = enabled and current_ca_intensity > 0.0001
 	if _chromatic_material != null:
 		_chromatic_material.set_shader_parameter(&"intensity", current_ca_intensity)

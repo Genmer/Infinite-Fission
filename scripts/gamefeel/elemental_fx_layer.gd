@@ -76,24 +76,22 @@ const Q_ALPHA_STEPS := 4                       # 渐隐量化档数（a ∈ {0, 
 
 
 static func _qa(p_a: float) -> float:
-	# alpha 四分档量化（写点处包整体表达式——最终乘积量化）
-	return float(roundi(clampf(p_a, 0.0, 1.0) * Q_ALPHA_STEPS)) / float(Q_ALPHA_STEPS)
+	# 特效优先且未开保帧时保留平滑渐隐；帧率优先/保帧模式启用 alpha 四分档量化合批
+	var c := clampf(p_a, 0.0, 1.0)
+	if not PerfGovernor.vfx_cut_allowed():
+		return c
+	return float(roundi(c * Q_ALPHA_STEPS)) / float(Q_ALPHA_STEPS)
 
 
 func _fx_quality() -> int:
 	# 特效质量档读取（钳制 [0,2]；Meta 单一真源）
-	# R204：mobile 门内高档降中档——与 Enemy._fx_q()/命中粒子门同口径
-	#（DOT 火花/电光花族在怪海下逐宿主常驻）
-	# R269 必改1：本口直读 Meta.settings 不经调速器帽（PerfGovernor.fx_quality_cap——
-	# 分析轮坐实），保帧模式钉 0 在此独立加分支：boost 开 → 0（DOT 火花/电光花/涟漪/
-	# 光晕族预算表 [0,2,4] 落 0 档）；关=现状逐位（r213_fullload/test_fx_quality/
-	# r202_g3 复跑门）
+	# 仅帧率优先模式下手机高档降中档；特效优先且未开保帧时保留完整 2 档与调速器帽协同
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
-	if GameConfig.is_mobile():
+	if GameConfig.is_mobile() and PerfGovernor.frame_priority():
 		q = mini(q, 1)
 	if PerfGovernor.boost_mode():
 		return 0
-	return q
+	return mini(q, PerfGovernor.fx_quality_cap())
 
 var _bolts: Array[Dictionary] = []            # [{root, core, glow, flash, left}]（池条目）
 var _bolt_idx: int = 0

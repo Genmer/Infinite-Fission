@@ -122,9 +122,17 @@ func _teardown_game_loop() -> void:
 
 
 # ── 夹具助手 ──────────────────────────────────────────────────────
+func _toast_host() -> Node:
+	if _gl != null and _gl.hud != null and _gl.hud.get("_hud_root") != null:
+		return _gl.hud.get("_hud_root") as Node
+	return _gl.hud
+
+
 func _toast_by_diff(p_before: Array) -> Label:
-	# HUD（CanvasLayer）直挂子件引用差集取新 toast（四处临时 toast 无观测名，唯一
-	# AchToast 除外）
+	# 动态 toast 挂在 _hud_root 下（兼容直挂 HUD CanvasLayer）
+	for kid in _toast_host().get_children():
+		if not p_before.has(kid) and kid is Label:
+			return kid as Label
 	for kid in _gl.hud.get_children():
 		if not p_before.has(kid) and kid is Label:
 			return kid as Label
@@ -133,6 +141,8 @@ func _toast_by_diff(p_before: Array) -> Label:
 
 func _hud_children() -> Array:
 	var out: Array = []
+	for kid in _toast_host().get_children():
+		out.append(kid)
 	for kid in _gl.hud.get_children():
 		out.append(kid)
 	return out
@@ -240,9 +250,13 @@ func _test_t_toast_live_width() -> void:
 		_gl.hud._ach_toast_pending.append(Meta.ACHIEVEMENTS[0].id)
 	_gl.hud.call(&"_flush_achievement_toast")
 	var t4: Label = null
-	for kid in _gl.hud.get_children():
+	for kid in _toast_host().get_children():
 		if kid is Label and String(kid.name) == "AchToast":
 			t4 = kid as Label
+	if t4 == null:
+		for kid in _gl.hud.get_children():
+			if kid is Label and String(kid.name) == "AchToast":
+				t4 = kid as Label
 	_check("T⑦ 前置：成就合批 toast（AchToast）实挂", t4 != null
 		and _toast_by_diff(before) == t4)
 	if t4 != null:

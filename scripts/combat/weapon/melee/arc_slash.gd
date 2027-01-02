@@ -1345,9 +1345,9 @@ func _range_dash_active() -> bool:
 
 
 func _fx_quality() -> int:
-	# 特效质量档（elemental_fx_layer 同口径镜像：钳 [0,2] + mobile 降档——Meta 单一真源）
+	# 特效质量档（elemental_fx_layer 同口径镜像：钳 [0,2] + 仅帧率优先下 mobile 降档——Meta 单一真源）
 	var q := clampi(int(Meta.settings("fx_quality")), 0, 2)
-	if GameConfig.is_mobile():
+	if GameConfig.is_mobile() and PerfGovernor.frame_priority():
 		q = mini(q, 1)
 	return q
 
